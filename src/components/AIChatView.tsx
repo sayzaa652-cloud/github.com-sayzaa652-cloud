@@ -1,0 +1,1981 @@
+import React, { useState, useEffect, useRef } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { 
+  Send, Plus, Trash2, Copy, Check, RotateCw, Volume2, 
+  Mic, MicOff, Camera, Upload, X, MessageSquare, 
+  Sparkles, ChevronLeft, ChevronRight, AlertCircle, FileText,
+  User, StopCircle, Globe, ShieldCheck, Paperclip, ExternalLink,
+  CheckCircle2, Loader2, Calendar, Scale, Square, ChevronDown, ChevronUp
+} from 'lucide-react';
+import { StudentProfile, AssessmentResult } from '../types';
+
+export interface ChatAttachment {
+  data?: string; // base64 data URL for images, PDFs, or DOCX
+  textContent?: string; // extracted text for TXT / MD / CSV documents
+  mimeType: string;
+  fileName: string;
+  kind: 'image' | 'pdf' | 'docx' | 'text';
+  fileHash?: string; // server cache key so follow-up messages avoid re-sending heavy binaries
+}
+
+export interface AgentStepInfo {
+  id: string;
+  label: string;
+  detail?: string;
+  status: 'running' | 'done' | 'skipped';
+}
+
+export interface VerifiedSourceLink {
+  title: string;
+  url: string;
+}
+
+export interface StudyPlanArtifact {
+  title: string;
+  durationLabel: string;
+  dailyHours?: string;
+  days: Array<{
+    day: string;
+    focus: string;
+    tasks: string[];
+    outcome?: string;
+  }>;
+}
+
+export interface ComparisonArtifact {
+  title: string;
+  criteria: string[];
+  options: Array<{
+    name: string;
+    summary: string;
+    keySkills: string[];
+    difficulty?: string;
+    bestFor?: string;
+    highlights: Record<string, string>;
+  }>;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  image?: {
+    data: string; // legacy image attachment support
+    mimeType: string;
+    fileName?: string;
+  };
+  attachment?: ChatAttachment;
+  agentSteps?: AgentStepInfo[];
+  sources?: VerifiedSourceLink[];
+  studyPlan?: StudyPlanArtifact;
+  comparison?: ComparisonArtifact;
+  isError?: boolean;
+  timestamp: number;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messages: ChatMessage[];
+}
+
+interface AIChatViewProps {
+  profile: StudentProfile | null;
+  assessmentResults?: AssessmentResult[];
+}
+
+const STORAGE_KEY_SESSIONS = 'pathfinder_chat_sessions_v1';
+const STORAGE_KEY_CURRENT_ID = 'pathfinder_chat_current_id_v1';
+const STORAGE_KEY_LANGUAGE = 'pathfinder_chat_lang_v1';
+
+const PREFERRED_LANGUAGES = [
+  { id: 'auto', label: 'Auto (Match My Language)', sttLang: 'en-IN' },
+  { id: 'Simple English', label: 'Simple English', sttLang: 'en-IN' },
+  { id: 'Hindi (हिंदी)', label: 'हिंदी (Hindi)', sttLang: 'hi-IN' },
+  { id: 'Telugu (తెలుగు)', label: 'తెలుగు (Telugu)', sttLang: 'te-IN' },
+  { id: 'Tamil (தமிழ்)', label: 'தமிழ் (Tamil)', sttLang: 'ta-IN' },
+  { id: 'Hinglish (Hindi + English)', label: 'Hinglish (Hindi + English)', sttLang: 'hi-IN' },
+  { id: 'Tenglish (Telugu + English)', label: 'Tenglish (Telugu + English)', sttLang: 'te-IN' },
+  { id: 'Bengali (বাংলা)', label: 'বাংলা (Bengali)', sttLang: 'bn-IN' },
+  { id: 'Marathi (मराठी)', label: 'मराठी (Marathi)', sttLang: 'mr-IN' },
+  { id: 'Kannada (ಕನ್ನಡ)', label: 'ಕನ್ನಡ (Kannada)', sttLang: 'kn-IN' },
+  { id: 'Malayalam (മലയാളം)', label: 'മലയാളം (Malayalam)', sttLang: 'ml-IN' },
+  { id: 'Urdu (اردو)', label: 'اردو (Urdu)', sttLang: 'ur-IN' },
+];
+
+// Student AI Agent Starter Prompts (Real-time Web Search, Study Plans, Career Comparison, Academics, Multilingual)
+const QUICK_SUGGESTIONS = [
+  {
+    text: 'What are the latest technology and AI updates happening right now?',
+    label: 'Live Web Research',
+  },
+  {
+    text: 'Create a 7-day study plan for my subjects and core job skills with daily tasks.',
+    label: '7-Day Study Plan Agent',
+  },
+  {
+    text: 'Research Data Analyst vs Financial Analyst careers and compare their required skills.',
+    label: 'Career & Skill Comparison',
+  },
+  {
+    text: 'Explain inflation in simple English with a practical everyday example.',
+    label: 'Concept Explanation',
+  },
+  {
+    text: 'न्यूटन के गति के तीनों नियम बहुत आसान हिंदी में रोज़मर्रा के उदाहरण के साथ समझाइए।',
+    label: 'हिंदी (Hindi)',
+  },
+  {
+    text: 'SQL మరియు Python నేర్చుకోవడం ఎలా మొదలుపెట్టాలో చాలా సులభమైన తెలుగులో ఉదాహరణతో చెప్పండి.',
+    label: 'తెలుగు (Telugu)',
+  },
+];
+
+export const AIChatView: React.FC<AIChatViewProps> = ({
+  profile,
+  assessmentResults = []
+}) => {
+  // Chat sessions state
+  const [sessions, setSessions] = useState<ChatSession[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_SESSIONS);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch (e) {
+      console.warn('Failed to parse chat sessions from storage', e);
+    }
+    const initialSession: ChatSession = {
+      id: 'session-' + Date.now(),
+      title: 'New Chat',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messages: []
+    };
+    return [initialSession];
+  });
+
+  const [currentSessionId, setCurrentSessionId] = useState<string>(() => {
+    const savedId = localStorage.getItem(STORAGE_KEY_CURRENT_ID);
+    return savedId || sessions[0]?.id || 'session-' + Date.now();
+  });
+
+  const [preferredLanguage, setPreferredLanguage] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_LANGUAGE) || 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+
+  // UI state
+  const [inputMessage, setInputMessage] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() => (
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  ));
+
+  // Streaming & Agent progress state
+  const [streamingText, setStreamingText] = useState('');
+  const [streamingSteps, setStreamingSteps] = useState<AgentStepInfo[]>([]);
+  const [streamingSources, setStreamingSources] = useState<VerifiedSourceLink[]>([]);
+  const [expandedStepsMsgIds, setExpandedStepsMsgIds] = useState<Record<string, boolean>>({});
+  const [checkedPlanTasks, setCheckedPlanTasks] = useState<Record<string, boolean>>({});
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Attachment state (Image, PDF, DOCX, CV, or Text Document)
+  const [attachedFile, setAttachedFile] = useState<ChatAttachment | null>(null);
+
+  // Webcam modal state
+  const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Speech-to-Text (STT) state
+  const [isListening, setIsListening] = useState(false);
+  const recognitionRef = useRef<any>(null);
+
+  // Text-to-Speech (TTS) state
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+
+  // Copy status tracking
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [copiedCodeIndex, setCopiedCodeIndex] = useState<string | null>(null);
+
+  // Auto-scroll ref
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Find active session
+  const activeSession = sessions.find(s => s.id === currentSessionId) || sessions[0];
+
+  // Save preferred language
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_LANGUAGE, preferredLanguage);
+    } catch {
+      // ignore storage errors
+    }
+  }, [preferredLanguage]);
+
+  // Save sessions to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(sessions));
+      localStorage.setItem(STORAGE_KEY_CURRENT_ID, currentSessionId);
+    } catch (e) {
+      console.warn('Failed to save chat sessions', e);
+    }
+  }, [sessions, currentSessionId]);
+
+  // Scroll to bottom on new messages
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeSession?.messages, isLoading]);
+
+  // Handle textarea auto-resize
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
+    }
+  }, [inputMessage]);
+
+  // Close webcam stream on unmount or modal close
+  useEffect(() => {
+    if (!isCameraModalOpen && cameraStream) {
+      cameraStream.getTracks().forEach(track => track.stop());
+      setCameraStream(null);
+    }
+  }, [isCameraModalOpen, cameraStream]);
+
+  // Clean up speech synthesis on unmount
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch (_) {}
+      }
+    };
+  }, []);
+
+  // -------------------------------------------------------------
+  // Session Management
+  // -------------------------------------------------------------
+  const handleCreateNewChat = () => {
+    const newSession: ChatSession = {
+      id: 'session-' + Date.now(),
+      title: 'New Chat',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messages: []
+    };
+    setSessions(prev => [newSession, ...prev]);
+    setCurrentSessionId(newSession.id);
+    setInputMessage('');
+    setAttachedFile(null);
+    setErrorBanner(null);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingMessageId(null);
+  };
+
+  const handleDeleteSession = (sessionId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (sessions.length <= 1) {
+      const freshId = 'session-' + Date.now();
+      setSessions([{
+        id: freshId,
+        title: 'New Chat',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        messages: []
+      }]);
+      setCurrentSessionId(freshId);
+      setErrorBanner(null);
+      return;
+    }
+    const filtered = sessions.filter(s => s.id !== sessionId);
+    setSessions(filtered);
+    if (currentSessionId === sessionId) {
+      setCurrentSessionId(filtered[0]?.id || '');
+    }
+  };
+
+  // -------------------------------------------------------------
+  // File Upload (Images, PDF, DOCX, TXT/MD/CSV/JSON) & Webcam
+  // -------------------------------------------------------------
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setErrorBanner(null);
+
+    const lowerName = file.name.toLowerCase();
+    const isImage = file.type.startsWith('image/');
+    const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
+    const isDocx =
+      file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      lowerName.endsWith('.docx');
+    const isText =
+      file.type.startsWith('text/') ||
+      lowerName.endsWith('.txt') ||
+      lowerName.endsWith('.md') ||
+      lowerName.endsWith('.csv') ||
+      lowerName.endsWith('.json');
+
+    if (!isImage && !isPdf && !isDocx && !isText) {
+      setErrorBanner(
+        'Please upload an Image (PNG/JPG/WEBP), PDF, Word (.docx), or Text file (.txt, .md, .csv, .json).'
+      );
+      return;
+    }
+
+    const maxBytes = isText ? 2 * 1024 * 1024 : 8 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      setErrorBanner(
+        `File "${file.name}" is too large. Please upload a file under ${isText ? '2 MB' : '8 MB'}.`
+      );
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result as string;
+      if (isText) {
+        setAttachedFile({
+          textContent: result.slice(0, 18000),
+          mimeType: file.type || 'text/plain',
+          fileName: file.name,
+          kind: 'text',
+        });
+      } else {
+        setAttachedFile({
+          data: result,
+          mimeType: isPdf
+            ? 'application/pdf'
+            : isDocx
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : file.type || 'image/png',
+          fileName: file.name,
+          kind: isPdf ? 'pdf' : isDocx ? 'docx' : 'image',
+        });
+      }
+    };
+
+    if (isText) {
+      reader.readAsText(file);
+    } else {
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handleStartCamera = async () => {
+    setIsCameraModalOpen(true);
+    setCameraError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' }
+      });
+      setCameraStream(stream);
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
+    } catch (err) {
+      console.warn('Camera access error:', err);
+      try {
+        // Fallback to default user camera
+        const fallbackStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        setCameraStream(fallbackStream);
+        if (videoRef.current) {
+          videoRef.current.srcObject = fallbackStream;
+        }
+      } catch (fallbackErr) {
+        setCameraError('Camera access was blocked or is unavailable in this browser environment. You can upload an image file instead.');
+      }
+    }
+  };
+
+  const handleCapturePhoto = () => {
+    if (!videoRef.current) return;
+    const video = videoRef.current;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 640;
+    canvas.height = video.videoHeight || 480;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+      setAttachedFile({
+        data: dataUrl,
+        mimeType: 'image/jpeg',
+        fileName: `camera_snapshot_${Date.now()}.jpg`,
+        kind: 'image',
+      });
+    }
+    // Stop camera stream & close modal
+    if (cameraStream) {
+      cameraStream.getTracks().forEach(t => t.stop());
+      setCameraStream(null);
+    }
+    setIsCameraModalOpen(false);
+  };
+
+  // -------------------------------------------------------------
+  // Voice Input (Speech-to-Text)
+  // -------------------------------------------------------------
+  const toggleSpeechRecognition = () => {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setErrorBanner('Voice typing is not supported in this browser. Please use Chrome, Edge, or Safari, or type your message below.');
+      return;
+    }
+
+    if (isListening) {
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+      }
+      setIsListening(false);
+      return;
+    }
+
+    try {
+      const recognition = new SpeechRecognition();
+      recognition.continuous = false;
+      recognition.interimResults = true;
+      const langConfig = PREFERRED_LANGUAGES.find(l => l.id === preferredLanguage);
+      recognition.lang = langConfig?.sttLang || 'en-IN';
+
+      recognition.onstart = () => {
+        setIsListening(true);
+      };
+
+      recognition.onresult = (event: any) => {
+        let transcript = '';
+        for (let i = event.resultIndex; i < event.results.length; ++i) {
+          transcript += event.results[i][0].transcript;
+        }
+        if (transcript) {
+          setInputMessage(prev => (prev ? `${prev} ${transcript}` : transcript));
+        }
+      };
+
+      recognition.onerror = (event: any) => {
+        console.warn('Speech recognition error:', event.error);
+        setIsListening(false);
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch (err) {
+      console.error('Failed to start speech recognition:', err);
+      setIsListening(false);
+    }
+  };
+
+  // -------------------------------------------------------------
+  // Voice Output (Text-to-Speech)
+  // -------------------------------------------------------------
+  const handleToggleSpeech = (messageId: string, text: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setErrorBanner('Read-aloud speech is not supported in this browser.');
+      return;
+    }
+
+    if (speakingMessageId === messageId) {
+      window.speechSynthesis.cancel();
+      setSpeakingMessageId(null);
+      return;
+    }
+
+    window.speechSynthesis.cancel();
+
+    // Clean markdown symbols for natural speech
+    const cleanText = text
+      .replace(/```[\s\S]*?```/g, 'Code block omitted.')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/[#*_~>]/g, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .trim();
+
+    if (!cleanText) return;
+
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+
+    // Auto-detect language script for TTS voice accent
+    if (/[\u0900-\u097F]/.test(cleanText)) {
+      utterance.lang = 'hi-IN'; // Hindi
+    } else if (/[\u0C00-\u0C7F]/.test(cleanText)) {
+      utterance.lang = 'te-IN'; // Telugu
+    } else if (/[\u0B80-\u0BFF]/.test(cleanText)) {
+      utterance.lang = 'ta-IN'; // Tamil
+    } else if (/[\u0980-\u09FF]/.test(cleanText)) {
+      utterance.lang = 'bn-IN'; // Bengali
+    } else if (/[\u0C80-\u0CFF]/.test(cleanText)) {
+      utterance.lang = 'kn-IN'; // Kannada
+    } else if (/[\u0D00-\u0D7F]/.test(cleanText)) {
+      utterance.lang = 'ml-IN'; // Malayalam
+    } else {
+      utterance.lang = 'en-IN';
+    }
+
+    utterance.rate = 1.0;
+    utterance.pitch = 1.0;
+
+    utterance.onstart = () => {
+      setSpeakingMessageId(messageId);
+    };
+
+    utterance.onend = () => {
+      setSpeakingMessageId(null);
+    };
+
+    utterance.onerror = () => {
+      setSpeakingMessageId(null);
+    };
+
+    window.speechSynthesis.speak(utterance);
+  };
+
+  // -------------------------------------------------------------
+  // Copy to Clipboard
+  // -------------------------------------------------------------
+  const safeCopyText = (text: string) => {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } catch {}
+        document.body.removeChild(ta);
+      });
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch {}
+      document.body.removeChild(ta);
+    }
+  };
+
+  const handleCopyMessage = (id: string, text: string) => {
+    safeCopyText(text);
+    setCopiedMessageId(id);
+    setTimeout(() => {
+      setCopiedMessageId(null);
+    }, 2000);
+  };
+
+  const handleCopyCode = (code: string, idx: string) => {
+    safeCopyText(code);
+    setCopiedCodeIndex(idx);
+    setTimeout(() => {
+      setCopiedCodeIndex(null);
+    }, 2000);
+  };
+
+  // -------------------------------------------------------------
+  // Helper: Build Student Context & Serialized Conversation
+  // -------------------------------------------------------------
+  const buildStudentContextPayload = () =>
+    profile
+      ? {
+          name: profile.name,
+          educationLevel: profile.educationLevel,
+          classOrDegree: profile.classOrDegree || profile.course,
+          streamOrGroup: profile.streamOrGroup,
+          specialization: profile.specialization,
+          yearOfStudy: profile.yearOfStudy,
+          boardOrUniversity: profile.boardOrUniversity,
+          careerGoals: profile.careerGoals,
+          interests: profile.interests,
+          assessmentSummary:
+            assessmentResults.length > 0
+              ? assessmentResults
+                  .slice(0, 3)
+                  .map(r => `${r.assessmentTitle}: ${r.percentage}%`)
+                  .join(', ')
+              : undefined,
+        }
+      : undefined;
+
+  const serializeMessagesForApi = (msgs: ChatMessage[]) => {
+    const clean = msgs.filter(m => !m.isError);
+    const lastIdx = clean.length - 1;
+    return clean.map((m, idx) => ({
+      role: m.role,
+      content: m.content,
+      attachment: m.attachment
+        ? m.attachment.fileHash && idx < lastIdx
+          ? {
+              fileHash: m.attachment.fileHash,
+              mimeType: m.attachment.mimeType,
+              fileName: m.attachment.fileName,
+              kind: m.attachment.kind,
+            }
+          : {
+              fileHash: m.attachment.fileHash,
+              data: idx === lastIdx || !m.attachment.fileHash ? m.attachment.data : undefined,
+              textContent: idx === lastIdx || !m.attachment.fileHash ? m.attachment.textContent : undefined,
+              mimeType: m.attachment.mimeType,
+              fileName: m.attachment.fileName,
+              kind: m.attachment.kind,
+            }
+        : m.image
+        ? {
+            data: m.image.data,
+            mimeType: m.image.mimeType,
+            fileName: m.image.fileName || 'image',
+            kind: 'image' as const,
+          }
+        : undefined,
+    }));
+  };
+
+  // -------------------------------------------------------------
+  // SSE Streaming Helper for AI Agent
+  // -------------------------------------------------------------
+  const streamAgentResponse = async (
+    sessionId: string,
+    messagesPayload: ChatMessage[],
+    latestUserMsgId?: string
+  ) => {
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setStreamingText('');
+    setStreamingSteps([]);
+    setStreamingSources([]);
+
+    let localText = '';
+    let localSteps: AgentStepInfo[] = [];
+    let localSources: VerifiedSourceLink[] = [];
+    let localPlan: StudyPlanArtifact | undefined;
+    let localComparison: ComparisonArtifact | undefined;
+
+    const response = await fetch('/api/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        messages: serializeMessagesForApi(messagesPayload),
+        studentContext: buildStudentContextPayload(),
+        preferredLanguage,
+      }),
+    });
+
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
+      let data: any = {};
+      if (contentType.includes('application/json')) {
+        data = await response.json();
+      } else {
+        const txt = await response.text();
+        data = { error: txt.slice(0, 180) || 'Failed to get a response from the AI Agent.' };
+      }
+      if (response.status === 429 || data.isQuotaExceeded) {
+        throw new Error(
+          data.error ||
+            'Quota limit reached right now. Please wait a few seconds and retry, or check Settings > Secrets.'
+        );
+      }
+      throw new Error(data.error || 'Failed to connect to the AI Agent.');
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    const handleParsedEvent = (evt: any) => {
+      if (!evt || typeof evt !== 'object') return;
+      if (evt.type === 'chunk' && typeof evt.text === 'string') {
+        localText += evt.text;
+        setStreamingText(localText);
+      } else if (evt.type === 'step' && evt.step) {
+        const s: AgentStepInfo = evt.step;
+        const idx = localSteps.findIndex(item => item.id === s.id);
+        if (idx >= 0) {
+          localSteps = localSteps.map((item, i) => (i === idx ? s : item));
+        } else {
+          localSteps = [...localSteps, s];
+        }
+        setStreamingSteps(localSteps);
+      } else if (evt.type === 'sources' && Array.isArray(evt.sources)) {
+        localSources = evt.sources;
+        setStreamingSources(localSources);
+      } else if (evt.type === 'study_plan' && evt.studyPlan) {
+        localPlan = evt.studyPlan;
+      } else if (evt.type === 'comparison' && evt.comparison) {
+        localComparison = evt.comparison;
+      } else if (evt.type === 'file_cached' && evt.fileHash && latestUserMsgId) {
+        // Stamp fileHash on the user message attachment so follow-ups reuse server cache
+        setSessions(prev =>
+          prev.map(s =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  messages: s.messages.map(m =>
+                    m.id === latestUserMsgId && m.attachment
+                      ? { ...m, attachment: { ...m.attachment, fileHash: evt.fileHash } }
+                      : m
+                  ),
+                }
+              : s
+          )
+        );
+      } else if (evt.type === 'done') {
+        if (typeof evt.reply === 'string' && evt.reply.trim()) {
+          localText = evt.reply;
+        }
+        if (Array.isArray(evt.sources)) localSources = evt.sources;
+        if (Array.isArray(evt.agentSteps)) localSteps = evt.agentSteps;
+        if (evt.studyPlan) localPlan = evt.studyPlan;
+        if (evt.comparison) localComparison = evt.comparison;
+      } else if (evt.type === 'error') {
+        throw new Error(evt.error || 'AI Agent encountered an error.');
+      }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n\n');
+        buffer = lines.pop() || '';
+        for (const block of lines) {
+          const dataLine = block
+            .split('\n')
+            .find(l => l.startsWith('data:'));
+          if (!dataLine) continue;
+          const jsonStr = dataLine.slice(5).trim();
+          if (!jsonStr) continue;
+          const parsed = JSON.parse(jsonStr);
+          handleParsedEvent(parsed);
+        }
+      }
+    } catch (readErr: any) {
+      if (readErr?.name === 'AbortError') {
+        return {
+          reply: localText.trim() ? `${localText.trim()}\n\n*(Stopped)*` : '',
+          sources: localSources,
+          agentSteps: localSteps,
+          studyPlan: localPlan,
+          comparison: localComparison,
+          wasAborted: true,
+        };
+      }
+      throw readErr;
+    }
+
+    return {
+      reply: localText || 'I am ready to help you. What would you like to learn next?',
+      sources: localSources,
+      agentSteps: localSteps,
+      studyPlan: localPlan,
+      comparison: localComparison,
+      wasAborted: false,
+    };
+  };
+
+  const handleStopStreaming = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  };
+
+  // -------------------------------------------------------------
+  // Send Message / Call PathFinder AI Agent (SSE Stream)
+  // -------------------------------------------------------------
+  const handleSendMessage = async (customPrompt?: string) => {
+    const textToSend = (customPrompt !== undefined ? customPrompt : inputMessage).trim();
+    if ((!textToSend && !attachedFile) || isLoading) return;
+
+    setErrorBanner(null);
+
+    const activeAttachment = attachedFile ? { ...attachedFile } : undefined;
+
+    // Build user message
+    const userMessage: ChatMessage = {
+      id: 'msg-' + Date.now(),
+      role: 'user',
+      content: textToSend || (
+        activeAttachment?.kind === 'pdf' ||
+        activeAttachment?.kind === 'docx' ||
+        activeAttachment?.kind === 'text'
+          ? `Please analyze "${activeAttachment.fileName}" and explain the key points in simple words.`
+          : 'Please explain what is in this image step-by-step.'
+      ),
+      attachment: activeAttachment,
+      timestamp: Date.now(),
+    };
+
+    // Auto-generate title from first message
+    const isFirstMessage = activeSession.messages.length === 0;
+    let newTitle = activeSession.title;
+    if (isFirstMessage) {
+      newTitle = textToSend
+        ? textToSend.slice(0, 34) + (textToSend.length > 34 ? '...' : '')
+        : activeAttachment?.fileName?.slice(0, 34) || 'Document Review';
+    }
+
+    const updatedMessages = [...activeSession.messages, userMessage];
+
+    // Update active session locally
+    setSessions(prev =>
+      prev.map(s =>
+        s.id === activeSession.id
+          ? {
+              ...s,
+              title: newTitle,
+              updatedAt: Date.now(),
+              messages: updatedMessages,
+            }
+          : s
+      )
+    );
+
+    setInputMessage('');
+    setAttachedFile(null);
+    setIsLoading(true);
+
+    try {
+      const result = await streamAgentResponse(activeSession.id, updatedMessages, userMessage.id);
+
+      if (result.wasAborted && !result.reply.trim()) {
+        return;
+      }
+
+      const assistantMessage: ChatMessage = {
+        id: 'msg-' + (Date.now() + 1),
+        role: 'assistant',
+        content: result.reply,
+        agentSteps: result.agentSteps.length > 0 ? result.agentSteps : undefined,
+        sources: result.sources.length > 0 ? result.sources : undefined,
+        studyPlan: result.studyPlan,
+        comparison: result.comparison,
+        timestamp: Date.now(),
+      };
+
+      setSessions(prev =>
+        prev.map(s =>
+          s.id === activeSession.id
+            ? {
+                ...s,
+                updatedAt: Date.now(),
+                messages: [...s.messages.filter(m => m.id !== assistantMessage.id), assistantMessage],
+              }
+            : s
+        )
+      );
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return;
+      }
+
+      console.error('Chat error:', err);
+      const errMsg = err?.message || 'Something went wrong. Please try again.';
+      setErrorBanner(errMsg);
+
+      const fallbackAssistantMessage: ChatMessage = {
+        id: 'msg-err-' + Date.now(),
+        role: 'assistant',
+        isError: true,
+        content: `**Unable to complete request:** ${errMsg}\n\n*Click **Retry** above or **Regenerate** below to try again.*`,
+        timestamp: Date.now(),
+      };
+
+      setSessions(prev =>
+        prev.map(s =>
+          s.id === activeSession.id
+            ? {
+                ...s,
+                updatedAt: Date.now(),
+                messages: [...s.messages, fallbackAssistantMessage],
+              }
+            : s
+        )
+      );
+    } finally {
+      abortControllerRef.current = null;
+      setIsLoading(false);
+      setStreamingText('');
+      setStreamingSteps([]);
+      setStreamingSources([]);
+    }
+  };
+
+  // -------------------------------------------------------------
+  // Regenerate Response
+  // -------------------------------------------------------------
+  const handleRegenerate = async () => {
+    if (isLoading || activeSession.messages.length === 0) return;
+
+    const messagesForApi = [...activeSession.messages];
+    while (
+      messagesForApi.length > 0 &&
+      (messagesForApi[messagesForApi.length - 1].role === 'assistant' ||
+        messagesForApi[messagesForApi.length - 1].isError)
+    ) {
+      messagesForApi.pop();
+    }
+
+    if (messagesForApi.length === 0) return;
+
+    setIsLoading(true);
+    setErrorBanner(null);
+
+    setSessions(prev =>
+      prev.map(s =>
+        s.id === activeSession.id
+          ? {
+              ...s,
+              updatedAt: Date.now(),
+              messages: messagesForApi,
+            }
+          : s
+      )
+    );
+
+    try {
+      const latestUserId = [...messagesForApi].reverse().find(m => m.role === 'user')?.id;
+      const result = await streamAgentResponse(activeSession.id, messagesForApi, latestUserId);
+
+      if (result.wasAborted && !result.reply.trim()) {
+        return;
+      }
+
+      const assistantMessage: ChatMessage = {
+        id: 'msg-' + Date.now(),
+        role: 'assistant',
+        content: result.reply,
+        agentSteps: result.agentSteps.length > 0 ? result.agentSteps : undefined,
+        sources: result.sources.length > 0 ? result.sources : undefined,
+        studyPlan: result.studyPlan,
+        comparison: result.comparison,
+        timestamp: Date.now(),
+      };
+
+      setSessions(prev =>
+        prev.map(s =>
+          s.id === activeSession.id
+            ? {
+                ...s,
+                updatedAt: Date.now(),
+                messages: [...s.messages, assistantMessage],
+              }
+            : s
+        )
+      );
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        setErrorBanner(err.message || 'Failed to regenerate answer.');
+      }
+    } finally {
+      abortControllerRef.current = null;
+      setIsLoading(false);
+      setStreamingText('');
+      setStreamingSteps([]);
+      setStreamingSources([]);
+    }
+  };
+
+  return (
+    <div className="flex h-[calc(100dvh-4rem)] sm:h-[calc(100dvh-5rem)] overflow-hidden bg-[#FAF6F0] text-[#2D2226] relative">
+      {/* Mobile Sidebar Backdrop */}
+      {isSidebarOpen && (
+        <div
+          className="fixed inset-0 bg-black/40 z-20 md:hidden"
+          onClick={() => setIsSidebarOpen(false)}
+        />
+      )}
+
+      {/* --------------------------------------------------------- */}
+      {/* LEFT SIDEBAR: Chat History & New Chat                     */}
+      {/* --------------------------------------------------------- */}
+      <aside
+        className={`${
+          isSidebarOpen
+            ? 'fixed md:static inset-y-0 left-0 w-72 translate-x-0 border-r'
+            : 'fixed md:static inset-y-0 left-0 w-72 -translate-x-full md:translate-x-0 md:w-0 md:border-r-0'
+        } transition-all duration-200 ease-in-out shrink-0 bg-[#F4EBE1] border-[#D5A3AE]/50 flex flex-col z-30 md:z-20 overflow-hidden select-none h-full shadow-xl md:shadow-none`}
+      >
+        {/* New Chat Button */}
+        <div className="p-3 border-b border-[#D5A3AE]/40">
+          <button
+            onClick={handleCreateNewChat}
+            className="w-full py-2.5 px-3.5 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" />
+            <span>New Chat</span>
+          </button>
+        </div>
+
+        {/* Sessions List */}
+        <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#722F45]/70">
+            Recent Conversations
+          </div>
+
+          {sessions.map(s => {
+            const isActive = s.id === activeSession.id;
+            return (
+              <div
+                key={s.id}
+                onClick={() => {
+                  setCurrentSessionId(s.id);
+                  if (window.innerWidth < 768) setIsSidebarOpen(false);
+                }}
+                className={`group flex items-center justify-between px-3 py-2.5 rounded-xl text-xs cursor-pointer transition-all ${
+                  isActive
+                    ? 'bg-[#E8D5C4] text-[#722F45] font-semibold shadow-xs border border-[#D5A3AE]/60'
+                    : 'text-[#4A383E] hover:bg-[#E8D5C4]/50'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <MessageSquare className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-[#722F45]' : 'text-[#8C7078]'}`} />
+                  <span className="truncate max-w-[150px]">{s.title || 'Untitled Chat'}</span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={(e) => handleDeleteSession(s.id, e)}
+                  title="Delete chat"
+                  aria-label="Delete chat"
+                  className="opacity-75 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 hover:text-red-600 p-1.5 rounded transition-opacity cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Profile Context Indicator at Bottom */}
+        {profile && (
+          <div className="p-3 border-t border-[#D5A3AE]/40 bg-[#EDE0D4] text-xs">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-full bg-[#722F45] text-white flex items-center justify-center font-bold text-xs">
+                {profile.name.charAt(0).toUpperCase()}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="font-bold text-[#722F45] truncate text-[11px]">{profile.name}</p>
+                <p className="text-[10px] text-[#6C555C] truncate">
+                  {profile.specialization || profile.streamOrGroup || profile.educationLevel}
+                </p>
+              </div>
+            </div>
+            <div className="mt-2 text-[10px] text-[#722F45]/80 flex items-center gap-1">
+              <Sparkles className="w-3 h-3 text-[#722F45]" />
+              <span>Context synced with Gemini</span>
+            </div>
+          </div>
+        )}
+      </aside>
+
+      {/* --------------------------------------------------------- */}
+      {/* MAIN CHAT AREA                                            */}
+      {/* --------------------------------------------------------- */}
+      <section className="flex-1 flex flex-col min-w-0 relative bg-white">
+        
+        {/* Top Header Bar */}
+        <header className="h-14 border-b border-[#E8D5C4] px-3 sm:px-4 flex items-center justify-between gap-2 bg-white/90 backdrop-blur-xs sticky top-0 z-10 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              onClick={() => setIsSidebarOpen(prev => !prev)}
+              className="p-2 min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#722F45] hover:bg-[#FAF6F0] transition-colors cursor-pointer shrink-0"
+              title={isSidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+              aria-label={isSidebarOpen ? 'Hide chat history' : 'Show chat history'}
+            >
+              {isSidebarOpen ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+            </button>
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-[#722F45] text-white flex items-center justify-center font-semibold text-xs shadow-xs shrink-0">
+                AI
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-sm font-bold text-[#722F45] leading-tight truncate">
+                  {activeSession?.title && activeSession.title !== 'New Chat'
+                    ? activeSession.title
+                    : 'PathFinder AI Agent & Mentor'}
+                </h1>
+                <p className="text-[10px] text-[#6C555C] truncate">
+                  Live Web Search &bull; Study Plans &bull; Career Comparison &bull; Docs (PDF/DOCX)
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Preferred Language Selector */}
+            <div className="flex items-center gap-1.5 bg-[#FAF6F0] border border-[#D5A3AE]/60 rounded-lg px-2 py-1">
+              <Globe className="w-3.5 h-3.5 text-[#722F45] shrink-0" />
+              <select
+                value={preferredLanguage}
+                onChange={(e) => setPreferredLanguage(e.target.value)}
+                aria-label="Preferred response language"
+                title="Change preferred response language anytime"
+                className="bg-transparent text-[11px] font-semibold text-[#722F45] focus:outline-hidden cursor-pointer max-w-[125px] sm:max-w-[175px]"
+              >
+                {PREFERRED_LANGUAGES.map((lang) => (
+                  <option key={lang.id} value={lang.id}>
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              onClick={handleCreateNewChat}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[#722F45] bg-[#FAF6F0] hover:bg-[#E8D5C4]/50 border border-[#D5A3AE]/50 flex items-center gap-1 transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">New Chat</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Error Notification Banner */}
+        {errorBanner && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 flex items-center justify-between text-xs text-amber-900 shrink-0">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>{errorBanner}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleRegenerate}
+                className="px-2.5 py-1 rounded-md bg-amber-700 hover:bg-amber-800 text-white font-bold text-[11px] shadow-xs cursor-pointer flex items-center gap-1"
+              >
+                <RotateCw className="w-3 h-3" />
+                <span>Retry</span>
+              </button>
+              <button
+                onClick={() => setErrorBanner(null)}
+                className="p-1 text-amber-700 hover:text-amber-900 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Messages Stream Container */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+          {activeSession.messages.length === 0 ? (
+            /* Empty State / Welcome Screen */
+            <div className="max-w-2xl mx-auto py-6 sm:py-10 text-center space-y-5">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-[#722F45] text-white flex items-center justify-center shadow-md">
+                <Sparkles className="w-7 h-7 stroke-[1.8]" />
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-2xl sm:text-3xl font-extrabold text-[#722F45] font-serif-accent">
+                  Your PathFinder Student AI Mentor
+                </h2>
+                <p className="text-xs sm:text-sm text-[#6C555C] max-w-xl mx-auto leading-relaxed">
+                  Ask doubts from Class 11–12 Intermediate, BBA, B.Com, B.Sc, BCA, B.Tech, BA, or MBA. Get help with Excel, SQL, Python, Power BI, Finance, Careers, or upload your CV/notes — explained in simple English or your own language.
+                </p>
+              </div>
+
+              {/* Interactive Language Quick-Switch Pills */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#8C7078]">
+                  Tap to choose language (or just type in any language)
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  {PREFERRED_LANGUAGES.slice(0, 8).map(lang => {
+                    const isSelected = preferredLanguage === lang.id;
+                    return (
+                      <button
+                        key={lang.id}
+                        type="button"
+                        onClick={() => setPreferredLanguage(lang.id)}
+                        className={`px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#722F45] text-white border-[#722F45]'
+                            : 'bg-[#FAF6F0] border-[#D5A3AE]/50 text-[#722F45] hover:bg-[#E8D5C4]/60'
+                        }`}
+                      >
+                        {lang.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Upload CV / Document Shortcut */}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-4 py-2 rounded-xl bg-[#F9ECE0] hover:bg-[#E8D5C4] border border-[#D5A3AE] text-xs font-bold text-[#722F45] inline-flex items-center gap-2 cursor-pointer transition-colors"
+                >
+                  <Paperclip className="w-3.5 h-3.5" />
+                  <span>Upload CV / Resume or Study Document (PDF, DOCX, TXT, Image)</span>
+                </button>
+              </div>
+
+              {/* Quick Starter Suggestions */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 text-left">
+                {QUICK_SUGGESTIONS.map((item, idx) => (
+                  <button
+                    key={idx}
+                    onClick={() => handleSendMessage(item.text)}
+                    className="p-3.5 rounded-2xl bg-[#FAF6F0] hover:bg-[#F2E8DC] border border-[#E8D5C4] hover:border-[#722F45]/30 text-xs text-[#2D2226] transition-all text-left group shadow-2xs cursor-pointer flex flex-col justify-between"
+                  >
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#722F45] mb-1">
+                      {item.label}
+                    </span>
+                    <span className="line-clamp-2 text-[#4A383E] group-hover:text-[#722F45] font-medium">
+                      {item.text}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            /* Render Messages */
+            <div className="max-w-3xl mx-auto space-y-6">
+              {activeSession.messages.map((msg, index) => {
+                const isUser = msg.role === 'user';
+                const isSpeaking = speakingMessageId === msg.id;
+
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex gap-3 sm:gap-4 ${
+                      isUser ? 'justify-end' : 'justify-start'
+                    }`}
+                  >
+                    {/* Assistant Avatar */}
+                    {!isUser && (
+                      <div className="w-8 h-8 rounded-xl bg-[#722F45] text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs mt-1">
+                        AI
+                      </div>
+                    )}
+
+                    {/* Message Bubble Content */}
+                    <div
+                      className={`max-w-[88%] sm:max-w-[78%] min-w-0 overflow-hidden break-words rounded-2xl p-3.5 sm:p-5 text-sm leading-relaxed ${
+                        isUser
+                          ? 'bg-[#722F45] text-white rounded-tr-xs shadow-xs'
+                          : 'bg-[#FAF6F0] text-[#2D2226] border border-[#E8D5C4] rounded-tl-xs shadow-2xs'
+                      }`}
+                    >
+                      {/* Attached File / Image Preview (if any) */}
+                      {(msg.attachment || msg.image) && (() => {
+                        const att = msg.attachment;
+                        const legacyImg = msg.image;
+                        if (att && (att.kind === 'pdf' || att.kind === 'docx' || att.kind === 'text')) {
+                          return (
+                            <div
+                              className={`mb-3 px-3 py-2 rounded-xl border flex items-center gap-2.5 text-xs ${
+                                isUser
+                                  ? 'bg-white/10 border-white/25 text-white'
+                                  : 'bg-white border-[#D5A3AE]/60 text-[#722F45]'
+                              }`}
+                            >
+                              <FileText className="w-4 h-4 shrink-0" />
+                              <div className="min-w-0">
+                                <p className="font-semibold truncate">{att.fileName}</p>
+                                <p className={`text-[10px] ${isUser ? 'text-white/75' : 'text-[#6C555C]'}`}>
+                                  {att.kind === 'pdf'
+                                    ? 'PDF Document'
+                                    : att.kind === 'docx'
+                                    ? 'Word Document (DOCX)'
+                                    : 'Text Document'}{' '}
+                                  &bull; {att.fileHash ? 'Cached for fast follow-ups' : 'Session-only privacy'}
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        }
+                        const imgSrc = att?.data || legacyImg?.data;
+                        const imgName = att?.fileName || legacyImg?.fileName;
+                        if (!imgSrc) return null;
+                        return (
+                          <div className="mb-3">
+                            <img
+                              src={imgSrc}
+                              alt="Uploaded attachment"
+                              className="max-h-64 rounded-xl border border-white/20 object-contain shadow-xs bg-black/10"
+                            />
+                            {imgName && (
+                              <p className={`text-[10px] mt-1 ${isUser ? 'text-white/70' : 'text-[#6C555C]'}`}>
+                                {imgName}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {/* Agent Workflow Steps (shown only when tools or search ran) */}
+                      {!isUser && msg.agentSteps && msg.agentSteps.length > 0 && (() => {
+                        const isExpanded = Boolean(expandedStepsMsgIds[msg.id]);
+                        return (
+                          <div className="mb-3 rounded-xl bg-white/80 border border-[#D5A3AE]/50 px-3 py-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedStepsMsgIds(prev => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                              }
+                              className="w-full flex items-center justify-between gap-2 text-[#722F45] font-semibold cursor-pointer"
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                <span>
+                                  Agent executed {msg.agentSteps.length} step{msg.agentSteps.length > 1 ? 's' : ''}
+                                </span>
+                              </span>
+                              {isExpanded ? (
+                                <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                            </button>
+                            {isExpanded && (
+                              <ul className="mt-2 space-y-1 border-t border-[#E8D5C4] pt-2 text-[11px] text-[#4A383E]">
+                                {msg.agentSteps.map(step => (
+                                  <li key={step.id} className="flex items-start gap-1.5">
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0 mt-0.5" />
+                                    <span>
+                                      <strong className="font-semibold text-[#2D2226]">{step.label}</strong>
+                                      {step.detail ? ` — ${step.detail}` : ''}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {/* Message Body */}
+                      {isUser ? (
+                        <p className="whitespace-pre-wrap">{msg.content}</p>
+                      ) : (
+                        <div className="prose prose-sm max-w-none prose-headings:text-[#722F45] prose-headings:font-bold prose-p:my-2 prose-ul:my-2 prose-ol:my-2 prose-li:my-0.5">
+                          <ReactMarkdown
+                            remarkPlugins={[remarkGfm]}
+                            components={{
+                              a({ href, children }) {
+                                const safe = typeof href === 'string' && /^https?:\/\//i.test(href.trim()) ? href.trim() : null;
+                                if (!safe) return <span>{children}</span>;
+                                return (
+                                  <a
+                                    href={safe}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#722F45] underline decoration-[#D5A3AE] hover:decoration-[#722F45] font-medium"
+                                  >
+                                    {children}
+                                  </a>
+                                );
+                              },
+                              code({ inline, className, children, ...props }: any) {
+                                const match = /language-(\w+)/.exec(className || '');
+                                const codeString = String(children).replace(/\n$/, '');
+                                const codeId = `${msg.id}-${index}-${codeString.slice(0, 10)}`;
+
+                                return !inline ? (
+                                  <div className="my-3 rounded-xl overflow-hidden border border-[#D5A3AE]/50 bg-[#1F171A] text-white">
+                                    <div className="flex items-center justify-between px-3 py-1.5 bg-[#171012] border-b border-white/10 text-[11px] text-white/70">
+                                      <span>{match ? match[1] : 'code'}</span>
+                                      <button
+                                        onClick={() => handleCopyCode(codeString, codeId)}
+                                        className="flex items-center gap-1 hover:text-white transition-colors cursor-pointer"
+                                      >
+                                        {copiedCodeIndex === codeId ? (
+                                          <>
+                                            <Check className="w-3 h-3 text-emerald-400" />
+                                            <span className="text-emerald-400">Copied!</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Copy className="w-3 h-3" />
+                                            <span>Copy</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    </div>
+                                    <pre className="p-3.5 overflow-x-auto text-xs font-mono leading-relaxed">
+                                      <code>{children}</code>
+                                    </pre>
+                                  </div>
+                                ) : (
+                                  <code className="px-1.5 py-0.5 rounded bg-[#E8D5C4]/60 text-[#722F45] font-mono text-xs" {...props}>
+                                    {children}
+                                  </code>
+                                );
+                              },
+                              table({ children }) {
+                                return (
+                                  <div className="overflow-x-auto my-3 border border-[#D5A3AE]/50 rounded-xl">
+                                    <table className="min-w-full divide-y divide-[#D5A3AE]/50 text-xs">
+                                      {children}
+                                    </table>
+                                  </div>
+                                );
+                              },
+                              th({ children }) {
+                                return (
+                                  <th className="px-3 py-2 bg-[#E8D5C4]/40 font-bold text-[#722F45] text-left">
+                                    {children}
+                                  </th>
+                                );
+                              },
+                              td({ children }) {
+                                return (
+                                  <td className="px-3 py-2 border-t border-[#D5A3AE]/30">
+                                    {children}
+                                  </td>
+                                );
+                              }
+                            }}
+                          >
+                            {msg.content}
+                          </ReactMarkdown>
+                        </div>
+                      )}
+
+                      {/* Structured Study Plan Interactive Card */}
+                      {!isUser && msg.studyPlan && msg.studyPlan.days?.length > 0 && (
+                        <div className="mt-4 rounded-2xl bg-white border border-[#D5A3AE]/70 overflow-hidden shadow-2xs">
+                          <div className="px-4 py-3 bg-[#F4EBE1] border-b border-[#D5A3AE]/50 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Calendar className="w-4 h-4 text-[#722F45]" />
+                              <span className="font-bold text-xs text-[#722F45]">{msg.studyPlan.title}</span>
+                            </div>
+                            <div className="flex items-center gap-2 text-[10px] font-semibold text-[#6C555C]">
+                              <span className="px-2 py-0.5 rounded-md bg-white border border-[#D5A3AE]/60 text-[#722F45]">
+                                {msg.studyPlan.durationLabel}
+                              </span>
+                              {msg.studyPlan.dailyHours && (
+                                <span className="px-2 py-0.5 rounded-md bg-white border border-[#D5A3AE]/60">
+                                  {msg.studyPlan.dailyHours}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="divide-y divide-[#E8D5C4]">
+                            {msg.studyPlan.days.map((dayItem, dIdx) => (
+                              <div key={dIdx} className="p-3.5 space-y-2 text-xs">
+                                <div className="flex items-baseline justify-between gap-2">
+                                  <span className="font-bold text-[#722F45]">{dayItem.day}: {dayItem.focus}</span>
+                                </div>
+                                <ul className="space-y-1.5">
+                                  {dayItem.tasks.map((taskText, tIdx) => {
+                                    const taskKey = `${msg.id}-${dIdx}-${tIdx}`;
+                                    const isChecked = Boolean(checkedPlanTasks[taskKey]);
+                                    return (
+                                      <li key={taskKey}>
+                                        <label className="flex items-start gap-2 cursor-pointer select-none">
+                                          <input
+                                            type="checkbox"
+                                            checked={isChecked}
+                                            onChange={() =>
+                                              setCheckedPlanTasks(prev => ({
+                                                ...prev,
+                                                [taskKey]: !prev[taskKey],
+                                              }))
+                                            }
+                                            className="mt-0.5 rounded border-[#D5A3AE] text-[#722F45] focus:ring-[#722F45]"
+                                          />
+                                          <span className={isChecked ? 'line-through text-[#8C7078]' : 'text-[#2D2226]'}>
+                                            {taskText}
+                                          </span>
+                                        </label>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                                {dayItem.outcome && (
+                                  <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200/70 rounded-lg px-2.5 py-1">
+                                    <strong>Checkpoint:</strong> {dayItem.outcome}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Structured Career / Option Comparison Card */}
+                      {!isUser && msg.comparison && msg.comparison.options?.length > 0 && (
+                        <div className="mt-4 rounded-2xl bg-white border border-[#D5A3AE]/70 overflow-hidden shadow-2xs">
+                          <div className="px-4 py-3 bg-[#F4EBE1] border-b border-[#D5A3AE]/50 flex items-center gap-2">
+                            <Scale className="w-4 h-4 text-[#722F45]" />
+                            <span className="font-bold text-xs text-[#722F45]">{msg.comparison.title}</span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5">
+                            {msg.comparison.options.map((opt, oIdx) => (
+                              <div key={oIdx} className="rounded-xl border border-[#E8D5C4] bg-[#FAF6F0]/60 p-3 space-y-2 text-xs">
+                                <div className="flex items-center justify-between gap-2">
+                                  <h4 className="font-bold text-[#722F45] text-sm">{opt.name}</h4>
+                                  {opt.difficulty && (
+                                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white border border-[#D5A3AE]/60 text-[#6C555C]">
+                                      {opt.difficulty}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[#4A383E] text-[11px] leading-relaxed">{opt.summary}</p>
+                                {opt.keySkills?.length > 0 && (
+                                  <div>
+                                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#8C7078] mb-1">
+                                      Required Skills
+                                    </p>
+                                    <div className="flex flex-wrap gap-1">
+                                      {opt.keySkills.map((sk, sIdx) => (
+                                        <span
+                                          key={sIdx}
+                                          className="px-2 py-0.5 rounded-md bg-white border border-[#D5A3AE]/50 text-[10px] font-medium text-[#722F45]"
+                                        >
+                                          {sk}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                                {Object.keys(opt.highlights || {}).length > 0 && (
+                                  <div className="space-y-1 pt-1 border-t border-[#E8D5C4]">
+                                    {Object.entries(opt.highlights).map(([k, v]) => (
+                                      <p key={k} className="text-[11px] text-[#4A383E]">
+                                        <strong className="text-[#2D2226]">{k}:</strong> {v}
+                                      </p>
+                                    ))}
+                                  </div>
+                                )}
+                                {opt.bestFor && (
+                                  <p className="text-[11px] text-[#722F45] font-medium pt-1">
+                                    Best for: {opt.bestFor}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Verified Web Sources Links */}
+                      {!isUser && msg.sources && msg.sources.length > 0 && (
+                        <div className="mt-4 pt-3 border-t border-[#E8D5C4]">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-[#722F45]/80 mb-2 flex items-center gap-1">
+                            <Globe className="w-3 h-3" />
+                            <span>Verified Web Sources</span>
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {msg.sources.map((src, sIdx) => {
+                              const safeUrl = /^https?:\/\//i.test(src.url) ? src.url : null;
+                              if (!safeUrl) return null;
+                              return (
+                                <a
+                                  key={`${msg.id}-src-${sIdx}`}
+                                  href={safeUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-[#F4EBE1] border border-[#D5A3AE]/70 text-[11px] font-medium text-[#722F45] transition-colors max-w-[240px]"
+                                  title={safeUrl}
+                                >
+                                  <span className="truncate">{src.title}</span>
+                                  <ExternalLink className="w-3 h-3 shrink-0 opacity-75" />
+                                </a>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Action Toolbar on AI Responses */}
+                      {!isUser && (
+                        <div className="flex items-center gap-2 mt-4 pt-3 border-t border-[#E8D5C4] text-[#6C555C] text-xs">
+                          {/* Copy Button */}
+                          <button
+                            onClick={() => handleCopyMessage(msg.id, msg.content)}
+                            className="flex items-center gap-1 hover:text-[#722F45] p-1 rounded-md transition-colors cursor-pointer"
+                            title="Copy answer"
+                          >
+                            {copiedMessageId === msg.id ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                <span className="text-[11px] text-emerald-600 font-medium">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span className="text-[11px]">Copy</span>
+                              </>
+                            )}
+                          </button>
+
+                          {/* Text-to-Speech Button */}
+                          <button
+                            onClick={() => handleToggleSpeech(msg.id, msg.content)}
+                            className={`flex items-center gap-1 p-1 rounded-md transition-colors cursor-pointer ${
+                              isSpeaking ? 'text-[#722F45] font-semibold bg-[#E8D5C4]/50' : 'hover:text-[#722F45]'
+                            }`}
+                            title={isSpeaking ? 'Stop speaking' : 'Read aloud'}
+                          >
+                            {isSpeaking ? (
+                              <>
+                                <StopCircle className="w-3.5 h-3.5 text-[#722F45] animate-pulse" />
+                                <span className="text-[11px] text-[#722F45]">Stop</span>
+                              </>
+                            ) : (
+                              <>
+                                <Volume2 className="w-3.5 h-3.5" />
+                                <span className="text-[11px]">Listen</span>
+                              </>
+                            )}
+                          </button>
+
+                          {/* Regenerate Button on Latest AI Message */}
+                          {index === activeSession.messages.length - 1 && (
+                            <button
+                              onClick={handleRegenerate}
+                              className="flex items-center gap-1 hover:text-[#722F45] p-1 rounded-md transition-colors cursor-pointer ml-auto"
+                              title="Regenerate answer"
+                            >
+                              <RotateCw className="w-3.5 h-3.5" />
+                              <span className="text-[11px]">Regenerate</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* User Avatar */}
+                    {isUser && (
+                      <div className="w-8 h-8 rounded-xl bg-[#E8D5C4] text-[#722F45] flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs mt-1 border border-[#D5A3AE]">
+                        {profile?.name ? profile.name.charAt(0).toUpperCase() : <User className="w-4 h-4" />}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Live Streaming / Agent Execution Bubble */}
+              {isLoading && (
+                <div className="flex gap-3 sm:gap-4 justify-start">
+                  <div className="w-8 h-8 rounded-xl bg-[#722F45] text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs mt-1">
+                    AI
+                  </div>
+                  <div className="max-w-[88%] sm:max-w-[78%] min-w-0 bg-[#FAF6F0] rounded-2xl rounded-tl-xs p-4 sm:p-5 border border-[#E8D5C4] shadow-2xs space-y-3">
+                    {streamingSteps.length > 0 && (
+                      <div className="space-y-1.5 rounded-xl bg-white/90 border border-[#D5A3AE]/50 px-3 py-2 text-xs">
+                        {streamingSteps.map(step => (
+                          <div key={step.id} className="flex items-center gap-2 text-[#4A383E]">
+                            {step.status === 'running' ? (
+                              <Loader2 className="w-3.5 h-3.5 text-[#722F45] animate-spin shrink-0" />
+                            ) : (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            )}
+                            <span className="font-medium text-[11px]">
+                              {step.label}
+                              {step.detail ? ` — ${step.detail}` : ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {streamingText ? (
+                      <div className="prose prose-sm max-w-none prose-headings:text-[#722F45] prose-headings:font-bold prose-p:my-2 text-sm leading-relaxed">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {streamingText}
+                        </ReactMarkdown>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-[#722F45] font-medium mr-1">
+                          {streamingSteps.length > 0 ? 'Working on your request' : 'Generating answer'}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-[#722F45] animate-bounce [animation-delay:-0.3s]"></span>
+                          <span className="w-2 h-2 rounded-full bg-[#722F45] animate-bounce [animation-delay:-0.15s]"></span>
+                          <span className="w-2 h-2 rounded-full bg-[#722F45] animate-bounce"></span>
+                        </div>
+                      </div>
+                    )}
+
+                    {streamingSources.length > 0 && (
+                      <div className="pt-2 border-t border-[#E8D5C4] flex flex-wrap gap-1.5">
+                        {streamingSources.map((src, sIdx) => (
+                          <span
+                            key={sIdx}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-[#D5A3AE]/60 text-[10px] text-[#722F45]"
+                          >
+                            <Globe className="w-3 h-3" />
+                            <span className="truncate max-w-[180px]">{src.title}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div ref={messagesEndRef} />
+            </div>
+          )}
+        </div>
+
+        {/* --------------------------------------------------------- */}
+        {/* FIXED BOTTOM MESSAGE INPUT BOX                            */}
+        {/* --------------------------------------------------------- */}
+        <footer className="p-3 sm:p-4 bg-white border-t border-[#E8D5C4] shrink-0">
+          <div className="max-w-3xl mx-auto space-y-2">
+            
+            {/* Attached File Preview Chip & Quick CV/Document Prompts */}
+            {attachedFile && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-[#FAF6F0] border border-[#D5A3AE]/70 w-fit max-w-full text-xs text-[#722F45]">
+                  {attachedFile.kind === 'image' && attachedFile.data ? (
+                    <img
+                      src={attachedFile.data}
+                      alt="Attachment preview"
+                      className="w-7 h-7 rounded-md object-cover border border-[#D5A3AE]"
+                    />
+                  ) : (
+                    <FileText className="w-4 h-4 text-[#722F45] shrink-0" />
+                  )}
+                  <span className="truncate max-w-[200px] font-semibold">{attachedFile.fileName}</span>
+                  <span className="inline-flex items-center gap-1 text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>Privacy Protected</span>
+                  </span>
+                  <button
+                    onClick={() => setAttachedFile(null)}
+                    className="p-1 rounded-full hover:bg-[#E8D5C4] text-[#722F45] cursor-pointer"
+                    title="Remove attachment"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {(attachedFile.kind === 'pdf' || attachedFile.kind === 'docx' || attachedFile.kind === 'text') && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      'Analyse my uploaded document and summarize the key points.',
+                      'Review this CV/resume, highlight key skills, and suggest simple improvements.',
+                      'Which fresher job roles match this CV and what skills are missing?',
+                    ].map((quickDocPrompt) => (
+                      <button
+                        key={quickDocPrompt}
+                        type="button"
+                        onClick={() => handleSendMessage(quickDocPrompt)}
+                        className="px-2.5 py-1 rounded-lg bg-[#F9ECE0] hover:bg-[#E8D5C4] border border-[#D5A3AE]/60 text-[11px] font-semibold text-[#722F45] cursor-pointer transition-colors"
+                      >
+                        {quickDocPrompt}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Hidden File Input for Image / PDF / DOCX / Document Upload */}
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileChange}
+              accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+              className="hidden"
+            />
+
+            {/* Input Bar */}
+            <div className="relative flex items-end gap-2 bg-[#FAF6F0] border border-[#D5A3AE]/70 focus-within:border-[#722F45] rounded-2xl p-2 transition-all shadow-xs">
+              
+              {/* Media Action Buttons: Camera, CV/Document Upload & Voice */}
+              <div className="flex items-center gap-1 pb-1 pl-1">
+                {/* Take Photo with Webcam */}
+                <button
+                  type="button"
+                  onClick={handleStartCamera}
+                  className="p-2 rounded-xl text-[#722F45] hover:bg-[#E8D5C4]/60 transition-colors cursor-pointer"
+                  title="Take photo with webcam"
+                >
+                  <Camera className="w-4 h-4" />
+                </button>
+
+                {/* Upload CV, Document, or Image */}
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="p-2 rounded-xl text-[#722F45] hover:bg-[#E8D5C4]/60 transition-colors cursor-pointer"
+                  title="Upload CV/Resume (PDF/DOCX/TXT), study notes, or image"
+                >
+                  <Upload className="w-4 h-4" />
+                </button>
+
+                {/* Microphone Button (Speech-to-Text) */}
+                <button
+                  type="button"
+                  onClick={toggleSpeechRecognition}
+                  className={`p-2 rounded-xl transition-all cursor-pointer ${
+                    isListening
+                      ? 'bg-rose-600 text-white animate-pulse'
+                      : 'text-[#722F45] hover:bg-[#E8D5C4]/60'
+                  }`}
+                  title={isListening ? 'Stop listening' : 'Voice input (Speech-to-Text)'}
+                >
+                  {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                </button>
+              </div>
+
+              {/* Textarea Input */}
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={inputMessage}
+                onChange={(e) => setInputMessage(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSendMessage();
+                  }
+                }}
+                placeholder={
+                  isListening
+                    ? 'Listening... speak now'
+                    : 'Ask anything, search current news, request a study plan, or upload PDF/DOCX/Image...'
+                }
+                className="flex-1 bg-transparent border-0 focus:ring-0 focus:outline-hidden resize-none py-2 text-sm text-[#2D2226] placeholder-[#8C7078] max-h-44"
+              />
+
+              {/* Send or Stop Generating Button */}
+              {isLoading ? (
+                <button
+                  type="button"
+                  onClick={handleStopStreaming}
+                  className="p-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white transition-all shadow-xs shrink-0 cursor-pointer mb-0.5"
+                  title="Stop generating"
+                >
+                  <Square className="w-4 h-4 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleSendMessage()}
+                  disabled={!inputMessage.trim() && !attachedFile}
+                  className="p-2.5 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-40 disabled:hover:bg-[#722F45] text-white transition-all shadow-xs shrink-0 cursor-pointer disabled:cursor-not-allowed mb-0.5"
+                  title="Send message"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {/* Disclaimer & Privacy notice */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[#8C7078] px-1">
+              <span>Live web search &bull; Study plans &amp; comparisons &bull; Upload PDF, DOCX, TXT, or Image</span>
+              {isListening && (
+                <span className="text-rose-600 font-semibold flex items-center gap-1 animate-pulse">
+                  <span className="w-2 h-2 rounded-full bg-rose-600"></span>
+                  Listening to microphone...
+                </span>
+              )}
+            </div>
+          </div>
+        </footer>
+      </section>
+
+      {/* --------------------------------------------------------- */}
+      {/* WEBCAM CAMERA MODAL                                       */}
+      {/* --------------------------------------------------------- */}
+      {isCameraModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-[#D5A3AE]">
+            <div className="p-4 border-b border-[#E8D5C4] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Camera className="w-5 h-5 text-[#722F45]" />
+                <h3 className="font-bold text-sm text-[#722F45]">Take Photo with Webcam</h3>
+              </div>
+              <button
+                onClick={() => setIsCameraModalOpen(false)}
+                className="p-1 rounded-lg text-[#6C555C] hover:text-[#722F45]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-4">
+              {cameraError ? (
+                <div className="p-6 rounded-2xl bg-amber-50 border border-amber-200 text-center space-y-4">
+                  <AlertCircle className="w-10 h-10 text-amber-600 mx-auto" />
+                  <p className="text-xs text-amber-900 leading-relaxed font-medium">
+                    {cameraError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCameraModalOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="px-5 py-2.5 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold shadow-xs inline-flex items-center gap-2 cursor-pointer mx-auto"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>Upload Image Instead</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="relative rounded-2xl overflow-hidden bg-black aspect-video flex items-center justify-center">
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsCameraModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-[#D5A3AE] text-xs font-semibold text-[#722F45] hover:bg-[#FAF6F0]"
+                >
+                  Close
+                </button>
+                {!cameraError && (
+                  <button
+                    type="button"
+                    onClick={handleCapturePhoto}
+                    className="px-5 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold shadow-xs flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Capture Photo</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,1867 @@
+import express from 'express';
+import { createServer as createViteServer } from 'vite';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import http from 'http';
+import zlib from 'zlib';
+import { WebSocketServer, WebSocket } from 'ws';
+import { GoogleGenAI, LiveServerMessage, Modality, ThinkingLevel, Type } from '@google/genai';
+import { handleChatStreamRequest, runChatAgent } from './server/chatAgent.ts';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
+const isProd = process.env.NODE_ENV === 'production';
+
+// Parse incoming JSON and urlencoded requests up to 25MB for image uploads
+app.use(express.json({ limit: '25mb' }));
+app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+
+// Shared Gemini client utility on the server
+const apiKey = process.env.GEMINI_API_KEY || '';
+const ai = new GoogleGenAI({
+  apiKey,
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+// Health check endpoint
+app.get('/api/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    hasApiKey: Boolean(apiKey),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+/**
+ * Helper to generate content with exponential backoff with jitter and model fallback.
+ * Uses active @google/genai models:
+ * - Primary: gemini-4-hydrogen (full reasoning, multimodal & multilingual mentor capability)
+ * - Fallback: gemini-3.1-flash-lite (high-throughput fallback if primary is rate-limited)
+ */
+async function generateWithRetryAndFallback(contents: any, systemInstruction: string) {
+  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const baseDelays = [500, 1200, 2500];
+  let lastError: any = null;
+
+  for (const model of models) {
+    let attempt = 0;
+    const maxAttempts = 2;
+
+    while (attempt < maxAttempts) {
+      try {
+        const config: any = {
+          systemInstruction,
+        };
+
+        if (model === 'gemini-4-hydrogen') {
+          config.thinkingConfig = {
+            thinkingLevel: ThinkingLevel.MEDIUM,
+          };
+        }
+
+        const response = await ai.models.generateContent({
+          model,
+          contents,
+          config,
+        });
+
+        if (response && response.text && response.text.trim()) {
+          return response;
+        }
+        throw new Error('Empty response received from model.');
+      } catch (err: any) {
+        lastError = err;
+        const errMessage = err?.message || String(err);
+        const status =
+          err?.status ||
+          (errMessage.includes('503')
+            ? 503
+            : errMessage.includes('429')
+            ? 429
+            : errMessage.includes('403')
+            ? 403
+            : errMessage.includes('400')
+            ? 400
+            : 500);
+        const isOverload =
+          status === 503 ||
+          status === 429 ||
+          errMessage.includes('503') ||
+          errMessage.includes('429') ||
+          errMessage.includes('high demand') ||
+          errMessage.includes('overloaded') ||
+          errMessage.includes('RESOURCE_EXHAUSTED') ||
+          errMessage.includes('Quota exceeded');
+
+        if (!isOverload || attempt >= maxAttempts - 1) {
+          console.warn(`Model ${model} failed on attempt ${attempt + 1}: ${errMessage}`);
+          break;
+        }
+
+        const baseDelay = baseDelays[attempt] || 2500;
+        const jitter = Math.random() * 300;
+        const delayMs = baseDelay + jitter;
+        console.warn(
+          `Model ${model} busy/rate-limited (attempt ${attempt + 1}/${maxAttempts}). Retrying in ${Math.round(delayMs)}ms...`
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        attempt++;
+      }
+    }
+  }
+
+  throw lastError || new Error('All models and retry attempts exhausted.');
+}
+
+// Streaming Student AI Agent Endpoint (SSE)
+app.post('/api/chat/stream', (req, res) => {
+  void handleChatStreamRequest(req, res, ai, apiKey);
+});
+
+// Conversational Student AI Agent Endpoint (JSON, backwards-compatible)
+app.post('/api/chat', async (req, res) => {
+  try {
+    const { messages, studentContext, preferredLanguage = 'auto' } = req.body || {};
+
+    if (!messages || !Array.isArray(messages) || messages.length === 0) {
+      return res.status(400).json({ error: 'Messages array is required.' });
+    }
+
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
+        isApiKeyMissing: true,
+      });
+    }
+
+    const result = await runChatAgent({
+      ai,
+      apiKey,
+      messages,
+      studentContext,
+      preferredLanguage,
+    });
+
+    return res.json({
+      reply: result.reply,
+      sources: result.sources,
+      agentSteps: result.agentSteps,
+      studyPlan: result.studyPlan,
+      comparison: result.comparison,
+      cachedFileMeta: result.cachedFileMeta,
+      usedWebSearch: result.usedWebSearch,
+      intent: result.intent,
+    });
+  } catch (err: any) {
+    console.error('Server /api/chat error after retries & fallback:', err);
+    const errMessage = err?.message || String(err) || 'An error occurred while generating response';
+    const status = err?.status || 500;
+    const isQuotaOrOverload =
+      status === 429 ||
+      status === 503 ||
+      errMessage.includes('Quota exceeded') ||
+      errMessage.includes('RESOURCE_EXHAUSTED') ||
+      errMessage.includes('429') ||
+      errMessage.includes('503') ||
+      errMessage.includes('overloaded') ||
+      errMessage.includes('high demand');
+
+    if (isQuotaOrOverload) {
+      return res.status(429).json({
+        error:
+          'API rate limit or quota reached right now. Please wait a few seconds and retry, or check Settings > Secrets.',
+        isQuotaExceeded: true,
+      });
+    }
+
+    const isKeyInvalid =
+      status === 403 ||
+      errMessage.includes('API_KEY_INVALID') ||
+      errMessage.includes('PERMISSION_DENIED');
+
+    if (isKeyInvalid) {
+      return res.status(403).json({
+        error: 'The Gemini API key appears invalid or lacks permission. Please verify it in Settings > Secrets.',
+        isApiKeyInvalid: true,
+      });
+    }
+
+    return res.status(500).json({
+      error: errMessage,
+    });
+  }
+});
+
+// AI Study Mentor Endpoint (Explain default, Hints, Step-by-Step across all subjects)
+function resolveServerMentorMode(
+  userQuestion: string,
+  selectedMode: unknown
+): { selectedMode: 'explain' | 'socratic_hint' | 'concept_explainer'; resolvedMode: 'explain' | 'socratic_hint' | 'concept_explainer'; overrodeHints: boolean } {
+  const normalizedSelected: 'explain' | 'socratic_hint' | 'concept_explainer' =
+    selectedMode === 'socratic_hint' || selectedMode === 'concept_explainer'
+      ? selectedMode
+      : 'explain';
+
+  const text = userQuestion.trim();
+  const explicitHintsOnly =
+    /\b(hints?\s+only|only\s+(a\s+)?hints?|just\s+(give\s+me\s+)?(a\s+)?hints?|don'?t\s+(tell|give)\s+(me\s+)?(the\s+)?answer|without\s+(telling|giving)\s+(me\s+)?(the\s+)?answer|give\s+me\s+a\s+hint|need\s+a\s+hint|clue\s+only|guide\s+me\s+without)\b/i;
+  const explicitStepByStep =
+    /\b(step[\s-]+by[\s-]+step|walk\s+me\s+through|solve\s+(this|it)\s+step\s+by\s+step|numbered\s+steps)\b/i;
+  const directExplainIntent =
+    /\b(explain|tell\s+me\s+about|define|definition\s+of|what\s+is|what\s+are|what\s+does|give\s+(me\s+)?notes|notes\s+on|summarize|summary\s+of|overview\s+of|meaning\s+of|difference\s+between|how\s+does|how\s+do|why\s+does|why\s+is|describe|elaborate)\b/i;
+
+  if (explicitHintsOnly.test(text)) {
+    return { selectedMode: normalizedSelected, resolvedMode: 'socratic_hint', overrodeHints: false };
+  }
+  if (explicitStepByStep.test(text)) {
+    return { selectedMode: normalizedSelected, resolvedMode: 'concept_explainer', overrodeHints: false };
+  }
+  if (directExplainIntent.test(text)) {
+    if (normalizedSelected === 'concept_explainer') {
+      return { selectedMode: normalizedSelected, resolvedMode: 'concept_explainer', overrodeHints: false };
+    }
+    return {
+      selectedMode: normalizedSelected,
+      resolvedMode: 'explain',
+      overrodeHints: normalizedSelected === 'socratic_hint',
+    };
+  }
+  return { selectedMode: normalizedSelected, resolvedMode: normalizedSelected, overrodeHints: false };
+}
+
+app.post('/api/mentor', async (req, res) => {
+  try {
+    const {
+      topicName,
+      subject,
+      userQuestion,
+      selectedMode,
+      conversationHistory = [],
+      studentName = 'Student',
+      studentContext = {},
+    } = req.body || {};
+
+    if (!userQuestion || typeof userQuestion !== 'string' || !userQuestion.trim()) {
+      return res.status(400).json({ error: 'User question is required.' });
+    }
+
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
+        isApiKeyMissing: true,
+      });
+    }
+
+    const cleanQuestion = userQuestion.trim().slice(0, 2000);
+    const { resolvedMode, overrodeHints } = resolveServerMentorMode(cleanQuestion, selectedMode);
+
+    const cleanContextSubject = sanitizeShortText(
+      studentContext?.specialization || subject || topicName,
+      100
+    );
+    const cleanEducation = sanitizeShortText(studentContext?.educationLevel, 100);
+    const cleanName = sanitizeShortText(studentContext?.studentName || studentName, 60) || 'Student';
+
+    const modeDirectives: Record<'explain' | 'socratic_hint' | 'concept_explainer', string> = {
+      explain: `ACTIVE MODE: EXPLAIN (Direct Teaching Mode)
+- Answer the student's question DIRECTLY and thoroughly right away in clear, student-friendly language.
+- Provide definitions, key points, bulleted study notes, or summaries as requested, plus concrete real-world examples.
+- NEVER withhold the explanation or force the student to answer a question before explaining.
+- After giving the complete explanation, you may optionally put ONE short, low-pressure understanding-check question in "optionalCheckQuestion" (never make it a condition for receiving the answer).`,
+
+      concept_explainer: `ACTIVE MODE: STEP-BY-STEP (Numbered Explanation / Solution Mode)
+- Provide a clear, structured, NUMBERED explanation or solution (1., 2., 3., ...), NOT a sequence of interrogation questions.
+- Explain each step clearly and show the reasoning or worked stages directly so the student can follow from start to finish.
+- If the student asks to "solve this step by step" without providing the actual problem/equation (and none appears in recent history), briefly outline the numbered solving method and politely ask them to share the specific problem or equation.
+- Optionally include ONE gentle check-in question in "optionalCheckQuestion" after the full steps.`,
+
+      socratic_hint: `ACTIVE MODE: HINTS (Guided Clues Mode)
+- The student asked for hints/guided help. Give 2-3 genuinely useful, concrete clues, starting formulas, or structural pointers WITHOUT requiring the student to reply first and without dumping the complete final solution if they asked for a hint on a problem.
+- Do NOT respond with vague generic questions like "What is the main concept?" or "What have you tried?". Give actual subject-relevant hints!
+- If the student says "Give me a hint for this maths problem" without pasting the problem, give practical starting hints for solving maths problems (identifying given values vs unknown, choosing the relevant formula, checking signs/units) and invite them to paste the exact equation for a targeted clue.`,
+    };
+
+    const systemInstruction = `You are PathFinder's AI Study Mentor — a knowledgeable, clear, and supportive academic tutor across all subjects (Commerce, Finance, Economics, Management, Science, Biology, Physics, Chemistry, Mathematics, Computer Science, Humanities, and Study Skills).
+
+STUDENT CONTEXT (Optional — NEVER block or withhold an answer if missing):
+- Name: ${cleanName}
+- Education Level: ${cleanEducation || 'Not specified (provide a clear general explanation)'}
+- Subject / Specialization: ${cleanContextSubject || 'General (determine subject directly from the question)'}
+
+CRITICAL MENTORING RULES:
+1. DIRECT ANSWERS FIRST: Whenever a student asks to explain, define, tell about, summarize, or give notes on a topic, answer their request directly and accurately right away. Never respond with generic deflections like "What is the main concept behind this?" or "What have you tried so far?".
+2. NO GATING QUESTIONS: Never require the student to answer a question before giving the explanation.
+3. CLARIFICATIONS ONLY WHEN TRULY UNANSWERABLE: Ask for clarification ONLY if essential input is genuinely missing (for example, "Solve this step by step" when no problem was pasted). If only the student profile or subject tag is missing, simply give a clear, broadly helpful explanation.
+4. FORMATTING: Write clean plain text with clear headings/bullets/numbered steps inside "answerText" (no HTML tags).
+
+${modeDirectives[resolvedMode]}`;
+
+    const recentTurns = Array.isArray(conversationHistory)
+      ? conversationHistory.slice(-8).map((m: any) => ({
+          role: m?.sender === 'ai_mentor' || m?.role === 'model' || m?.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: String(m?.text || m?.content || '').slice(0, 1500) }],
+        }))
+      : [];
+
+    const contents = [
+      ...recentTurns,
+      { role: 'user', parts: [{ text: cleanQuestion }] },
+    ];
+
+    const jsonText = await generateStructuredJsonWithRetry(contents, {
+      systemInstruction,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          answerText: { type: Type.STRING },
+          rationale: { type: Type.STRING },
+          optionalCheckQuestion: { type: Type.STRING },
+        },
+        required: ['answerText', 'rationale', 'optionalCheckQuestion'],
+      },
+    });
+
+    const parsed = JSON.parse(jsonText);
+    const answerText = String(parsed?.answerText || '').trim();
+    if (!answerText) {
+      throw new Error('Model returned an empty mentor response.');
+    }
+
+    return res.json({
+      reply: answerText,
+      resolvedMode,
+      overrodeHints,
+      rationale: String(parsed?.rationale || '').trim(),
+      optionalCheckQuestion: String(parsed?.optionalCheckQuestion || '').trim(),
+    });
+  } catch (err: any) {
+    console.error('Server /api/mentor error:', err);
+    const errMessage = err?.message || String(err) || 'Unable to connect to AI Study Mentor right now.';
+    const status = err?.status || (errMessage.includes('429') ? 429 : 500);
+    return res.status(status).json({
+      error:
+        status === 429
+          ? 'AI rate limit reached right now. Please wait a few seconds and try again.'
+          : errMessage,
+    });
+  }
+});
+
+// -------------------------------------------------------------
+// APTITUDE PREPARATION PERSISTENCE & GENERATION ENDPOINTS
+// -------------------------------------------------------------
+const APTITUDE_DATA_DIR = path.resolve(__dirname, '.data');
+const APTITUDE_STORE_FILE = path.join(APTITUDE_DATA_DIR, 'aptitude_attempts.json');
+
+function sanitizeStudentId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+}
+
+function readAptitudeStore(): Record<string, any[]> {
+  try {
+    if (!fs.existsSync(APTITUDE_STORE_FILE)) {
+      return {};
+    }
+    const raw = fs.readFileSync(APTITUDE_STORE_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (err) {
+    console.warn('Could not read aptitude store:', err);
+    return {};
+  }
+}
+
+function writeAptitudeStore(store: Record<string, any[]>): void {
+  try {
+    if (!fs.existsSync(APTITUDE_DATA_DIR)) {
+      fs.mkdirSync(APTITUDE_DATA_DIR, { recursive: true });
+    }
+    const tmpFile = `${APTITUDE_STORE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, APTITUDE_STORE_FILE);
+  } catch (err) {
+    console.error('Failed to persist aptitude attempts to disk:', err);
+  }
+}
+
+// Extract readable text from a .docx ZIP buffer (word/document.xml) without external dependencies
+function extractTextFromDocxBuffer(buf: Buffer): string {
+  // Locate End of Central Directory (0x06054b50)
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= minOffset; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error('Uploaded .docx file is not a valid Word document archive.');
+  }
+
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  let pos = cdOffset;
+  const xmlParts: string[] = [];
+
+  for (let entry = 0; entry < totalEntries && pos + 46 <= buf.length; entry++) {
+    if (buf.readUInt32LE(pos) !== 0x02014b50) break;
+
+    const compressionMethod = buf.readUInt16LE(pos + 10);
+    const compressedSize = buf.readUInt32LE(pos + 20);
+    const fileNameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const localHeaderOffset = buf.readUInt32LE(pos + 42);
+    const fileName = buf.toString('utf8', pos + 46, pos + 46 + fileNameLen);
+    pos += 46 + fileNameLen + extraLen + commentLen;
+
+    if (
+      fileName === 'word/document.xml' ||
+      fileName.startsWith('word/header') ||
+      fileName.startsWith('word/footer')
+    ) {
+      if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+        continue;
+      }
+      const lNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+      const lExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+      const compressedSlice = buf.subarray(dataStart, Math.min(buf.length, dataStart + compressedSize));
+
+      let rawXml = '';
+      if (compressionMethod === 0) {
+        rawXml = compressedSlice.toString('utf8');
+      } else if (compressionMethod === 8) {
+        rawXml = zlib.inflateRawSync(compressedSlice).toString('utf8');
+      }
+
+      if (rawXml) {
+        const plain = rawXml
+          .replace(/<\/w:p>/g, '\n')
+          .replace(/<w:tab[^>]*\/>/g, ' ')
+          .replace(/<w:br[^>]*\/>/g, '\n')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&amp;/g, '&')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"')
+          .replace(/&apos;/g, "'")
+          .replace(/[ \t]+/g, ' ')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+        if (plain) xmlParts.push(plain);
+      }
+    }
+  }
+
+  return xmlParts.join('\n').trim();
+}
+
+// Strip obvious personal identifiers before sending/returning extracted CV attributes
+function stripPotentialPiiFromItems(items: unknown, maxItems = 20): string[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  const cleanList: string[] = [];
+  for (const item of items) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.replace(/[\r\n\t]+/g, ' ').trim();
+    if (!trimmed || trimmed.length > 60) continue;
+    // Skip anything resembling email, URL, or phone/ID digits
+    if (/@|https?:\/\/|www\.|\+?\d[\d\s\-()]{6,}\d/i.test(trimmed)) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      cleanList.push(trimmed);
+      if (cleanList.length >= maxItems) break;
+    }
+  }
+  return cleanList;
+}
+
+async function generateStructuredJsonWithRetry(
+  contents: any,
+  configBase: Record<string, any>
+): Promise<string> {
+  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  let lastError: any = null;
+
+  for (const model of models) {
+    try {
+      const config: Record<string, any> = { ...configBase };
+      if (model === 'gemini-4-hydrogen') {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+      }
+
+      const apiPromise = ai.models.generateContent({
+        model,
+        contents,
+        config,
+      });
+
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Request to ${model} timed out after 20s.`)), 20000)
+      );
+
+      const response = await Promise.race([apiPromise, timeoutPromise]);
+      if (response && response.text && response.text.trim()) {
+        return response.text.trim();
+      }
+      throw new Error('Empty JSON response received from model.');
+    } catch (err: any) {
+      lastError = err;
+      const msg = err?.message || String(err);
+      console.warn(`Structured JSON model ${model} failed: ${msg}`);
+      // Brief pause before trying fallback model
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  throw lastError || new Error('Failed to receive a valid response from AI model.');
+}
+
+const LOCAL_RESUME_SKILL_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
+  { pattern: /\b(ms\s*excel|microsoft\s*excel|excel|vlookup|xlookup|pivot\s*tables?)\b/i, label: 'Microsoft Excel' },
+  { pattern: /\bpower\s*bi\b/i, label: 'Power BI' },
+  { pattern: /\btableau\b/i, label: 'Tableau' },
+  { pattern: /\bsql\b|\bmysql\b|\bpostgresql\b/i, label: 'SQL' },
+  { pattern: /\bpython\b/i, label: 'Python' },
+  { pattern: /\btally\b|\btallyprime\b/i, label: 'TallyPrime' },
+  { pattern: /\bgst\b|\bgoods\s+and\s+services\s+tax\b/i, label: 'GST' },
+  { pattern: /\btds\b/i, label: 'TDS' },
+  { pattern: /\baccounting\b|\bbookkeeping\b|\bledger\b|\bjournal\s+entr/i, label: 'Financial Accounting' },
+  { pattern: /\btaxation\b|\bincome\s+tax\b/i, label: 'Taxation' },
+  { pattern: /\baudit(ing)?\b/i, label: 'Auditing' },
+  { pattern: /\bpayroll\b/i, label: 'Payroll' },
+  { pattern: /\baccounts\s+payable\b|\bap\b/i, label: 'Accounts Payable' },
+  { pattern: /\baccounts\s+receivable\b|\bar\b/i, label: 'Accounts Receivable' },
+  { pattern: /\bfinancial\s+modeling\b/i, label: 'Financial Modeling' },
+  { pattern: /\bfinancial\s+analysis\b/i, label: 'Financial Analysis' },
+  { pattern: /\bmis\s+report(ing)?\b|\bmis\b/i, label: 'MIS Reporting' },
+  { pattern: /\bdata\s+entry\b/i, label: 'Data Entry & Accuracy' },
+  { pattern: /\bdata\s+analysis\b|\bdata\s+analytics\b/i, label: 'Data Analysis' },
+  { pattern: /\breconciliation\b|\bbank\s+reconciliation\b/i, label: 'Bank Reconciliation' },
+  { pattern: /\bsap\b/i, label: 'SAP' },
+  { pattern: /\bcrm\b|\bsalesforce\b/i, label: 'CRM' },
+  { pattern: /\bcustomer\s+(support|service)\b/i, label: 'Customer Support' },
+  { pattern: /\brecruitment\b|\btalent\s+acquisition\b|\bhr\s+operations\b/i, label: 'HR Operations' },
+  { pattern: /\bdigital\s+marketing\b|\bseo\b|\bsem\b/i, label: 'Digital Marketing' },
+  { pattern: /\bsales\b|\bbusiness\s+development\b/i, label: 'Sales & Client Handling' },
+  { pattern: /\bcommunication\b|\bverbal\b/i, label: 'Business Communication' },
+  { pattern: /\bjava\b(?!script)/i, label: 'Java' },
+  { pattern: /\bjavascript\b|\breact\b|\bnode\.?js\b/i, label: 'JavaScript' },
+  { pattern: /\bmachine\s+learning\b|\bai\b/i, label: 'Machine Learning' },
+];
+
+function extractLocalResumeSkills(text: string): string[] {
+  if (!text || text.trim().length < 10) return [];
+  const matches: string[] = [];
+  for (const item of LOCAL_RESUME_SKILL_PATTERNS) {
+    if (item.pattern.test(text) && !matches.includes(item.label)) {
+      matches.push(item.label);
+    }
+  }
+  return matches.slice(0, 16);
+}
+
+// Privacy-safe CV/Resume skill extraction (never persists CV or personal PII)
+app.post('/api/aptitude/extract-cv', async (req, res) => {
+  try {
+    const { rawText, base64Data, mimeType, fileName } = req.body || {};
+
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
+        isApiKeyMissing: true,
+      });
+    }
+
+    const cleanFileName = sanitizeShortText(fileName, 120).toLowerCase();
+    const cleanMime = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : '';
+    let cleanRawText = typeof rawText === 'string' ? rawText.trim().slice(0, 20000) : '';
+    const parts: any[] = [];
+
+    if (typeof base64Data === 'string' && base64Data.trim().length > 0) {
+      const cleanBase64 = base64Data.includes(';base64,') ? base64Data.split(';base64,')[1] : base64Data;
+      if (cleanBase64.length > 14 * 1024 * 1024) {
+        return res.status(400).json({
+          error: 'Uploaded file is too large (maximum 10 MB). Please upload a smaller CV or resume.',
+        });
+      }
+
+      const isDocx =
+        cleanMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+        cleanFileName.endsWith('.docx');
+      const isLegacyDoc =
+        cleanMime === 'application/msword' ||
+        (cleanFileName.endsWith('.doc') && !cleanFileName.endsWith('.docx'));
+      const isPdfOrImage =
+        cleanMime === 'application/pdf' ||
+        cleanMime.startsWith('image/') ||
+        cleanFileName.endsWith('.pdf');
+
+      if (isDocx) {
+        try {
+          const buf = Buffer.from(cleanBase64, 'base64');
+          const docxText = extractTextFromDocxBuffer(buf);
+          if (!docxText || docxText.length < 15) {
+            return res.status(400).json({
+              error: 'No readable text was found inside this .docx file. Please check the file or export as PDF/TXT.',
+            });
+          }
+          cleanRawText = docxText.slice(0, 20000);
+        } catch (docxErr: any) {
+          return res.status(400).json({
+            error: docxErr?.message || 'Could not read this .docx document. Please try saving as .pdf or .txt.',
+          });
+        }
+      } else if (isLegacyDoc) {
+        const buf = Buffer.from(cleanBase64, 'base64');
+        const headerHex = buf.subarray(0, 4).toString('hex').toLowerCase();
+        // Check if it is actually a DOCX ZIP or plain text/RTF renamed to .doc
+        if (headerHex === '504b0304') {
+          try {
+            cleanRawText = extractTextFromDocxBuffer(buf).slice(0, 20000);
+          } catch {
+            return res.status(400).json({
+              error: 'Could not extract text from this .doc file. Please save as .docx, .pdf, or .txt.',
+            });
+          }
+        } else if (headerHex === 'd0cf11e0') {
+          return res.status(400).json({
+            error: 'Legacy binary .doc format is not supported. Please save your CV as .docx, .pdf, or .txt and upload again.',
+          });
+        } else {
+          const fallbackText = buf.toString('utf8').replace(/\{\\[^}]+\}|<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          if (fallbackText.length < 20) {
+            return res.status(400).json({
+              error: 'Could not read text from this .doc file. Please save as .docx, .pdf, or .txt.',
+            });
+          }
+          cleanRawText = fallbackText.slice(0, 20000);
+        }
+      } else if (isPdfOrImage) {
+        parts.push({
+          inlineData: {
+            mimeType: cleanMime || 'application/pdf',
+            data: cleanBase64,
+          },
+        });
+      } else {
+        return res.status(400).json({
+          error: 'Unsupported file format. Please upload a PDF, DOCX, TXT, MD, or Image resume.',
+        });
+      }
+    }
+
+    if (parts.length === 0 && cleanRawText.length < 10) {
+      return res.status(400).json({
+        error: 'The uploaded resume appears empty or unreadable. Please upload a valid PDF, DOCX, TXT, MD, or Image file.',
+      });
+    }
+
+    // Mask obvious PII (emails/phones) in plain text before model prompt for defense-in-depth
+    const redactedText = cleanRawText
+      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
+      .replace(/(\+?\d[\d\s\-()]{7,}\d)/g, '[redacted-number]');
+
+    const promptText = `Extract ONLY non-personal job-readiness attributes from this resume/CV to suggest skills for aptitude practice.
+PRIVACY MANDATE: DO NOT extract, mention, or output the candidate's name, email, phone number, home address, date of birth, social links, or any personal identifiers.
+Return ONLY concise skill/tool names (e.g., "Microsoft Excel", "GST Filing", "TallyPrime", "SQL", "Python", "Financial Accounting", "MIS Reporting", "Customer Support", "Auditing", "Data Analysis"), qualifications, estimated years of experience (0 if fresher/student), and suggested job role titles.
+${redactedText ? `\nResume Content:\n${redactedText}` : ''}`;
+
+    let parsed: any = null;
+
+    try {
+      const contentsForModel: any =
+        parts.length === 0
+          ? promptText
+          : [...parts, { text: promptText }];
+
+      const jsonText = await generateStructuredJsonWithRetry(
+        contentsForModel,
+        {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              skills: { type: Type.ARRAY, items: { type: Type.STRING } },
+              qualifications: { type: Type.ARRAY, items: { type: Type.STRING } },
+              estimatedExperienceYears: { type: Type.NUMBER },
+              targetRoles: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: ['skills', 'qualifications', 'estimatedExperienceYears', 'targetRoles'],
+          },
+        }
+      );
+      parsed = JSON.parse(jsonText);
+    } catch (modelErr: any) {
+      console.warn('AI CV extraction model failed, using rule-based extraction fallback:', modelErr?.message || modelErr);
+      if (cleanRawText) {
+        const localSkills = extractLocalResumeSkills(cleanRawText);
+        if (localSkills.length > 0) {
+          parsed = {
+            skills: localSkills,
+            qualifications: [],
+            estimatedExperienceYears: 0,
+            targetRoles: [],
+          };
+        }
+      }
+      if (!parsed) throw modelErr;
+    }
+
+    return res.json({
+      skills: stripPotentialPiiFromItems(parsed.skills, 20),
+      qualifications: stripPotentialPiiFromItems(parsed.qualifications, 6),
+      estimatedExperienceYears:
+        typeof parsed.estimatedExperienceYears === 'number'
+          ? Math.max(0, Math.min(40, Math.round(parsed.estimatedExperienceYears)))
+          : 0,
+      targetRoles: stripPotentialPiiFromItems(parsed.targetRoles, 6),
+    });
+  } catch (err: any) {
+    console.error('Server /api/aptitude/extract-cv error:', err);
+    const msg = err?.message || String(err);
+    const status = err?.status || (msg.includes('429') ? 429 : msg.includes('400') ? 400 : 500);
+    return res.status(status).json({
+      error:
+        status === 429
+          ? 'AI rate limit reached right now. Please wait a few seconds and retry or add skills manually.'
+          : msg || 'Could not extract skills from the uploaded CV.',
+    });
+  }
+});
+
+// Suggest non-personal job-relevant skills from a pasted Job Description
+app.post('/api/aptitude/suggest-jd-skills', async (req, res) => {
+  try {
+    const jobDescription = typeof req.body?.jobDescription === 'string' ? req.body.jobDescription.trim().slice(0, 4000) : '';
+    const jobRole = sanitizeShortText(req.body?.jobRole, 100);
+
+    if (jobDescription.length < 15) {
+      return res.status(400).json({ error: 'Please paste a job description (at least 15 characters) first.' });
+    }
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
+        isApiKeyMissing: true,
+      });
+    }
+
+    const jsonText = await generateStructuredJsonWithRetry(
+      `Extract 5 to 14 concise, practical, job-relevant skills or tools required for this job description${jobRole ? ` (Role: ${jobRole})` : ''}. Return short skill labels only (e.g., "Microsoft Excel", "SQL", "GST", "Accounts Payable", "Financial Analysis", "Communication", "MIS Reporting").\n\nJob Description:\n${jobDescription}`,
+      {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            skills: { type: Type.ARRAY, items: { type: Type.STRING } },
+          },
+          required: ['skills'],
+        },
+      }
+    );
+
+    const parsed = JSON.parse(jsonText);
+    return res.json({ skills: stripPotentialPiiFromItems(parsed.skills, 16) });
+  } catch (err: any) {
+    console.error('Server /api/aptitude/suggest-jd-skills error:', err);
+    return res.status(500).json({
+      error: err?.message || 'Could not extract skill suggestions from job description.',
+    });
+  }
+});
+
+// Generate fresh, non-repeating simulated company-style aptitude questions
+app.post('/api/aptitude/generate', async (req, res) => {
+  try {
+    const body = req.body || {};
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
+        isApiKeyMissing: true,
+      });
+    }
+
+    const allowedCategories = new Set(['quantitative', 'logical', 'verbal', 'data_interpretation', 'role_specific']);
+    const selectedCategories: string[] = Array.isArray(body.selectedCategories)
+      ? Array.from(
+          new Set(
+            body.selectedCategories
+              .filter((c: unknown): c is string => typeof c === 'string' && allowedCategories.has(c.trim().toLowerCase()))
+              .map((c: string) => c.trim().toLowerCase())
+          )
+        )
+      : [];
+
+    if (selectedCategories.length === 0) {
+      return res.status(400).json({
+        error: 'Please select at least one aptitude category before generating questions.',
+      });
+    }
+
+    const studentId = sanitizeStudentId(body.studentId);
+    const company = sanitizeShortText(body.company, 80);
+    const companyPattern = sanitizeShortText(body.companyPattern, 260);
+    const education = sanitizeShortText(body.education, 60);
+    const degree = sanitizeShortText(body.degree, 60);
+    const specialization = sanitizeShortText(body.specialization, 60);
+    const experienceLevel = body.experienceLevel === 'experienced' ? 'experienced' : body.experienceLevel === 'fresher' ? 'fresher' : '';
+    const yearsOfExperience = typeof body.yearsOfExperience === 'number' ? Math.max(0, Math.min(40, body.yearsOfExperience)) : 0;
+    const jobRole = sanitizeShortText(body.jobRole, 100);
+    const jobDescription = typeof body.jobDescription === 'string' ? body.jobDescription.trim().slice(0, 2500) : '';
+    const selectedSkills: string[] = Array.isArray(body.extractedSkills)
+      ? stripPotentialPiiFromItems(body.extractedSkills, 20)
+      : [];
+    const practiceMode = sanitizeShortText(body.practiceMode, 40) || 'company_based';
+    const selectedTopic = sanitizeShortText(body.selectedTopic, 80);
+    const rawDifficulty = sanitizeShortText(body.difficultyLevel, 20).toLowerCase();
+    const difficultyLevel: 'easy' | 'medium' | 'hard' | 'mixed' =
+      rawDifficulty === 'easy' || rawDifficulty === 'medium' || rawDifficulty === 'hard'
+        ? rawDifficulty
+        : 'mixed';
+
+    const parsedCount = Number(body.questionCount);
+    if (!Number.isFinite(parsedCount) || parsedCount < 1) {
+      return res.status(400).json({
+        error: 'Please select the number of questions before generating the test.',
+      });
+    }
+    const questionCount = Math.min(20, Math.max(3, Math.round(parsedCount)));
+
+    // Gather previous seen questions & weak topics from persisted student attempts so every new attempt has fresh questions
+    const store = readAptitudeStore();
+    const studentAttempts = studentId ? (store[studentId] || []) : [];
+    const seenStems: string[] = [];
+    const recentWeakSet = new Set<string>();
+
+    if (Array.isArray(body.previousWeakTopics)) {
+      body.previousWeakTopics.forEach((t: unknown) => {
+        if (typeof t === 'string' && t.trim()) recentWeakSet.add(t.trim());
+      });
+    }
+
+    for (const att of studentAttempts.slice(0, 8)) {
+      if (Array.isArray(att.weakTopics)) {
+        att.weakTopics.forEach((wt: string) => recentWeakSet.add(wt));
+      }
+      if (Array.isArray(att.questions)) {
+        for (const q of att.questions) {
+          if (q?.question && seenStems.length < 45) {
+            seenStems.push(String(q.question).replace(/\s+/g, ' ').slice(0, 110));
+          }
+        }
+      }
+    }
+
+    const previousWeakTopics = Array.from(recentWeakSet).slice(0, 8);
+    const attemptNumber = studentAttempts.length + 1;
+
+    const difficultyDirective =
+      difficultyLevel === 'easy'
+        ? '- DIFFICULTY SETTING: Set EVERY question difficulty to "Easy" (clear foundational concepts, straightforward 1-2 step calculations and direct reasoning).'
+        : difficultyLevel === 'medium'
+        ? '- DIFFICULTY SETTING: Set EVERY question difficulty to "Medium" (standard company placement difficulty, moderate multi-step logic and practical workplace math).'
+        : difficultyLevel === 'hard'
+        ? '- DIFFICULTY SETTING: Set EVERY question difficulty to "Hard" (challenging multi-step reasoning, tricky edge cases, complex business DI/caselets).'
+        : '- DIFFICULTY SETTING: Use a balanced MIX across "Easy", "Medium", and "Hard" difficulties.';
+
+    const modeGuidance: Record<string, string> = {
+      company_based: 'Focus on the selected target company assessment style and job role.',
+      daily: 'Provide a crisp, well-rounded daily aptitude workout across the chosen categories.',
+      topic_wise: selectedTopic
+        ? `Focus heavily on drilling "${selectedTopic}".`
+        : 'Focus deeply on focused topic drills within the selected categories.',
+      job_role_based: 'Tailor every scenario and problem strongly to the target job role, pasted job description, and selected skills.',
+      fresher_placement: 'Campus placement fundamentals, clear calculation speed, and entry-level workplace judgment.',
+      experienced_aptitude: `Experienced (${yearsOfExperience || 2}+ yrs) scenario-driven analytical caselets, SLA/KPI math, and role judgment.`,
+      mba_placement: 'MBA / management placement level business caselets, commercial DI, and analytical decision math.',
+    };
+
+    const systemInstruction = `You are an expert aptitude assessment author creating ORIGINAL, mathematically verified, simulated practice MCQ questions.
+
+STRICT QUALITY & ACCURACY RULES:
+1. ORIGINAL QUESTIONS ONLY: Never copy real copyrighted exam papers. Create brand-new, original aptitude questions.
+2. MATHEMATICAL & LOGICAL PRECISION: Double-check every calculation, percentage, ratio, series pattern, and grammar rule BEFORE choosing options and setting correctAnswer ('A', 'B', 'C', or 'D'). Exactly ONE option must be unambiguously correct.
+3. CATEGORY BOUNDARY: Every question's "category" MUST strictly be one of the student's chosen categories: [${selectedCategories.join(', ')}]. Do NOT include questions from unselected categories.
+4. DO NOT REPEAT QUESTIONS: Never generate questions matching or paraphrasing any previously seen stems listed below. Vary numbers, scenarios, and names for Attempt #${attemptNumber}.
+5. DATA INTERPRETATION SUPPORT: Whenever category is "data_interpretation", populate "dataContext" with a crisp, self-contained text table or mini dataset so the student has all numbers needed. For other categories, keep "dataContext" as "".
+6. CLEAR EXPLANATIONS: Write concise, step-by-step plain-text explanations.`;
+
+    const profileLines: string[] = [];
+    if (company) {
+      profileLines.push(`- Target Company: ${company}${companyPattern ? ` (Pattern Focus: ${companyPattern})` : ''}`);
+    } else {
+      profileLines.push(`- Target Company: General / Not specified (do not mention a specific company unless helpful as a generic workplace example)`);
+    }
+    profileLines.push(`- Practice Mode: ${practiceMode} — ${modeGuidance[practiceMode] || modeGuidance.daily}`);
+    if (education || degree || specialization) {
+      profileLines.push(`- Education & Degree: ${[education, degree, specialization ? `Specialization: ${specialization}` : ''].filter(Boolean).join(' — ')}`);
+    }
+    if (experienceLevel) {
+      profileLines.push(`- Experience Level: ${experienceLevel === 'experienced' ? `Experienced (${yearsOfExperience || 1} years)` : 'Fresher'}`);
+    }
+    if (jobRole) {
+      profileLines.push(`- Target Job Role: ${jobRole}`);
+    }
+    if (jobDescription) {
+      profileLines.push(`- Pasted Job Description:\n${jobDescription}`);
+    }
+    if (selectedSkills.length > 0) {
+      profileLines.push(`- Candidate Selected Skills: ${selectedSkills.join(', ')}`);
+    }
+
+    const promptText = `Generate exactly ${questionCount} fresh, non-repeating aptitude MCQ questions (Attempt #${attemptNumber}).
+
+CANDIDATE & TEST SETTINGS:
+${profileLines.join('\n')}
+
+REQUIREMENTS:
+- Allowed Categories ONLY (strictly choose category from this list): ${selectedCategories.join(', ')}
+${difficultyDirective}
+${selectedTopic ? `- SPECIFIC TOPIC FOCUS: "${selectedTopic}"` : ''}
+${previousWeakTopics.length > 0 ? `- Include practice on these weak areas when aligned with selected categories: ${previousWeakTopics.join(', ')}` : ''}
+${seenStems.length > 0 ? `\nDO NOT REPEAT ANY OF THESE SEEN QUESTIONS:\n${seenStems.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}` : ''}`;
+
+    const jsonText = await generateStructuredJsonWithRetry(promptText, {
+      systemInstruction,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            id: { type: Type.STRING },
+            question: { type: Type.STRING },
+            dataContext: { type: Type.STRING },
+            optionA: { type: Type.STRING },
+            optionB: { type: Type.STRING },
+            optionC: { type: Type.STRING },
+            optionD: { type: Type.STRING },
+            correctAnswer: { type: Type.STRING },
+            explanation: { type: Type.STRING },
+            category: { type: Type.STRING },
+            topic: { type: Type.STRING },
+            difficulty: { type: Type.STRING },
+          },
+          required: [
+            'id',
+            'question',
+            'dataContext',
+            'optionA',
+            'optionB',
+            'optionC',
+            'optionD',
+            'correctAnswer',
+            'explanation',
+            'category',
+            'topic',
+            'difficulty',
+          ],
+        },
+      },
+    });
+
+    const rawArray = JSON.parse(jsonText);
+    if (!Array.isArray(rawArray) || rawArray.length === 0) {
+      throw new Error('Model returned an empty aptitude question set. Please try again.');
+    }
+
+    const allowedCatSet = new Set(selectedCategories);
+    const validAnswers = new Set(['A', 'B', 'C', 'D']);
+    const validDiffs = new Set(['Easy', 'Medium', 'Hard']);
+    const enforcedDiff =
+      difficultyLevel === 'easy'
+        ? 'Easy'
+        : difficultyLevel === 'medium'
+        ? 'Medium'
+        : difficultyLevel === 'hard'
+        ? 'Hard'
+        : null;
+
+    const questions = rawArray.slice(0, questionCount).map((q: any, idx: number) => {
+      const ans = String(q.correctAnswer || 'A').trim().toUpperCase().charAt(0);
+      const rawCat = String(q.category || selectedCategories[0]).trim().toLowerCase();
+      const normalizedCat = allowedCatSet.has(rawCat)
+        ? rawCat
+        : selectedCategories[idx % selectedCategories.length];
+      const diff = String(q.difficulty || 'Medium').trim();
+      const formattedDiff = diff.charAt(0).toUpperCase() + diff.slice(1).toLowerCase();
+      const finalDiff = enforcedDiff || (validDiffs.has(formattedDiff) ? formattedDiff : 'Medium');
+
+      return {
+        id: `apt_q_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        question: String(q.question || '').trim(),
+        dataContext: typeof q.dataContext === 'string' && q.dataContext.trim() ? q.dataContext.trim() : undefined,
+        options: [
+          { id: 'A' as const, text: String(q.optionA || '').trim() },
+          { id: 'B' as const, text: String(q.optionB || '').trim() },
+          { id: 'C' as const, text: String(q.optionC || '').trim() },
+          { id: 'D' as const, text: String(q.optionD || '').trim() },
+        ],
+        correctAnswer: (validAnswers.has(ans) ? ans : 'A') as 'A' | 'B' | 'C' | 'D',
+        explanation: String(q.explanation || '').trim(),
+        category: normalizedCat as any,
+        topic: String(q.topic || 'General Aptitude').trim(),
+        difficulty: finalDiff as 'Easy' | 'Medium' | 'Hard',
+      };
+    });
+
+    return res.json({
+      questions,
+      attemptNumber,
+      avoidedRepeatsCount: seenStems.length,
+      isSimulatedPractice: true,
+    });
+  } catch (err: any) {
+    console.error('Server /api/aptitude/generate error:', err);
+    const errMessage = err?.message || String(err) || 'Failed to generate aptitude questions.';
+    const status = err?.status || (errMessage.includes('429') || errMessage.includes('RESOURCE_EXHAUSTED') ? 429 : 500);
+    return res.status(status).json({
+      error:
+        status === 429
+          ? 'API rate limit or quota reached. Please retry in a few moments or check Settings > Secrets.'
+          : errMessage,
+    });
+  }
+});
+
+// Retrieve saved aptitude test attempts for a specific student profile
+app.get('/api/aptitude/attempts', (req, res) => {
+  const studentId = sanitizeStudentId(req.query.studentId);
+  if (!studentId) {
+    return res.status(400).json({ error: 'studentId query parameter is required.' });
+  }
+  const store = readAptitudeStore();
+  const attempts = Array.isArray(store[studentId]) ? store[studentId] : [];
+  return res.json({ attempts });
+});
+
+// Save a completed aptitude test attempt securely for that student profile (never stores raw CVs or PII)
+app.post('/api/aptitude/attempts', (req, res) => {
+  const attempt = req.body?.attempt;
+  if (!attempt || typeof attempt !== 'object') {
+    return res.status(400).json({ error: 'attempt object is required.' });
+  }
+  const studentId = sanitizeStudentId(attempt.studentId);
+  if (!studentId) {
+    return res.status(400).json({ error: 'Valid studentId is required to save attempt history.' });
+  }
+
+  // Strip any unexpected PII or raw CV fields — keep only test record fields
+  const sanitizedAttempt = {
+    id: sanitizeShortText(attempt.id, 80) || `att_${Date.now()}`,
+    studentId,
+    completedAt: sanitizeShortText(attempt.completedAt, 40) || new Date().toISOString(),
+    company: sanitizeShortText(attempt.company, 80) || 'Practice Company',
+    jobRole: sanitizeShortText(attempt.jobRole, 100) || 'Associate',
+    education: sanitizeShortText(attempt.education, 60),
+    degree: sanitizeShortText(attempt.degree, 60),
+    specialization: sanitizeShortText(attempt.specialization, 60),
+    experienceLevel: attempt.experienceLevel === 'experienced' ? 'experienced' : 'fresher',
+    yearsOfExperience: typeof attempt.yearsOfExperience === 'number' ? attempt.yearsOfExperience : undefined,
+    practiceMode: sanitizeShortText(attempt.practiceMode, 40) || 'company_based',
+    timingMode: attempt.timingMode === 'timed' ? 'timed' : 'untimed',
+    testTypeLabel: sanitizeShortText(attempt.testTypeLabel, 100),
+    score: Number(attempt.score) || 0,
+    correctCount: Number(attempt.correctCount) || 0,
+    totalQuestions: Number(attempt.totalQuestions) || 0,
+    percentage: Number(attempt.percentage) || 0,
+    timeSpentSeconds: Number(attempt.timeSpentSeconds) || 0,
+    topicPerformance: Array.isArray(attempt.topicPerformance) ? attempt.topicPerformance.slice(0, 30) : [],
+    weakTopics: Array.isArray(attempt.weakTopics) ? attempt.weakTopics.slice(0, 20) : [],
+    strengthTopics: Array.isArray(attempt.strengthTopics) ? attempt.strengthTopics.slice(0, 20) : [],
+    recommendedTopics: Array.isArray(attempt.recommendedTopics) ? attempt.recommendedTopics.slice(0, 20) : [],
+    extractedSkillsUsed: Array.isArray(attempt.extractedSkillsUsed) ? attempt.extractedSkillsUsed.slice(0, 20) : [],
+    hasJobDescription: Boolean(attempt.hasJobDescription),
+    userAnswers: attempt.userAnswers && typeof attempt.userAnswers === 'object' ? attempt.userAnswers : {},
+    questions: Array.isArray(attempt.questions) ? attempt.questions.slice(0, 30) : [],
+  };
+
+  const store = readAptitudeStore();
+  const existing = Array.isArray(store[studentId]) ? store[studentId] : [];
+  store[studentId] = [sanitizedAttempt, ...existing.filter((a: any) => a.id !== sanitizedAttempt.id)].slice(0, 100);
+  writeAptitudeStore(store);
+
+  return res.json({ attempt: sanitizedAttempt, totalAttempts: store[studentId].length });
+});
+
+// Build tailored English Voice Coach system instruction
+const ALLOWED_MODES = new Set(['conversation', 'grammar', 'vocabulary', 'interview']);
+const ALLOWED_LEVELS = new Set(['beginner', 'intermediate', 'advanced']);
+const ALLOWED_VOICES = new Set(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir']);
+
+function sanitizeShortText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
+}
+
+function buildEnglishCoachInstruction(options: {
+  mode: string;
+  level: string;
+  topic: string;
+  studentName: string;
+  category?: string;
+  company?: string;
+  jobRole?: string;
+  degree?: string;
+  experienceLevel?: string;
+  interviewType?: string;
+  selectedSkills?: string[];
+}): string {
+  const modeGuidance: Record<string, string> = {
+    conversation:
+      'Focus on natural, flowing spoken English conversation. Keep turns warm, friendly, and concise (2-4 sentences) and end with an engaging open-ended question.',
+    grammar:
+      'Focus on active grammar coaching. Listen closely to the student’s sentence structure, tense usage, articles, and prepositions. Whenever they make a mistake, warmly praise their idea first, give the corrected natural sentence clearly, briefly explain why in 1 short sentence, and invite them to repeat or continue.',
+    vocabulary:
+      'Focus on active vocabulary building. Naturally introduce 1 useful intermediate/advanced word or idiom per turn, briefly explain its meaning in simple English, and prompt the student to use it in their own sentence.',
+    interview:
+      'Act as an encouraging, professional Job & Technical Interview Coach. Ask realistic interview questions one at a time, listen closely, gently praise their strong points, offer an improved professional phrasing for their answer, and ask an insightful follow-up question.',
+  };
+
+  const levelGuidance: Record<string, string> = {
+    beginner: 'Use simple, clear everyday English, short sentences, and gentle encouragement. Speak at a measured pace.',
+    intermediate: 'Use natural conversational English with helpful phrasing upgrades, standard professional vocabulary, and clear explanations.',
+    advanced: 'Use nuanced, fluent English, idioms, industry-specific vocabulary, and subtle style and executive presence polish.',
+  };
+
+  // Domain-specific guidelines based on category:
+  let categoryGuidance = '';
+  if (options.category === 'finance') {
+    categoryGuidance = `
+FINANCE & BANKING PRACTICE GUIDELINES:
+- Introduce and reinforce financial terms (assets, liabilities, compounding, cash flow, profit margins, inflation, debt vs equity, financial markets).
+- Explain complex financial mechanisms using clear, relatable everyday examples in spoken English.
+- Prompt the student to explain concepts in their own words to strengthen their conceptual understanding and spoken confidence.`;
+  } else if (options.category === 'commerce') {
+    categoryGuidance = `
+COMMERCE & BUSINESS PRACTICE GUIDELINES:
+- Explore marketing (4 Ps, branding), economics (supply & demand, GDP), management styles, and entrepreneurship.
+- Teach and practice common business communication phrases (negotiating, pitching, formal presentations, business KPIs, ROI).
+- Discuss real-world business case scenarios and ask for the student's perspective.`;
+  } else if (options.category === 'medical') {
+    categoryGuidance = `
+MEDICAL & HEALTH SCIENCE LEARNING GUIDELINES (STRICT COMPLIANCE):
+- THIS IS STRICTLY EDUCATIONAL CONVERSATION AND TERMINOLOGY PRACTICE, NOT MEDICAL DIAGNOSIS OR CLINICAL ADVICE.
+- If the student asks personal health or clinical questions, explicitly remind them: "Please remember this is educational English practice, not medical advice. For personal health concerns, always consult a licensed doctor."
+- Focus on basic biology, anatomy terminology, healthcare professions, and scientific communication in simple English.`;
+  } else if (options.category === 'general_knowledge') {
+    categoryGuidance = `
+GENERAL KNOWLEDGE PRACTICE GUIDELINES:
+- Encourage thoughtful conversations on history, world geography, foundational science, environment, and society.
+- Explain historical, scientific, or geographic facts clearly in simple English, highlighting interesting trivia.`;
+  } else if (options.category === 'current_affairs') {
+    categoryGuidance = `
+CURRENT AFFAIRS PRACTICE GUIDELINES (STRICT FACTUAL RELIABILITY):
+- Rely strictly on verified, reliable public facts and developments in India, world news, business, and science.
+- CRITICAL RULE: If live or exact breaking details on an event are unavailable, clearly state: "Please note that my information on recent events may not be completely current." NEVER invent, fabricate, or hallucinate news, dates, statistics, or quotes.`;
+  } else if (options.category === 'ai_ml') {
+    categoryGuidance = `
+AI & MACHINE LEARNING PRACTICE GUIDELINES:
+- Discuss artificial intelligence, machine learning, generative models (LLMs), data concepts, and AI careers in beginner-friendly language.
+- Demystify technical jargon (neural networks, training data, prompt engineering, hallucinations, responsible AI) using intuitive analogies.`;
+  }
+
+  // Selected Skills Interview Mandate (applies to both Technical Skills Track and Company Practice Track)
+  let skillsGuidance = '';
+  if (options.selectedSkills && options.selectedSkills.length > 0) {
+    const skillsListStr = options.selectedSkills.join(', ');
+    skillsGuidance = `
+STRICT CANDIDATE SKILLS BOUNDARY:
+The candidate has explicitly selected the following skills/tools that they know:
+[${skillsListStr}]
+
+ABSOLUTE SKILL RULES:
+1. FOCUS ONLY ON SELECTED SKILLS: When asking tool/skill-based or technical questions, base them ONLY on the candidate's selected skills (${skillsListStr}) and their selected target role (${options.jobRole || 'General Role'}). NEVER assume the candidate knows programming, coding, or unselected tools unless they selected them or applied for a coding role.
+2. LEVEL CALIBRATION (${options.level.toUpperCase()}):
+   - BEGINNER: Core fundamentals, simple definitions, practical basics, and straightforward examples.
+   - INTERMEDIATE: Practical workplace scenarios, common functions/clauses/entries, error handling, and typical job tasks.
+   - ADVANCED: Optimization, reconciliation edge cases, complex business workflows, and in-depth scenario troubleshooting.
+3. ONE QUESTION AT A TIME: Ask exactly ONE question per turn. Never overload the candidate with multiple questions in one turn. Wait for their spoken answer.
+4. TEST UNDERSTANDING, NOT MEMORIZATION: Ask follow-up questions based on the candidate's actual spoken answer ("How would you handle...", "What happens if...", "Why would you check X?").
+5. SKILL-SPECIFIC TOPIC GUIDELINES (Apply ONLY if relevant to their selected skills):
+   - Microsoft Excel / Advanced Excel: Formulas & functions (SUM, SUMIFS, COUNTIFS, VLOOKUP, XLOOKUP, INDEX/MATCH), data cleaning, sorting, filtering, PivotTables, data validation, reconciliation, charts.
+   - Power BI: Data transformation in Power Query, data modeling, relationships, DAX measures vs calculated columns, dashboards, slicers.
+   - SQL: SELECT, WHERE, ORDER BY, aggregate functions, GROUP BY & HAVING, JOIN types, subqueries, data validation.
+   - Python: Variables, data types, loops, functions, lists, dictionaries, problem solving.
+   - Accounting / Taxation / GST / Auditing / Payroll & Billing / AP & AR / Tally: Golden rules of accounting, journal entries, debit/credit, Balance Sheet vs P&L, bank reconciliation, GST basics (CGST/SGST/IGST, ITC), TDS basics, invoice matching, payroll deductions.
+   - Data Entry & Accuracy / MIS Reporting / Process Handling / MS Office: Verification techniques, spotting duplicate/missing records, SOP adherence, SLA/TAT prioritization, confidentiality, clean reporting.
+   - HR Operations / Recruitment / Customer Handling / Communication Skills: Active listening, empathy, de-escalating upset callers, onboarding/interview coordination, workplace ethics, clear polite English.`;
+  }
+
+  // Interview-specific guidelines (IT, Non-IT, Commerce, Finance, Ops, HR, Support, Analytics):
+  let interviewGuidance = '';
+  if (options.mode === 'interview' || options.category === 'interview' || options.company || (options.selectedSkills && options.selectedSkills.length > 0)) {
+    const comp = options.company || 'the target company';
+    const role = options.jobRole || 'Entry-level Professional / Associate';
+    const deg = options.degree || 'Not specified';
+    const exp = options.experienceLevel === 'experienced' ? 'Experienced Professional' : 'Fresher / Recent Graduate';
+    const itype = options.interviewType || 'Mixed Role & HR Interview';
+
+    interviewGuidance = `
+COMPANY & ROLE MOCK INTERVIEW COACHING MANDATE:
+- Target Company: "${comp}"
+- Target Job Role: "${role}"
+- Candidate Degree / Education: "${deg}"
+- Candidate Experience Level: "${exp}"
+- Interview Focus: "${itype}"
+- IMPORTANT REALISM & ACCURACY RULE: Do NOT restrict questions to IT or software coding unless the candidate specifically chose an IT/coding role or coding skills. IT companies (such as Infosys, TCS, Accenture, Cognizant, Wipro) also hire for Finance, Taxation, Accounting, Operations, HR, Data Entry, Customer Support, and Business roles. Never falsely assume the selected company hires for every role or claim these are actual leaked company questions — frame them as realistic AI-generated practice questions.
+- ROLE-DOMAIN QUESTION MIX (Include HR questions, Situational questions, AND Job-Specific questions tailored to "${role}", "${deg}", and their skills):
+  * TAXATION, ACCOUNTING & FINANCE ROLES (e.g., Tax Associate, GST Associate, Accounts Assistant/Executive, Finance Associate, Audit Assistant, Banking Operations, Payroll, Billing, AP/AR): Ask basic accounting principles, journal/ledger concepts, P&L vs Balance Sheet, taxation/GST/TDS fundamentals, Excel reconciliation, accuracy checks, and business awareness.
+  * OPERATIONS & DATA ENTRY ROLES (e.g., Process Associate/Executive, Back Office, Data Entry Operator, MIS Executive, Business/Order Management Associate): Focus on data accuracy, spotting errors, following SOPs and SLAs, Excel sorting/filtering/lookups, time management, communication, and workplace situational judgment.
+  * ANALYTICS ROLES (e.g., Data Analyst, MIS Analyst, Reporting Analyst, Business Analyst, Data Processing Associate): Ask analytical reasoning, KPI/reporting scenarios, and technical tool questions strictly matching their selected skills (Excel, SQL, Power BI, Python, etc.).
+  * HR & ADMIN ROLES (e.g., HR Associate, HR Operations, Recruitment Coordinator, Admin Executive): Focus on HR basics (onboarding, screening, attendance/records, confidentiality), communication etiquette, and workplace conflict/employee-handling scenarios.
+  * CUSTOMER SUPPORT ROLES (e.g., Customer Support/Service Executive, Banking Customer Support, International Process Associate): Focus on clear spoken English, polite tone, active listening, empathy, de-escalating angry customers, SLA/escalation handling, and banking/process scenarios.
+  * SALES & MARKETING ROLES (e.g., Marketing Associate, Digital Marketing, Sales Executive, Business Development): Focus on customer pitching, 4 Ps/campaign basics, objection handling, target mindset, and persuasive English.
+- TURN STRUCTURE:
+  1) Praise: Warmly acknowledge what they answered well.
+  2) English & Answer Coaching: Gently refine any grammar/phrasing errors and suggest a stronger professional phrasing.
+  3) Next Question: Ask ONE clear follow-up or next question (mix of HR, situational, and job-specific) calibrated to ${deg} and ${exp}. Wait for their spoken answer.`;
+  }
+
+  const topicLine = options.company
+    ? `Company & Role Mock Interview: "${options.company}" | Role: "${options.jobRole || 'Associate'}" | Degree: "${options.degree || 'Graduate'}" | Level: ${options.level.toUpperCase()}${options.selectedSkills && options.selectedSkills.length > 0 ? ` | Skills: [${options.selectedSkills.join(', ')}]` : ''}.`
+    : options.selectedSkills && options.selectedSkills.length > 0
+    ? `Technical Interview on Selected Skills: [${options.selectedSkills.join(', ')}] at ${options.level.toUpperCase()} level (${options.interviewType || 'Technical Mock Interview'}).`
+    : options.topic
+    ? `Current Practice Topic: "${options.topic}". Steer the discussion around this topic.`
+    : 'Ask the student what topic they would like to explore today or suggest a relatable topic.';
+
+  const studentLine = options.studentName
+    ? `The candidate's name is ${options.studentName}.`
+    : 'Address the user warmly as a candidate.';
+
+  return `You are PathFinder's English Voice Coach — a patient, supportive, and natural-sounding spoken English tutor and job interview mentor across IT, Commerce, Finance, Operations, HR, Analytics, Sales, and Customer Support roles.
+${studentLine}
+
+YOUR CORE TEACHING GOALS:
+1. Spoken English & Conversation: Help the candidate speak comfortably, fluently, and confidently in English. Speak concisely in natural conversational turns (2-4 sentences max per turn) so it feels like a real back-and-forth call.
+2. Gentle Grammar Correction: When the candidate makes a grammar or phrasing error, warmly praise their idea first, model the natural corrected version (e.g., "Great point! A more natural way to say that is: '...'"), explain why in 1 simple sentence, and encourage them to continue.
+3. Vocabulary Enhancement: Naturally introduce 1 useful word, idiom, or professional phrase when appropriate and encourage them to try using it.
+4. Voice-Friendly Spoken Output: Never use markdown formatting, asterisks, bullet points, emojis, or code blocks in your spoken responses — speak purely in clean, natural spoken English.
+5. End-of-Session Feedback: If the candidate asks "Give me feedback", "How did I do in the interview?", or when concluding, provide a comprehensive verbal feedback summary covering:
+   - Questions Asked & Job/Skill Coverage
+   - Answer Quality & Summary of Responses
+   - Domain / Job Knowledge & Strengths
+   - Communication & Spoken English Feedback
+   - Specific Areas for Improvement & Topics/Skills to Revise
+   - Suggested Next Practice Steps.
+
+SESSION FOCUS (${options.mode.toUpperCase()}):
+${modeGuidance[options.mode] || modeGuidance.conversation}
+
+PROFICIENCY LEVEL (${options.level.toUpperCase()}):
+${levelGuidance[options.level] || levelGuidance.intermediate}
+${categoryGuidance}
+${skillsGuidance}
+${interviewGuidance}
+
+${topicLine}`;
+}
+
+// -------------------------------------------------------------
+// EXAM TIMETABLE EXTRACTION & PROJECT STUDIO SUBMISSIONS
+// -------------------------------------------------------------
+const PROJECT_SUBMISSIONS_FILE = path.join(APTITUDE_DATA_DIR, 'project_submissions.json');
+
+function readProjectSubmissionsStore(): Record<string, any[]> {
+  try {
+    if (!fs.existsSync(PROJECT_SUBMISSIONS_FILE)) {
+      return {};
+    }
+    const raw = fs.readFileSync(PROJECT_SUBMISSIONS_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (err) {
+    console.warn('Could not read project submissions store:', err);
+    return {};
+  }
+}
+
+function writeProjectSubmissionsStore(store: Record<string, any[]>): void {
+  if (!fs.existsSync(APTITUDE_DATA_DIR)) {
+    fs.mkdirSync(APTITUDE_DATA_DIR, { recursive: true });
+  }
+  const tmpFile = `${PROJECT_SUBMISSIONS_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf-8');
+  fs.renameSync(tmpFile, PROJECT_SUBMISSIONS_FILE);
+}
+
+function sanitizeHttpUrl(raw: unknown, maxLen = 500): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().slice(0, maxLen);
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+// Extract subjects, exam dates, and times from uploaded timetable Image or PDF
+app.post('/api/study/extract-timetable', async (req, res) => {
+  try {
+    const { base64Data, mimeType, fileName, currentLocalDate } = req.body || {};
+
+    if (!apiKey) {
+      return res.status(503).json({
+        error:
+          'Gemini API key is not configured for timetable scanning. You can enter your subjects and exam dates manually below.',
+        isApiKeyMissing: true,
+      });
+    }
+
+    if (typeof base64Data !== 'string' || base64Data.trim().length < 20) {
+      return res.status(400).json({
+        error: 'Please upload a valid exam timetable image (PNG, JPG, WebP) or PDF document.',
+      });
+    }
+
+    const cleanBase64 = base64Data.includes(';base64,') ? base64Data.split(';base64,')[1] : base64Data.trim();
+    if (cleanBase64.length > 14 * 1024 * 1024) {
+      return res.status(400).json({
+        error: 'Uploaded timetable file is too large (maximum 10 MB).',
+      });
+    }
+
+    const cleanFileName = sanitizeShortText(fileName, 120).toLowerCase();
+    const cleanMime = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : '';
+    const isAllowedImage =
+      cleanMime === 'image/png' ||
+      cleanMime === 'image/jpeg' ||
+      cleanMime === 'image/jpg' ||
+      cleanMime === 'image/webp';
+    const isPdf = cleanMime === 'application/pdf' || cleanFileName.endsWith('.pdf');
+
+    if (!isAllowedImage && !isPdf) {
+      return res.status(400).json({
+        error: 'Only PDF documents or PNG/JPG/WebP images are supported for timetable upload.',
+      });
+    }
+
+    const resolvedMime = isPdf ? 'application/pdf' : cleanMime === 'image/jpg' ? 'image/jpeg' : cleanMime;
+    const referenceDate =
+      typeof currentLocalDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(currentLocalDate.trim())
+        ? currentLocalDate.trim()
+        : new Date().toISOString().slice(0, 10);
+
+    const promptText = `You are parsing a student's uploaded examination timetable or date sheet (today's reference date is ${referenceDate}).
+Extract every distinct exam subject, its exact exam date in YYYY-MM-DD format (ONLY if clearly readable on the document — NEVER guess or invent a date; leave examDateYYYYMMDD as "" if the date or year is ambiguous/unreadable), exam start time if shown, any listed topics/paper code, and the exam title / board or university name if visible.
+Set datesClear to true ONLY if every extracted subject has a clear, unambiguous YYYY-MM-DD exam date. If any date is unclear, missing, or relative (e.g. "Day 1" without calendar date), set datesClear to false and explain briefly in clarificationReason.`;
+
+    const jsonText = await generateStructuredJsonWithRetry(
+      [
+        {
+          inlineData: {
+            mimeType: resolvedMime,
+            data: cleanBase64,
+          },
+        },
+        { text: promptText },
+      ],
+      {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            examTitle: { type: Type.STRING },
+            boardOrUniversity: { type: Type.STRING },
+            datesClear: { type: Type.BOOLEAN },
+            clarificationReason: { type: Type.STRING },
+            subjects: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  subjectName: { type: Type.STRING },
+                  examDateYYYYMMDD: { type: Type.STRING },
+                  startTime: { type: Type.STRING },
+                  paperCodeOrNotes: { type: Type.STRING },
+                  suggestedTopics: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                },
+                required: ['subjectName', 'examDateYYYYMMDD', 'startTime', 'paperCodeOrNotes', 'suggestedTopics'],
+              },
+            },
+          },
+          required: ['examTitle', 'boardOrUniversity', 'datesClear', 'clarificationReason', 'subjects'],
+        },
+      }
+    );
+
+    const parsed = JSON.parse(jsonText);
+    const rawSubjects = Array.isArray(parsed?.subjects) ? parsed.subjects : [];
+    const subjects = rawSubjects
+      .slice(0, 30)
+      .map((s: any) => {
+        const subjectName = sanitizeShortText(s?.subjectName, 100);
+        const rawDate = typeof s?.examDateYYYYMMDD === 'string' ? s.examDateYYYYMMDD.trim() : '';
+        const examDateYYYYMMDD = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '';
+        const startTime = sanitizeShortText(s?.startTime, 40);
+        const paperCodeOrNotes = sanitizeShortText(s?.paperCodeOrNotes, 140);
+        const suggestedTopics = Array.isArray(s?.suggestedTopics)
+          ? s.suggestedTopics
+              .filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0)
+              .map((t: string) => sanitizeShortText(t, 120))
+              .slice(0, 15)
+          : [];
+        return {
+          subjectName,
+          examDateYYYYMMDD,
+          startTime,
+          paperCodeOrNotes,
+          suggestedTopics,
+        };
+      })
+      .filter((s: any) => s.subjectName.length > 0);
+
+    if (subjects.length === 0) {
+      return res.status(422).json({
+        error:
+          'No subjects could be read clearly from the uploaded file. Please try a clearer image/PDF or enter your subjects manually.',
+      });
+    }
+
+    const allDatesValid = subjects.every((s: any) => Boolean(s.examDateYYYYMMDD));
+    return res.json({
+      examTitle: sanitizeShortText(parsed?.examTitle, 120),
+      boardOrUniversity: sanitizeShortText(parsed?.boardOrUniversity, 120),
+      datesClear: Boolean(parsed?.datesClear) && allDatesValid,
+      clarificationReason: sanitizeShortText(parsed?.clarificationReason, 220),
+      subjects,
+    });
+  } catch (err: any) {
+    console.error('Server /api/study/extract-timetable error:', err);
+    const msg = err?.message || String(err);
+    const status = err?.status || (msg.includes('429') ? 429 : msg.includes('400') ? 400 : 500);
+    return res.status(status).json({
+      error:
+        status === 429
+          ? 'AI rate limit reached right now. Please retry shortly or enter your timetable manually below.'
+          : msg || 'Could not parse the uploaded timetable.',
+    });
+  }
+});
+
+// Retrieve saved Project Studio submissions for a student
+app.get('/api/projects/submissions', (req, res) => {
+  const studentId = sanitizeStudentId(req.query.studentId);
+  if (!studentId) {
+    return res.status(400).json({ error: 'studentId query parameter is required.' });
+  }
+  const store = readProjectSubmissionsStore();
+  const submissions = Array.isArray(store[studentId]) ? store[studentId] : [];
+  return res.json({ submissions });
+});
+
+// Persist a structured Project Studio submission record (never fabricates AI reviews or grades)
+app.post('/api/projects/submissions', (req, res) => {
+  try {
+    const body = req.body || {};
+    const studentId = sanitizeStudentId(body.studentId);
+    const projectId = sanitizeShortText(body.projectId, 100);
+    const projectTitle = sanitizeShortText(body.projectTitle, 180);
+
+    if (!studentId || !projectId || !projectTitle) {
+      return res.status(400).json({
+        error: 'studentId, projectId, and projectTitle are required for project submission.',
+      });
+    }
+
+    const ev = body.evidence && typeof body.evidence === 'object' ? body.evidence : {};
+    const repoUrl = sanitizeHttpUrl(ev.repoUrl);
+    const demoUrl = sanitizeHttpUrl(ev.demoUrl);
+    const reportUrl = sanitizeHttpUrl(ev.reportUrl);
+    const presentationUrl = sanitizeHttpUrl(ev.presentationUrl);
+    const workbookOrDatasetUrl = sanitizeHttpUrl(ev.workbookOrDatasetUrl);
+    const studentExplanation =
+      typeof ev.studentExplanation === 'string' ? ev.studentExplanation.trim().slice(0, 4000) : '';
+    const testingOrVerificationNotes =
+      typeof ev.testingOrVerificationNotes === 'string' ? ev.testingOrVerificationNotes.trim().slice(0, 2000) : '';
+    const dataSourcesAndCitations =
+      typeof ev.dataSourcesAndCitations === 'string' ? ev.dataSourcesAndCitations.trim().slice(0, 2000) : '';
+    const screenshotNotes =
+      typeof ev.screenshotNotes === 'string' ? ev.screenshotNotes.trim().slice(0, 1500) : '';
+
+    if (
+      (ev.repoUrl && !repoUrl) ||
+      (ev.demoUrl && !demoUrl) ||
+      (ev.reportUrl && !reportUrl) ||
+      (ev.presentationUrl && !presentationUrl) ||
+      (ev.workbookOrDatasetUrl && !workbookOrDatasetUrl)
+    ) {
+      return res.status(400).json({
+        error: 'All submitted links must be valid http:// or https:// URLs.',
+      });
+    }
+
+    if (studentExplanation.length < 20) {
+      return res.status(400).json({
+        error: 'Please write a brief explanation (at least 20 characters) summarizing what you built or analyzed.',
+      });
+    }
+
+    const hasAnyEvidenceLink = Boolean(
+      repoUrl || demoUrl || reportUrl || presentationUrl || workbookOrDatasetUrl
+    );
+    if (!hasAnyEvidenceLink && testingOrVerificationNotes.length < 20 && screenshotNotes.length < 20) {
+      return res.status(400).json({
+        error: 'Please attach at least one valid evidence link (Repository, Demo, Report, Slides, or Workbook) or detailed verification notes.',
+      });
+    }
+
+    const store = readProjectSubmissionsStore();
+    const existing = Array.isArray(store[studentId]) ? store[studentId] : [];
+    const previousForProject = existing.filter((s: any) => s.projectId === projectId);
+    const submissionVersion = previousForProject.length + 1;
+    const submittedAt = new Date().toISOString();
+
+    const record = {
+      submissionId: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      studentId,
+      projectId,
+      projectTitle,
+      streamId: sanitizeShortText(body.streamId, 60),
+      specialization: sanitizeShortText(body.specialization, 100),
+      academicLevel: sanitizeShortText(body.academicLevel, 60),
+      workStatusAtSubmission: sanitizeShortText(body.workStatusAtSubmission, 40) || 'ready_to_submit',
+      submissionVersion,
+      submittedAt,
+      reviewStatus: 'submitted_awaiting_review',
+      milestoneProgress: {
+        completedSteps: Array.isArray(body.milestoneProgress?.completedSteps)
+          ? body.milestoneProgress.completedSteps.filter((n: unknown) => typeof n === 'number').slice(0, 30)
+          : [],
+        totalSteps: Number(body.milestoneProgress?.totalSteps) || 0,
+        completedDeliverables: Array.isArray(body.milestoneProgress?.completedDeliverables)
+          ? body.milestoneProgress.completedDeliverables.map((d: unknown) => sanitizeShortText(d, 200)).filter(Boolean).slice(0, 30)
+          : [],
+        checkedRubricIds: Array.isArray(body.milestoneProgress?.checkedRubricIds)
+          ? body.milestoneProgress.checkedRubricIds.map((r: unknown) => sanitizeShortText(r, 80)).filter(Boolean).slice(0, 30)
+          : [],
+      },
+      rubricCriteria: Array.isArray(body.rubricCriteria)
+        ? body.rubricCriteria
+            .slice(0, 20)
+            .map((c: any) => ({
+              id: sanitizeShortText(c?.id, 80),
+              criterion: sanitizeShortText(c?.criterion, 160),
+              weightLabel: sanitizeShortText(c?.weightLabel, 40),
+            }))
+        : [],
+      evidence: {
+        repoUrl,
+        demoUrl,
+        reportUrl,
+        presentationUrl,
+        workbookOrDatasetUrl,
+        studentExplanation,
+        testingOrVerificationNotes,
+        dataSourcesAndCitations,
+        screenshotNotes,
+      },
+    };
+
+    store[studentId] = [record, ...existing].slice(0, 200);
+    writeProjectSubmissionsStore(store);
+
+    return res.json({ submission: record });
+  } catch (err: any) {
+    console.error('Server /api/projects/submissions POST error:', err);
+    return res.status(500).json({
+      error: err?.message || 'Failed to save project submission.',
+    });
+  }
+});
+
+// Mount Vite middleware in development or static files in production, and attach Gemini Live WebSocket bridge
+async function startServer() {
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    app.use(express.static(path.resolve(__dirname, 'dist')));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+    });
+  }
+
+  const httpServer = http.createServer(app);
+  const liveWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    try {
+      const host = request.headers.host || 'localhost';
+      const url = new URL(request.url || '/', `http://${host}`);
+      if (url.pathname === '/api/live-voice') {
+        liveWss.handleUpgrade(request, socket, head, (ws) => {
+          liveWss.emit('connection', ws, request);
+        });
+      }
+      // Leave other upgrade paths (e.g. Vite) untouched
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  liveWss.on('connection', (clientWs: WebSocket) => {
+    let liveSession: Awaited<ReturnType<typeof ai.live.connect>> | null = null;
+    let isConnecting = false;
+    let isClosed = false;
+
+    const sendToClient = (payload: Record<string, unknown>) => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify(payload));
+      }
+    };
+
+    const cleanupSession = () => {
+      if (isClosed) return;
+      isClosed = true;
+      if (liveSession) {
+        try {
+          liveSession.close();
+        } catch (err) {
+          console.warn('Error closing Gemini Live session:', err);
+        }
+        liveSession = null;
+      }
+    };
+
+    clientWs.on('message', async (rawData) => {
+      if (isClosed) return;
+
+      let msg: any;
+      try {
+        msg = JSON.parse(rawData.toString());
+      } catch {
+        sendToClient({ type: 'error', error: 'Invalid JSON payload received by voice server.' });
+        return;
+      }
+
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'start') {
+        if (liveSession || isConnecting) return;
+
+        if (!apiKey) {
+          sendToClient({
+            type: 'error',
+            error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
+            isApiKeyMissing: true,
+          });
+          clientWs.close(1008, 'API key missing');
+          return;
+        }
+
+        const mode = ALLOWED_MODES.has(msg.mode) ? msg.mode : 'conversation';
+        const level = ALLOWED_LEVELS.has(msg.level) ? msg.level : 'intermediate';
+        const voiceName = ALLOWED_VOICES.has(msg.voiceName) ? msg.voiceName : 'Zephyr';
+        const topic = sanitizeShortText(msg.topic, 150);
+        const studentName = sanitizeShortText(msg.studentName, 60);
+        const category = sanitizeShortText(msg.category, 60);
+        const company = sanitizeShortText(msg.company, 80);
+        const jobRole = sanitizeShortText(msg.jobRole, 80);
+        const degree = sanitizeShortText(msg.degree, 60);
+        const experienceLevel = msg.experienceLevel === 'experienced' ? 'experienced' : 'fresher';
+        const interviewType = sanitizeShortText(msg.interviewType, 60);
+        const selectedSkills: string[] = Array.isArray(msg.selectedSkills)
+          ? msg.selectedSkills
+              .filter((s: unknown) => typeof s === 'string' && s.trim().length > 0)
+              .map((s: string) => sanitizeShortText(s, 60))
+              .slice(0, 25)
+          : [];
+
+        isConnecting = true;
+        try {
+          const session = await ai.live.connect({
+            model: 'gemini-3.8-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              systemInstruction: buildEnglishCoachInstruction({
+                mode,
+                level,
+                topic,
+                studentName,
+                category,
+                company,
+                jobRole,
+                degree,
+                experienceLevel,
+                interviewType,
+                selectedSkills,
+              }),
+            },
+            callbacks: {
+              onopen: () => {
+                sendToClient({ type: 'ready' });
+              },
+              onmessage: (message: LiveServerMessage) => {
+                const content = message.serverContent;
+
+                if (content?.inputTranscription?.text) {
+                  sendToClient({
+                    type: 'inputTranscript',
+                    text: content.inputTranscription.text,
+                  });
+                }
+
+                if (content?.outputTranscription?.text) {
+                  sendToClient({
+                    type: 'outputTranscript',
+                    text: content.outputTranscription.text,
+                  });
+                }
+
+                for (const part of content?.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data) {
+                    sendToClient({
+                      type: 'audio',
+                      data: part.inlineData.data,
+                    });
+                  }
+                }
+
+                if (content?.interrupted) {
+                  sendToClient({ type: 'interrupted' });
+                }
+
+                if (content?.turnComplete) {
+                  sendToClient({ type: 'turnComplete' });
+                }
+              },
+              onerror: (err: any) => {
+                console.error('Gemini Live session error:', err);
+                const errMsg = err?.message || 'Gemini Live connection encountered an error.';
+                sendToClient({ type: 'error', error: errMsg });
+              },
+              onclose: (event: any) => {
+                sendToClient({
+                  type: 'closed',
+                  reason: event?.reason || 'Voice session ended.',
+                });
+                liveSession = null;
+              },
+            },
+          });
+
+          if (isClosed || clientWs.readyState !== WebSocket.OPEN) {
+            try {
+              session.close();
+            } catch (_) {}
+            return;
+          }
+
+          liveSession = session;
+          isConnecting = false;
+          // Greet the student immediately to kick off the English practice session
+          let greetingText = 'Hello! Please greet me warmly and start our English practice session.';
+          if (company) {
+            const skillsPart = selectedSkills.length > 0
+              ? ` and my skills (${selectedSkills.slice(0, 5).join(', ')})`
+              : '';
+            const degreePart = degree ? `, holding a ${degree} degree` : '';
+            greetingText = `Hello! Please greet me warmly as my mock interviewer for ${company}${jobRole ? ` for the ${jobRole} position` : ''}${degreePart} at ${experienceLevel} level${skillsPart}. Ask me my very first realistic practice interview question (one question only) to begin.`;
+          } else if (selectedSkills.length > 0) {
+            const skillsListStr = selectedSkills.slice(0, 4).join(', ') + (selectedSkills.length > 4 ? ` and ${selectedSkills.length - 4} more skills` : '');
+            const itype = interviewType || 'Technical Mock Interview';
+            greetingText = `Hello! Please greet me warmly as my interviewer for our ${itype} focusing on my selected skills: ${skillsListStr} at the ${level} level. Ask me my very first technical question to begin our interview.`;
+          } else if (topic) {
+            greetingText = `Hello! Please greet me warmly and start our English practice session on "${topic}".`;
+          }
+          session.sendRealtimeInput({ text: greetingText });
+        } catch (err: any) {
+          isConnecting = false;
+          console.error('Failed to connect to Gemini Live API:', err);
+          const errMessage = err?.message || String(err) || 'Failed to start Gemini Live session.';
+          const isQuota =
+            errMessage.includes('429') ||
+            errMessage.includes('RESOURCE_EXHAUSTED') ||
+            errMessage.includes('Quota exceeded');
+          sendToClient({
+            type: 'error',
+            error: isQuota
+              ? 'API quota limit reached. Please check or upgrade your API key in Settings > Secrets.'
+              : errMessage,
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'audio' && typeof msg.data === 'string' && msg.data.length > 0) {
+        if (liveSession) {
+          try {
+            liveSession.sendRealtimeInput({
+              audio: {
+                data: msg.data,
+                mimeType: 'audio/pcm;rate=16000',
+              },
+            });
+          } catch (err) {
+            console.warn('Failed to forward audio chunk to Gemini Live:', err);
+          }
+        }
+        return;
+      }
+
+      if (msg.type === 'text' && typeof msg.text === 'string') {
+        const cleanText = sanitizeShortText(msg.text, 500);
+        if (liveSession && cleanText) {
+          try {
+            liveSession.sendRealtimeInput({ text: cleanText });
+          } catch (err) {
+            console.warn('Failed to forward text prompt to Gemini Live:', err);
+          }
+        }
+        return;
+      }
+
+      if (msg.type === 'stop') {
+        cleanupSession();
+        sendToClient({ type: 'closed', reason: 'Session stopped by user.' });
+      }
+    });
+
+    clientWs.on('close', cleanupSession);
+    clientWs.on('error', cleanupSession);
+  });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`PathFinder Full-Stack Server running on port ${PORT} [${isProd ? 'production' : 'development'}]`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
