@@ -30,6 +30,14 @@ import {
   findMatchingBranch,
   findMatchingSpec
 } from '../data/stateIntermediateStreams';
+import {
+  resolveStudentAcademicCategory,
+  resolveDegreeCatalogKey,
+  resolveDegreeYearIndex,
+  DegreeCatalogKey
+} from '../utils/studentEligibility';
+import { getDegreeCatalog } from '../data/degreeAdditionalSkillsData';
+import { storageService } from '../services/storageService';
 
 interface ProfilePathwayExtra {
   boardOrUniversity?: string;
@@ -105,7 +113,10 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const [activeSectionView, setActiveSectionView] = useState<'mpcHub' | 'degreeHub' | 'catalog'>('catalog');
+  const [activeSectionView, setActiveSectionView] = useState<'mpcHub' | 'degreeHub' | 'catalog'>(() =>
+    !initialMapping && resolveStudentAcademicCategory(profile) === 'Degree' ? 'degreeHub' : 'catalog'
+  );
+  const [standaloneSkillsContext, setStandaloneSkillsContext] = useState<'degree' | 'mba' | null>(null);
   const [hubSyncTab, setHubSyncTab] = useState<'concepts' | 'mindmap' | 'reallife' | 'quiz' | 'resources'>('concepts');
   const [selectedLevelId, setSelectedLevelId] = useState<EducationLevelId>(
     initialMapping?.levelId || initialProfileHydration?.levelId || 'intermediate'
@@ -166,7 +177,38 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
     }
     if (profile?.name) setInlineStudentName(profile.name);
     if (profile?.interests?.length) setSelectedInterests(profile.interests);
-  }, [profile?.boardOrUniversity, profile?.name, profile?.interests]);
+    if (profile?.yearOfStudy) setSelectedYear(profile.yearOfStudy);
+  }, [profile?.boardOrUniversity, profile?.name, profile?.interests, profile?.yearOfStudy]);
+
+  // Sync catalog level/course/branch/specialization when student profile education details change
+  useEffect(() => {
+    if (initialSelectedCourse || initialRecommendation || fromQuiz || !profile?.educationLevel) return;
+    const lvl = findMatchingLevel(profile.educationLevel || '');
+    if (!lvl) return;
+    const courses = lvl.qualifications.flatMap((q) => q.courses);
+    const crs = findMatchingCourse(courses, profile.classOrDegree || profile.course || '');
+    const brPool =
+      crs && lvl.id === 'intermediate'
+        ? getIntermediateBranchesForBoard(crs.id, profile.boardOrUniversity || selectedBoard, crs.branchesOrGroups)
+        : crs?.branchesOrGroups || [];
+    const br = findMatchingBranch(brPool, profile.branchOrCombination || profile.streamOrGroup || '');
+    const sp = br ? findMatchingSpec(br.specializations, profile.specialization || '') : undefined;
+
+    setSelectedLevelId(lvl.id);
+    setSelectedQualificationId('');
+    setSelectedCourseId(crs?.id || '');
+    setSelectedBranchId(br?.id || '');
+    setSelectedSpecializationId(sp?.id || '');
+    setStandaloneSkillsContext(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    profile?.educationLevel,
+    profile?.classOrDegree,
+    profile?.course,
+    profile?.branchOrCombination,
+    profile?.streamOrGroup,
+    profile?.specialization
+  ]);
 
   // Sync clicked quiz recommendation or initial course selection
   useEffect(() => {
@@ -340,6 +382,57 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
 
   const isUniversityTrack =
     selectedLevelId === 'undergraduate' || selectedLevelId === 'postgraduate';
+
+  const studentAcademicCategory = useMemo(
+    () => resolveStudentAcademicCategory(profile),
+    [profile]
+  );
+
+  const isEligibleDegree = useMemo(
+    () => (profile ? studentAcademicCategory === 'Degree' : true) && selectedLevelId === 'undergraduate',
+    [profile, studentAcademicCategory, selectedLevelId]
+  );
+
+  const isEligibleMBA = useMemo(
+    () =>
+      (profile ? studentAcademicCategory === 'MBA' : true) &&
+      selectedLevelId === 'postgraduate' &&
+      currentCourse?.id === 'pg_mba',
+    [profile, studentAcademicCategory, selectedLevelId, currentCourse?.id]
+  );
+
+  const additionalSkillsProgressStats = useMemo(() => {
+    const catalog = getDegreeCatalog();
+    const progress = storageService.getAdditionalSkillsProgress();
+
+    const computeSummary = (degKey: DegreeCatalogKey, yearIdx: number) => {
+      const entry = catalog.find((d) => d.degree === degKey) || catalog[0];
+      const yr = entry.years[Math.min(yearIdx, Math.max(0, entry.years.length - 1))] || entry.years[0];
+      const modules = yr?.modules || [];
+      const totalLessons = modules.reduce((sum, m) => sum + m.lessons.length, 0);
+      const completedLessons = modules.reduce(
+        (sum, m) => sum + m.lessons.filter((l) => Boolean(progress.completedLessons[l.id])).length,
+        0
+      );
+      return {
+        degreeLabel: entry.degreeLabel,
+        yearLabel: yr?.yearLabel || 'Year 1',
+        moduleCount: modules.length,
+        totalLessons,
+        completedLessons
+      };
+    };
+
+    const degreeKey = resolveDegreeCatalogKey(profile, currentCourse?.id, currentCourse?.title);
+    const yearIdx = resolveDegreeYearIndex(selectedYear);
+
+    return {
+      degreeKey,
+      yearIdx,
+      degree: computeSummary(degreeKey, yearIdx),
+      mba: computeSummary('mba', yearIdx > 1 ? 1 : yearIdx)
+    };
+  }, [profile, currentCourse?.id, currentCourse?.title, selectedYear, standaloneSkillsContext]);
 
   const degreeStateUniversities = useMemo(() => {
     const found = STATE_WISE_DEGREE_UNIVERSITIES.find((s) => s.state === selectedDegreeState);
@@ -550,33 +643,42 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
       {/* Top Section View Switcher: Intermediate Hub vs Degree Learning Hub vs All Courses Catalog */}
       <div className="flex flex-col md:flex-row items-stretch md:items-center gap-1.5 p-1.5 rounded-2xl bg-[#FAF4EE] border-2 border-[#D5A3AE] shadow-xs">
         <button
-          onClick={() => setActiveSectionView('mpcHub')}
+          onClick={() => {
+            setStandaloneSkillsContext(null);
+            setActiveSectionView('mpcHub');
+          }}
           className={`flex-1 py-3 px-4 min-h-[44px] rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer flex items-center justify-center gap-2 text-center ${
-            activeSectionView === 'mpcHub'
+            activeSectionView === 'mpcHub' && !standaloneSkillsContext
               ? 'bg-[#722F45] text-white shadow-md'
               : 'text-[#2D2226] hover:bg-[#D5A3AE]/20'
           }`}
         >
-          <Sparkles className={`w-4 h-4 shrink-0 ${activeSectionView === 'mpcHub' ? 'text-amber-300' : 'text-[#8C4057]'}`} />
+          <Sparkles className={`w-4 h-4 shrink-0 ${activeSectionView === 'mpcHub' && !standaloneSkillsContext ? 'text-amber-300' : 'text-[#8C4057]'}`} />
           <span>Intermediate Learning Hub (Class 11 &amp; 12)</span>
         </button>
 
         <button
-          onClick={() => setActiveSectionView('degreeHub')}
+          onClick={() => {
+            setStandaloneSkillsContext(null);
+            setActiveSectionView('degreeHub');
+          }}
           className={`flex-1 py-3 px-4 min-h-[44px] rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer flex items-center justify-center gap-2 text-center ${
-            activeSectionView === 'degreeHub'
+            activeSectionView === 'degreeHub' && !standaloneSkillsContext
               ? 'bg-[#722F45] text-white shadow-md'
               : 'text-[#2D2226] hover:bg-[#D5A3AE]/20'
           }`}
         >
-          <GraduationCap className={`w-4 h-4 shrink-0 ${activeSectionView === 'degreeHub' ? 'text-amber-300' : 'text-[#8C4057]'}`} />
+          <GraduationCap className={`w-4 h-4 shrink-0 ${activeSectionView === 'degreeHub' && !standaloneSkillsContext ? 'text-amber-300' : 'text-[#8C4057]'}`} />
           <span>Degree Learning Hub (28 States — Syllabus, Notes &amp; Mind Maps)</span>
         </button>
 
         <button
-          onClick={() => setActiveSectionView('catalog')}
+          onClick={() => {
+            setStandaloneSkillsContext(null);
+            setActiveSectionView('catalog');
+          }}
           className={`flex-1 py-3 px-4 min-h-[44px] rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer flex items-center justify-center gap-2 text-center ${
-            activeSectionView === 'catalog'
+            activeSectionView === 'catalog' || standaloneSkillsContext
               ? 'bg-[#722F45] text-white shadow-md'
               : 'text-[#2D2226] hover:bg-[#D5A3AE]/20'
           }`}
@@ -586,7 +688,87 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
         </button>
       </div>
 
-      {activeSectionView === 'mpcHub' ? (
+      {/* MBA Learning Section: Visible Degree & MBA Additional Skills Box for Eligible MBA Students */}
+      {studentAcademicCategory === 'MBA' && !standaloneSkillsContext && activeSectionView !== 'mpcHub' && (
+        <section
+          aria-label="MBA Learning and Additional Skills"
+          className="p-4 sm:p-5 rounded-3xl bg-[#FAF4EE] border-2 border-[#D5A3AE]/80 shadow-xs space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Briefcase className="w-4 h-4 text-[#722F45]" />
+              <span className="text-xs font-extrabold uppercase tracking-wider text-[#722F45]">
+                MBA Learning Section &bull; Executive Career Skills
+              </span>
+            </div>
+            <span className="text-[11px] font-semibold text-[#6C555C]">
+              Direct access to your MBA modules (No syllabus upload required)
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setStandaloneSkillsContext('mba');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="w-full text-left p-4 sm:p-5 rounded-2xl bg-white border-2 border-[#722F45]/35 hover:border-[#722F45] shadow-2xs hover:shadow-md transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 group focus:outline-none focus:ring-2 focus:ring-[#722F45]"
+          >
+            <div className="flex items-start gap-3.5 min-w-0">
+              <div className="w-11 h-11 rounded-xl bg-[#722F45] text-amber-300 flex items-center justify-center shrink-0 shadow-xs">
+                <Briefcase className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-[#FAF4EE] text-[#8C4057] border border-[#D5A3AE]/70">
+                    MBA Executive Career Skills
+                  </span>
+                  <span className="text-[11px] font-bold text-[#6C555C]">
+                    {additionalSkillsProgressStats.mba.completedLessons} / {additionalSkillsProgressStats.mba.totalLessons} Lessons Done
+                  </span>
+                </div>
+                <h3 className="font-extrabold text-sm sm:text-base text-[#722F45] group-hover:underline break-words">
+                  Degree &amp; MBA Additional Skills ({additionalSkillsProgressStats.mba.yearLabel})
+                </h3>
+                <p className="text-xs text-[#5A454C] max-w-2xl leading-relaxed">
+                  Direct access to MBA learning modules across Finance, Marketing, HR, Operations, Power BI &amp; Tableau, Business Analytics, and AI Strategy.
+                </p>
+              </div>
+            </div>
+            <span className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-[#722F45] group-hover:bg-[#5A2235] text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 shrink-0 shadow-sm transition-colors">
+              <GraduationCap className="w-4 h-4" />
+              <span>Open MBA Additional Skills</span>
+              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+            </span>
+          </button>
+        </section>
+      )}
+
+      {standaloneSkillsContext ? (
+        <MpcCoreLearningHub
+          profile={profile}
+          initialHubMode="additional_skills"
+          initialAdditionalSkillsArea="degree"
+          initialDegreeKey={
+            standaloneSkillsContext === 'mba' ? 'mba' : additionalSkillsProgressStats.degreeKey
+          }
+          initialDegreeYearIdx={
+            standaloneSkillsContext === 'mba'
+              ? Math.min(additionalSkillsProgressStats.yearIdx, 1)
+              : additionalSkillsProgressStats.yearIdx
+          }
+          standaloneSkillsContext={standaloneSkillsContext}
+          onBack={() => {
+            setStandaloneSkillsContext(null);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          backLabel={
+            standaloneSkillsContext === 'mba'
+              ? 'Back to MBA Learning Dashboard'
+              : 'Back to Course Explorer'
+          }
+        />
+      ) : activeSectionView === 'mpcHub' ? (
         <MpcCoreLearningHub
           onLaunchAssessment={(spec, boardName) =>
             onStartAssessment('Intermediate', boardName ? `${boardName} Core` : 'MPC Core', spec, boardName)
@@ -1379,17 +1561,25 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
                     </div>
                   </div>
                 )}
-                {/* Learn Concepts Section (Board-Specific Syllabus) */}
+                {/* Learn Concepts / Syllabus & Additional Skills Section */}
                 <div className="mt-6 p-4 sm:p-5 rounded-2xl bg-[#FAF4EE] border border-[#D5A3AE]/60 space-y-4 shadow-2xs">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#D5A3AE]/40 pb-3">
                     <div className="flex items-center gap-2">
                       <Sparkles className="w-4 h-4 text-[#8C4057]" />
                       <h4 className="text-xs font-bold uppercase tracking-wider text-[#722F45]">
-                        Learn Concepts ({catalogBoardConfig ? catalogBoardConfig.shortName : selectedBoard})
+                        {selectedLevelId === 'undergraduate'
+                          ? 'Degree Syllabus & Additional Skills'
+                          : selectedLevelId === 'postgraduate' && currentCourse?.id === 'pg_mba'
+                          ? 'MBA Learning & Career Skills'
+                          : `Learn Concepts (${catalogBoardConfig ? catalogBoardConfig.shortName : selectedBoard})`}
                       </h4>
                     </div>
                     <span className="text-[11px] text-[#6C555C]">
-                      Textbook-based digital sticky notes &amp; core formulas
+                      {selectedLevelId === 'undergraduate'
+                        ? 'Consolidated UG syllabus, study notes, mind maps & career skills'
+                        : selectedLevelId === 'postgraduate' && currentCourse?.id === 'pg_mba'
+                        ? 'MBA specialization pathways & executive career tracks'
+                        : 'Textbook-based digital sticky notes & core formulas'}
                     </span>
                   </div>
 
@@ -1430,28 +1620,116 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
                   )}
 
                   {selectedLevelId === 'undergraduate' ? (
-                    <div className="p-5 rounded-xl bg-white border-2 border-[#D5A3AE]/70 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div className="space-y-1">
-                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8C4057]">
-                          All 28 States Consolidated UG Learning System
-                        </span>
-                        <h5 className="font-extrabold text-sm text-[#722F45]">
-                          Study {currentSpecialization?.title || currentCourse?.title} in the Degree Learning Hub
-                        </h5>
-                        <p className="text-xs text-[#5A454C] max-w-xl">
-                          Access state-wise university references across all 28 states, consolidated UG curriculum, easy-English Concept Notes, connected clickable mind maps, regional/Hindi/English YouTube resources, and topic quizzes.
-                        </p>
+                    <div className="space-y-3">
+                      <div className="p-5 rounded-xl bg-white border-2 border-[#D5A3AE]/70 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="space-y-1 min-w-0">
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8C4057]">
+                            All 28 States Consolidated UG Syllabus &amp; Learning System
+                          </span>
+                          <h5 className="font-extrabold text-sm text-[#722F45]">
+                            Study {currentSpecialization?.title || currentCourse?.title} in the Degree Learning Hub
+                          </h5>
+                          <p className="text-xs text-[#5A454C] max-w-xl">
+                            Access state-wise university references across all 28 states, consolidated UG curriculum, easy-English Concept Notes, connected clickable mind maps, regional/Hindi/English YouTube resources, and topic quizzes.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveSectionView('degreeHub')}
+                          className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-[#722F45] hover:bg-[#5A2235] text-white text-xs font-extrabold flex items-center justify-center gap-2 shrink-0 shadow-sm cursor-pointer transition-colors"
+                        >
+                          <GraduationCap className="w-4 h-4" />
+                          <span>Open Degree Learning Hub</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
                       </div>
+
+                      {/* Degree Additional Skills Box (immediately after Degree Syllabus section for eligible Degree students) */}
+                      {isEligibleDegree && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStandaloneSkillsContext('degree');
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className="w-full text-left p-4 sm:p-5 rounded-xl bg-white border-2 border-[#722F45]/30 hover:border-[#722F45] shadow-2xs hover:shadow-md transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 group focus:outline-none focus:ring-2 focus:ring-[#722F45]"
+                        >
+                          <div className="flex items-start gap-3 min-w-0">
+                            <div className="w-10 h-10 rounded-xl bg-[#722F45] text-amber-300 flex items-center justify-center shrink-0">
+                              <Sparkles className="w-5 h-5" />
+                            </div>
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-[#FAF4EE] text-[#8C4057] border border-[#D5A3AE]/70">
+                                  Additional Skills &bull; Beyond the Textbook
+                                </span>
+                                <span className="text-[11px] font-bold text-[#6C555C]">
+                                  {additionalSkillsProgressStats.degree.completedLessons} / {additionalSkillsProgressStats.degree.totalLessons} Lessons Done
+                                </span>
+                              </div>
+                              <h5 className="font-extrabold text-sm text-[#722F45] group-hover:underline break-words">
+                                Additional Skills ({additionalSkillsProgressStats.degree.degreeLabel} &bull; {additionalSkillsProgressStats.degree.yearLabel})
+                              </h5>
+                              <p className="text-xs text-[#5A454C] max-w-xl">
+                                Practical career modules paired with your degree: Excel &amp; spreadsheets, Python, SQL, AI tools, business analytics, and guided hands-on exercises.
+                              </p>
+                            </div>
+                          </div>
+                          <span className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-[#722F45] group-hover:bg-[#5A2235] text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 shrink-0 shadow-xs transition-colors">
+                            <span>Open Additional Skills ({additionalSkillsProgressStats.degree.moduleCount} Courses)</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  ) : selectedLevelId === 'postgraduate' && currentCourse?.id === 'pg_mba' ? (
+                    isEligibleMBA ? (
                       <button
                         type="button"
-                        onClick={() => setActiveSectionView('degreeHub')}
-                        className="px-4 py-2.5 rounded-xl bg-[#722F45] hover:bg-[#5A2235] text-white text-xs font-extrabold flex items-center gap-2 shrink-0 shadow-sm cursor-pointer transition-colors"
+                        onClick={() => {
+                          setStandaloneSkillsContext('mba');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="w-full text-left p-5 rounded-xl bg-white border-2 border-[#722F45]/35 hover:border-[#722F45] shadow-2xs hover:shadow-md transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 group focus:outline-none focus:ring-2 focus:ring-[#722F45]"
                       >
-                        <GraduationCap className="w-4 h-4" />
-                        <span>Open Degree Learning Hub</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
+                        <div className="flex items-start gap-3.5 min-w-0">
+                          <div className="w-11 h-11 rounded-xl bg-[#722F45] text-amber-300 flex items-center justify-center shrink-0">
+                            <Briefcase className="w-5 h-5" />
+                          </div>
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-[#FAF4EE] text-[#8C4057] border border-[#D5A3AE]/70">
+                                MBA Executive Career Skills
+                              </span>
+                              <span className="text-[11px] font-bold text-[#6C555C]">
+                                {additionalSkillsProgressStats.mba.completedLessons} / {additionalSkillsProgressStats.mba.totalLessons} Lessons Done
+                              </span>
+                            </div>
+                            <h5 className="font-extrabold text-sm sm:text-base text-[#722F45] group-hover:underline break-words">
+                              Degree &amp; MBA Additional Skills ({additionalSkillsProgressStats.mba.yearLabel})
+                            </h5>
+                            <p className="text-xs text-[#5A454C] max-w-xl leading-relaxed">
+                              Direct access to MBA specialization tracks across Finance, Marketing, HR, Operations &amp; Supply Chain, and Business Analytics with concept notes, mind maps, and practical quizzes.
+                            </p>
+                          </div>
+                        </div>
+                        <span className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-[#722F45] group-hover:bg-[#5A2235] text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 shrink-0 shadow-sm transition-colors">
+                          <GraduationCap className="w-4 h-4" />
+                          <span>Open MBA Additional Skills</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </span>
                       </button>
-                    </div>
+                    ) : (
+                      <div className="p-5 rounded-xl bg-white border border-[#D5A3AE]/50 text-center space-y-2">
+                        <Info className="w-5 h-5 text-[#8C4057] mx-auto opacity-70" />
+                        <h5 className="font-bold text-xs text-[#722F45]">
+                          MBA Specializations &amp; Practice Assessments
+                        </h5>
+                        <p className="text-[11px] text-[#6C555C] max-w-md mx-auto">
+                          Pick any MBA specialization above to view its career pathways or launch a 20-question practice assessment.
+                        </p>
+                      </div>
+                    )
                   ) : catalogBoardId === 'UNAVAILABLE' || !catalogBoardConfig?.isAvailable ? (
                     <div className="p-5 rounded-xl bg-white border border-[#D5A3AE]/50 text-center space-y-2">
                       <Info className="w-5 h-5 text-[#8C4057] mx-auto opacity-70" />

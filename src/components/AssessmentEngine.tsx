@@ -169,9 +169,12 @@ export const AssessmentEngine: React.FC<AssessmentEngineProps> = ({
     setIsSubmitted(true);
     storageService.saveAssessmentResult(finalResult);
 
-    // Auto-update Skill Gap Tracker using deterministic MPC subject generator
+    // Auto-update Skill Gap Tracker using the student's active profile and full saved history
     try {
-      const freshGaps = generateSkillGapItems(null, [finalResult]);
+      const freshGaps = generateSkillGapItems(
+        storageService.getProfile(),
+        storageService.getAssessmentResults()
+      );
       storageService.saveSkillGapItems(freshGaps);
     } catch (e) {
       console.error('Failed to sync skill gaps to storage', e);

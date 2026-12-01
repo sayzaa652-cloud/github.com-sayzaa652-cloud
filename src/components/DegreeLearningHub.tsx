@@ -2,7 +2,8 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   MapPin, Building2, ExternalLink, AlertCircle, BookOpen, Layers,
   PlayCircle, CheckCircle2, Lightbulb, Copy, Check, Hash, ArrowRight,
-  GraduationCap, Sparkles, RotateCcw, HelpCircle, Globe, ShieldAlert, FileText
+  GraduationCap, Sparkles, RotateCcw, HelpCircle, Globe, ShieldAlert, FileText,
+  Upload, Trash2, Plus, FilePlus, Book, X
 } from 'lucide-react';
 import { EDUCATION_LEVELS } from '../data/educationData';
 import { DEGREE_STATES_28_METADATA, DegreeUniversityReference } from '../data/degreeStateUniversities';
@@ -12,7 +13,48 @@ import {
   getStateMetadata
 } from '../data/degreeCurriculumData';
 import { ConnectedMindMapViewer } from './ConnectedMindMapViewer';
+import { MpcCoreLearningHub } from './MpcCoreLearningHub';
+import { getDegreeCatalog } from '../data/degreeAdditionalSkillsData';
+import {
+  resolveStudentAcademicCategory,
+  resolveDegreeCatalogKey,
+  resolveDegreeYearIndex
+} from '../utils/studentEligibility';
+import {
+  findMatchingCourse,
+  findMatchingBranch,
+  findMatchingSpec
+} from '../data/stateIntermediateStreams';
 import { StudentProfile } from '../types';
+import { storageService } from '../services/storageService';
+
+function resolveUGYearOption(rawYear: string | undefined, allowed: string[]): string {
+  if (!rawYear) return allowed[0] || '1st Year';
+  if (allowed.includes(rawYear)) return rawYear;
+  const lower = rawYear.toLowerCase();
+  if (lower.includes('4') || lower.includes('fourth')) {
+    return allowed.find((y) => y.includes('4')) || allowed[allowed.length - 1] || '4th Year';
+  }
+  if (lower.includes('3') || lower.includes('third')) {
+    return allowed.find((y) => y.includes('3')) || allowed[Math.min(2, allowed.length - 1)] || '3rd Year';
+  }
+  if (lower.includes('2') || lower.includes('second')) {
+    return allowed.find((y) => y.includes('2')) || allowed[Math.min(1, allowed.length - 1)] || '2nd Year';
+  }
+  return allowed.find((y) => y.includes('1')) || allowed[0] || '1st Year';
+}
+
+function resolveUGSemesterOption(rawSem: string | undefined, allowed: string[]): string {
+  if (!rawSem) return allowed[0] || 'Sem 1';
+  if (allowed.includes(rawSem)) return rawSem;
+  const match = rawSem.match(/(\d+)/);
+  if (match) {
+    const num = match[1];
+    const matched = allowed.find((s) => s.includes(num));
+    if (matched) return matched;
+  }
+  return allowed[0] || 'Sem 1';
+}
 
 interface DegreeLearningHubProps {
   profile?: StudentProfile | null;
@@ -95,18 +137,26 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
     );
   }, [stateMeta, selectedUniversityName]);
 
+  const profileCourseMatch = useMemo(
+    () => findMatchingCourse(ugCourses, profile?.classOrDegree || profile?.course || ''),
+    [ugCourses, profile?.classOrDegree, profile?.course]
+  );
+
   // 3. Course -> Branch -> Specialization -> Year/Semester
   const [courseId, setCourseId] = useState<string>(
-    syncedCourseId || ugCourses[0]?.id || 'ug_bba'
+    syncedCourseId || profileCourseMatch?.id || ugCourses[0]?.id || 'ug_bba'
   );
   const currentCourse = useMemo(
     () => ugCourses.find((c) => c.id === courseId) || ugCourses[0],
     [ugCourses, courseId]
   );
 
-  const [branchId, setBranchId] = useState<string>(
-    syncedBranchId || currentCourse?.branchesOrGroups[0]?.id || ''
-  );
+  const [branchId, setBranchId] = useState<string>(() => {
+    if (syncedBranchId) return syncedBranchId;
+    const brPool = currentCourse?.branchesOrGroups || [];
+    const profileBr = findMatchingBranch(brPool, profile?.branchOrCombination || profile?.streamOrGroup || '');
+    return profileBr?.id || brPool[0]?.id || '';
+  });
   const currentBranch = useMemo(
     () =>
       currentCourse?.branchesOrGroups.find((b) => b.id === branchId) ||
@@ -114,9 +164,12 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
     [currentCourse, branchId]
   );
 
-  const [specId, setSpecId] = useState<string>(
-    syncedSpecId || currentBranch?.specializations[0]?.id || ''
-  );
+  const [specId, setSpecId] = useState<string>(() => {
+    if (syncedSpecId) return syncedSpecId;
+    const spPool = currentBranch?.specializations || [];
+    const profileSp = findMatchingSpec(spPool, profile?.specialization || '');
+    return profileSp?.id || spPool[0]?.id || '';
+  });
   const currentSpec = useMemo(
     () =>
       currentBranch?.specializations.find((s) => s.id === specId) ||
@@ -134,42 +187,67 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
     'Sem 6'
   ];
 
-  const [selectedYear, setSelectedYear] = useState<string>(
-    syncedYear && availableYears.includes(syncedYear) ? syncedYear : availableYears[0]
+  const [selectedYear, setSelectedYear] = useState<string>(() =>
+    resolveUGYearOption(syncedYear || profile?.yearOfStudy, availableYears)
   );
-  const [selectedSemester, setSelectedSemester] = useState<string>(
-    syncedSemester && availableSemesters.includes(syncedSemester)
-      ? syncedSemester
-      : availableSemesters[0]
+  const [selectedSemester, setSelectedSemester] = useState<string>(() =>
+    resolveUGSemesterOption(syncedSemester || profile?.semester, availableSemesters)
   );
 
-  // Sync external catalog jumps cleanly
+  // Sync external catalog jumps or saved Degree profile cleanly
   useEffect(() => {
     if (syncedCourseId && ugCourses.some((c) => c.id === syncedCourseId)) {
       setCourseId(syncedCourseId);
+    } else if (!syncedCourseId && profileCourseMatch) {
+      setCourseId(profileCourseMatch.id);
     }
-  }, [syncedCourseId, ugCourses]);
+  }, [syncedCourseId, ugCourses, profileCourseMatch]);
 
   useEffect(() => {
     if (syncedBranchId && currentCourse?.branchesOrGroups.some((b) => b.id === syncedBranchId)) {
       setBranchId(syncedBranchId);
-    } else if (currentCourse && !currentCourse.branchesOrGroups.some((b) => b.id === branchId)) {
-      setBranchId(currentCourse.branchesOrGroups[0]?.id || '');
+    } else if (currentCourse) {
+      const profileBr = !syncedBranchId
+        ? findMatchingBranch(
+            currentCourse.branchesOrGroups,
+            profile?.branchOrCombination || profile?.streamOrGroup || ''
+          )
+        : undefined;
+      if (profileBr) {
+        setBranchId(profileBr.id);
+      } else if (!currentCourse.branchesOrGroups.some((b) => b.id === branchId)) {
+        setBranchId(currentCourse.branchesOrGroups[0]?.id || '');
+      }
     }
-  }, [syncedBranchId, currentCourse, branchId]);
+  }, [syncedBranchId, currentCourse, branchId, profile?.branchOrCombination, profile?.streamOrGroup]);
 
   useEffect(() => {
     if (syncedSpecId && currentBranch?.specializations.some((s) => s.id === syncedSpecId)) {
       setSpecId(syncedSpecId);
-    } else if (currentBranch && !currentBranch.specializations.some((s) => s.id === specId)) {
-      setSpecId(currentBranch.specializations[0]?.id || '');
+    } else if (currentBranch) {
+      const profileSp = !syncedSpecId
+        ? findMatchingSpec(currentBranch.specializations, profile?.specialization || '')
+        : undefined;
+      if (profileSp) {
+        setSpecId(profileSp.id);
+      } else if (!currentBranch.specializations.some((s) => s.id === specId)) {
+        setSpecId(currentBranch.specializations[0]?.id || '');
+      }
     }
-  }, [syncedSpecId, currentBranch, specId]);
+  }, [syncedSpecId, currentBranch, specId, profile?.specialization]);
 
   useEffect(() => {
-    if (!availableYears.includes(selectedYear)) setSelectedYear(availableYears[0]);
-    if (!availableSemesters.includes(selectedSemester)) setSelectedSemester(availableSemesters[0]);
-  }, [availableYears, availableSemesters, selectedYear, selectedSemester]);
+    if (syncedYear) {
+      setSelectedYear(resolveUGYearOption(syncedYear, availableYears));
+    } else if (!availableYears.includes(selectedYear)) {
+      setSelectedYear(resolveUGYearOption(profile?.yearOfStudy, availableYears));
+    }
+    if (syncedSemester) {
+      setSelectedSemester(resolveUGSemesterOption(syncedSemester, availableSemesters));
+    } else if (!availableSemesters.includes(selectedSemester)) {
+      setSelectedSemester(resolveUGSemesterOption(profile?.semester, availableSemesters));
+    }
+  }, [availableYears, availableSemesters, selectedYear, selectedSemester, syncedYear, syncedSemester, profile?.yearOfStudy, profile?.semester]);
 
   // 4. Consolidated Curriculum & Topic Resolution
   const curriculumBundle = useMemo(() => {
@@ -207,6 +285,34 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
   const [copiedFormulaIdx, setCopiedFormulaIdx] = useState<number | null>(null);
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
   const [quizSubmitted, setQuizSubmitted] = useState<boolean>(false);
+
+  // Student Syllabus & Book Upload States
+  const [isSyllabusModalOpen, setIsSyllabusModalOpen] = useState(false);
+  const [isBookModalOpen, setIsBookModalOpen] = useState(false);
+  const [isManagerModalOpen, setIsManagerModalOpen] = useState(false);
+  const [showAdditionalSkillsHub, setShowAdditionalSkillsHub] = useState(false);
+
+  const [studentSyllabi, setStudentSyllabi] = useState<any[]>(() => storageService.getStudentSyllabi());
+  const [studentBooks, setStudentBooks] = useState<any[]>(() => storageService.getStudentBookMaterials());
+
+  const [syllabusSubjectName, setSyllabusSubjectName] = useState('');
+  const [syllabusFileName, setSyllabusFileName] = useState('');
+  const [syllabusFileData, setSyllabusFileData] = useState('');
+  const [syllabusUnits, setSyllabusUnits] = useState([
+    { unitNumber: 1, title: 'Unit I: Core Foundations', topics: ['Basic Concepts', 'Key Terminology', 'Overview'] },
+    { unitNumber: 2, title: 'Unit II: Practical Applications', topics: ['Case Studies', 'Problem Solving', 'Exercises'] }
+  ]);
+  const [syllabusSaveMsg, setSyllabusSaveMsg] = useState<string | null>(null);
+
+  const [bookSubjectName, setBookSubjectName] = useState('');
+  const [bookFileName, setBookFileName] = useState('');
+  const [bookFileData, setBookFileData] = useState('');
+  const [bookSaveMsg, setBookSaveMsg] = useState<string | null>(null);
+
+  const handleRefreshVault = () => {
+    setStudentSyllabi(storageService.getStudentSyllabi());
+    setStudentBooks(storageService.getStudentBookMaterials());
+  };
 
   const notesContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -287,6 +393,59 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
       ? customUniversityName.trim() || 'Custom / Other University'
       : selectedUniversityName;
 
+  const isEligibleDegreeStudent = useMemo(() => {
+    if (!profile) return true;
+    return resolveStudentAcademicCategory(profile) === 'Degree';
+  }, [profile]);
+
+  const activeDegreeCatalogKey = useMemo(
+    () => resolveDegreeCatalogKey(profile, currentCourse?.id, currentCourse?.title),
+    [profile, currentCourse?.id, currentCourse?.title]
+  );
+
+  const activeDegreeYearIdx = useMemo(
+    () => resolveDegreeYearIndex(selectedYear),
+    [selectedYear]
+  );
+
+  const degreeSkillsSummary = useMemo(() => {
+    const catalog = getDegreeCatalog();
+    const entry = catalog.find((d) => d.degree === activeDegreeCatalogKey) || catalog[0];
+    const yearEntry = entry.years[Math.min(activeDegreeYearIdx, Math.max(0, entry.years.length - 1))] || entry.years[0];
+    const modules = yearEntry?.modules || [];
+    const progress = storageService.getAdditionalSkillsProgress();
+    const totalLessons = modules.reduce((sum, m) => sum + m.lessons.length, 0);
+    const completedLessons = modules.reduce(
+      (sum, m) => sum + m.lessons.filter((l) => Boolean(progress.completedLessons[l.id])).length,
+      0
+    );
+    return {
+      degreeLabel: entry.degreeLabel,
+      yearLabel: yearEntry?.yearLabel || 'Year 1',
+      moduleCount: modules.length,
+      totalLessons,
+      completedLessons
+    };
+  }, [activeDegreeCatalogKey, activeDegreeYearIdx, showAdditionalSkillsHub]);
+
+  if (showAdditionalSkillsHub && isEligibleDegreeStudent) {
+    return (
+      <MpcCoreLearningHub
+        profile={profile}
+        initialHubMode="additional_skills"
+        initialAdditionalSkillsArea="degree"
+        initialDegreeKey={activeDegreeCatalogKey}
+        initialDegreeYearIdx={activeDegreeYearIdx}
+        standaloneSkillsContext="degree"
+        onBack={() => {
+          setShowAdditionalSkillsHub(false);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        backLabel="Back to Degree Syllabus & Learning Hub"
+      />
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Banner Header */}
@@ -306,6 +465,25 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
           </div>
 
           <div className="flex flex-wrap gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsSyllabusModalOpen(true)}
+              className="px-4 py-2.5 rounded-2xl bg-white text-[#722F45] hover:bg-[#FAF4EE] font-extrabold text-xs flex items-center gap-1.5 shadow-md transition-colors cursor-pointer border border-[#722F45]/30"
+            >
+              <FilePlus className="w-4 h-4 text-[#722F45]" />
+              <span>Add Your Syllabus</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleRefreshVault();
+                setIsManagerModalOpen(true);
+              }}
+              className="px-4 py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-md transition-colors cursor-pointer border border-white/30"
+            >
+              <Book className="w-4 h-4" />
+              <span>My Study Vault ({studentSyllabi.length + studentBooks.length})</span>
+            </button>
             <div className="px-3.5 py-2 rounded-2xl bg-white/10 border border-white/20 text-xs">
               <span className="block text-[10px] uppercase tracking-wider text-amber-200 font-bold">
                 Regional Video Priority
@@ -510,7 +688,7 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {activeUniversityRef?.officialWebsite ? (
+            {activeUniversityRef?.officialWebsite && (
               <a
                 href={activeUniversityRef.officialWebsite}
                 target="_blank"
@@ -521,7 +699,20 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
                 <span>Official University Website</span>
                 <ExternalLink className="w-3 h-3" />
               </a>
-            ) : (
+            )}
+            {activeUniversityRef?.syllabusPageUrl && (
+              <a
+                href={activeUniversityRef.syllabusPageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors shadow-2xs"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>{selectedState === 'Uttarakhand' ? 'Common UG Syllabus (NEP 2020)' : 'Official Syllabus Page'}</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            {!activeUniversityRef?.officialWebsite && !activeUniversityRef?.syllabusPageUrl && (
               <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gray-100 text-gray-600 text-[11px] font-semibold border border-gray-200">
                 <AlertCircle className="w-3.5 h-3.5" />
                 <span>Verify official URL on your university notice board</span>
@@ -531,54 +722,105 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
         </div>
       </div>
 
-      {/* Consolidated UG Syllabus Overview (Core vs Specialization vs Variations) */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="p-4 rounded-2xl bg-white border border-[#D5A3AE]/70 shadow-2xs space-y-2">
-          <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8C4057]">
-            Consolidated Common UG Core
+      {/* Degree Syllabus Section (Consolidated UG Syllabus Overview: Core vs Specialization vs Variations) */}
+      <section aria-labelledby="degree-syllabus-heading" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="degree-syllabus-heading" className="text-sm sm:text-base font-extrabold text-[#722F45] flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-[#8C4057]" />
+            <span>Degree Syllabus &amp; Core Curriculum Overview</span>
+          </h2>
+          <span className="text-[11px] font-semibold text-[#6C555C]">
+            {currentCourse?.title || 'Degree'} &bull; {selectedYear} &bull; {selectedSemester}
           </span>
-          <h3 className="text-sm font-extrabold text-[#722F45]">
-            Core Papers Shared Across Universities
-          </h3>
-          <ul className="space-y-1.5 text-xs text-[#2D2226]">
-            {curriculumBundle.commonCoreSubjects.map((subj) => (
-              <li key={subj} className="flex items-start gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                <span>{subj}</span>
-              </li>
-            ))}
-          </ul>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white border border-[#D5A3AE]/70 shadow-2xs space-y-2">
-          <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8C4057]">
-            Specialization Focus
-          </span>
-          <h3 className="text-sm font-extrabold text-[#722F45]">
-            {currentSpec?.title || 'Selected Track'}
-          </h3>
-          <ul className="space-y-1.5 text-xs text-[#2D2226]">
-            {curriculumBundle.specializationSubjects.map((subj) => (
-              <li key={subj} className="flex items-start gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                <span>{subj}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="p-4 rounded-2xl bg-white border border-[#D5A3AE]/70 shadow-2xs space-y-2">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8C4057]">
+              Consolidated Common UG Core
+            </span>
+            <h3 className="text-sm font-extrabold text-[#722F45]">
+              Core Papers Shared Across Universities
+            </h3>
+            <ul className="space-y-1.5 text-xs text-[#2D2226]">
+              {curriculumBundle.commonCoreSubjects.map((subj) => (
+                <li key={subj} className="flex items-start gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>{subj}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
 
-        <div className="p-4 rounded-2xl bg-[#FFFDF9] border border-amber-300/80 shadow-2xs space-y-2">
-          <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800">
-            State &amp; University Mapping Note ({selectedState})
-          </span>
-          <h3 className="text-sm font-extrabold text-[#722F45]">
-            {curriculumBundle.semesterScopeLabel}
-          </h3>
-          <p className="text-xs text-[#4A383E] leading-relaxed">
-            {curriculumBundle.universityVariationNote}
-          </p>
+          <div className="p-4 rounded-2xl bg-white border border-[#D5A3AE]/70 shadow-2xs space-y-2">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8C4057]">
+              Specialization Focus
+            </span>
+            <h3 className="text-sm font-extrabold text-[#722F45]">
+              {currentSpec?.title || 'Selected Track'}
+            </h3>
+            <ul className="space-y-1.5 text-xs text-[#2D2226]">
+              {curriculumBundle.specializationSubjects.map((subj) => (
+                <li key={subj} className="flex items-start gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                  <span>{subj}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-[#FFFDF9] border border-amber-300/80 shadow-2xs space-y-2">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800">
+              State &amp; University Mapping Note ({selectedState})
+            </span>
+            <h3 className="text-sm font-extrabold text-[#722F45]">
+              {curriculumBundle.semesterScopeLabel}
+            </h3>
+            <p className="text-xs text-[#4A383E] leading-relaxed">
+              {curriculumBundle.universityVariationNote}
+            </p>
+          </div>
         </div>
-      </div>
+      </section>
+
+      {/* Degree Additional Skills Box (Immediately AFTER Degree Syllabus section, eligible Degree students only) */}
+      {isEligibleDegreeStudent && (
+        <button
+          type="button"
+          onClick={() => {
+            setShowAdditionalSkillsHub(true);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className="w-full text-left p-5 sm:p-6 rounded-3xl bg-linear-to-r from-[#FAF4EE] via-[#FFF9F2] to-[#FAF4EE] border-2 border-[#722F45]/30 hover:border-[#722F45] shadow-sm hover:shadow-md transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 group focus:outline-none focus:ring-2 focus:ring-[#722F45]"
+        >
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-12 h-12 rounded-2xl bg-[#722F45] text-amber-300 flex items-center justify-center shrink-0 shadow-xs">
+              <GraduationCap className="w-6 h-6" />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#D5A3AE]/35 text-[#722F45] border border-[#D5A3AE]">
+                  Additional Skills &bull; Beyond the Textbook
+                </span>
+                <span className="text-[11px] font-bold text-[#8C4057]">
+                  {degreeSkillsSummary.completedLessons} / {degreeSkillsSummary.totalLessons} Lessons Completed
+                </span>
+              </div>
+              <h3 className="text-base sm:text-lg font-extrabold text-[#722F45] group-hover:underline break-words">
+                Additional Skills ({degreeSkillsSummary.degreeLabel} &bull; {degreeSkillsSummary.yearLabel})
+              </h3>
+              <p className="text-xs text-[#5A454C] leading-relaxed max-w-2xl">
+                Build practical career skills beyond your degree syllabus: Excel &amp; spreadsheets, Python &amp; SQL, AI tools, financial modeling, business analytics, and guided exercises.
+              </p>
+            </div>
+          </div>
+
+          <span className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#722F45] group-hover:bg-[#5A2235] text-white text-xs font-extrabold shrink-0 shadow-xs transition-colors">
+            <span>Open Additional Skills ({degreeSkillsSummary.moduleCount} Courses)</span>
+            <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+          </span>
+        </button>
+      )}
 
       {/* Topic Selector Cards */}
       <div className="space-y-2.5">
@@ -644,6 +886,20 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
               <h2 className="text-base sm:text-lg font-extrabold text-[#722F45]">
                 {activeTopic.title}
               </h2>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setBookSubjectName(activeTopic.subjectName);
+                  setIsBookModalOpen(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-[#722F45] hover:bg-[#5A2235] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition-colors"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Upload Book / Material</span>
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 bg-white p-1 rounded-2xl border border-[#D5A3AE]/60">
@@ -1131,6 +1387,363 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
                 )}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ADD YOUR SYLLABUS MODAL */}
+      {isSyllabusModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#FAF4EE] border border-[#D5A3AE] rounded-3xl max-w-xl w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FilePlus className="w-5 h-5 text-[#722F45]" />
+                <h3 className="font-serif-accent text-lg font-bold text-[#722F45]">Add Your Syllabus</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsSyllabusModalOpen(false)}
+                className="p-1.5 rounded-full hover:bg-[#E8D5C4] text-[#722F45] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#6C555C]">
+              Upload your syllabus PDF, document, or page photographs/images. Extracted units and topics are organized by your state ({selectedState}), university, degree, and semester.
+            </p>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-extrabold uppercase text-[#722F45] mb-1">Subject Name</label>
+                <input
+                  type="text"
+                  value={syllabusSubjectName}
+                  onChange={(e) => setSyllabusSubjectName(e.target.value)}
+                  placeholder="e.g. Advanced Financial Accounting / Data Structures"
+                  className="w-full px-3 py-2 rounded-xl bg-white border border-[#D5A3AE] text-xs font-bold text-[#2D2226]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-extrabold uppercase text-[#722F45] mb-1">Upload Syllabus File (PDF, DOCX, TXT, Image)</label>
+                <input
+                  type="file"
+                  accept="image/*,.pdf,.docx,.txt,.md"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      setSyllabusFileName(f.name);
+                      if (!syllabusSubjectName) {
+                        setSyllabusSubjectName(f.name.replace(/\.[^/.]+$/, ''));
+                      }
+                      const reader = new FileReader();
+                      reader.onload = () => setSyllabusFileData(reader.result as string || '');
+                      reader.readAsDataURL(f);
+                    }
+                  }}
+                  className="w-full text-xs text-[#2D2226] file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-[#722F45] file:text-white hover:file:bg-[#5A2235] cursor-pointer"
+                />
+                {syllabusFileName && (
+                  <p className="text-[11px] text-emerald-800 font-semibold mt-1">Loaded: {syllabusFileName}</p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-extrabold uppercase text-[#722F45] mb-1">Extracted Units &amp; Topics (Review &amp; Edit)</label>
+                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                  {syllabusUnits.map((u, idx) => (
+                    <div key={idx} className="p-3 rounded-xl bg-white border border-[#D5A3AE]/60 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-[#722F45]">Unit {u.unitNumber}: {u.title}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSyllabusUnits(prev => prev.filter((_, i) => i !== idx));
+                          }}
+                          className="text-rose-600 hover:text-rose-800 text-[10px] font-bold cursor-pointer"
+                        >
+                          Remove Unit
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={u.title}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSyllabusUnits(prev => prev.map((item, i) => i === idx ? { ...item, title: val } : item));
+                        }}
+                        className="w-full px-2 py-1 rounded-lg bg-[#FAF4EE] border border-[#D5A3AE] text-xs text-[#2D2226]"
+                      />
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSyllabusUnits(prev => [
+                        ...prev,
+                        { unitNumber: prev.length + 1, title: `Unit ${prev.length + 1}: New Unit`, topics: ['Topic 1', 'Topic 2'] }
+                      ]);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-[#722F45]/10 hover:bg-[#722F45]/20 text-[#722F45] text-xs font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Unit</span>
+                  </button>
+                </div>
+              </div>
+
+              {syllabusSaveMsg && (
+                <p className="text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 p-2 rounded-xl">
+                  {syllabusSaveMsg}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#D5A3AE]/60">
+              <button
+                type="button"
+                onClick={() => setIsSyllabusModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-white border border-[#D5A3AE] text-xs font-bold text-[#722F45] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!syllabusSubjectName.trim()) {
+                    setSyllabusSaveMsg('Please enter a subject name for this syllabus.');
+                    return;
+                  }
+                  const newItem = {
+                    id: 'syl_' + Date.now(),
+                    studentId: profile?.id || 'student_local',
+                    state: selectedState,
+                    university: resolvedUniversityDisplay,
+                    degree: currentCourse?.title || 'Degree',
+                    semester: selectedSemester,
+                    subjectName: syllabusSubjectName.trim(),
+                    fileName: syllabusFileName || 'Syllabus Document',
+                    fileData: syllabusFileData,
+                    extractedUnits: syllabusUnits,
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                  };
+                  storageService.saveStudentSyllabus(newItem);
+                  handleRefreshVault();
+                  setSyllabusSaveMsg('Syllabus successfully saved and indexed!');
+                  setTimeout(() => {
+                    setIsSyllabusModalOpen(false);
+                    setSyllabusSaveMsg(null);
+                    setSyllabusSubjectName('');
+                    setSyllabusFileName('');
+                    setSyllabusFileData('');
+                  }, 1000);
+                }}
+                className="px-5 py-2 rounded-xl bg-[#722F45] hover:bg-[#5A2235] text-white text-xs font-extrabold shadow-md cursor-pointer"
+              >
+                Save &amp; Confirm Syllabus
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* UPLOAD BOOK / STUDY MATERIAL MODAL */}
+      {isBookModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#FAF4EE] border border-[#D5A3AE] rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Upload className="w-5 h-5 text-[#722F45]" />
+                <h3 className="font-serif-accent text-lg font-bold text-[#722F45]">Upload Book / Study Material</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBookModalOpen(false)}
+                className="p-1.5 rounded-full hover:bg-[#E8D5C4] text-[#722F45] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#6C555C]">
+              Upload textbooks, reference PDFs, or page photographs/images associated with <strong className="text-[#722F45]">{bookSubjectName || 'this subject'}</strong> ({selectedSemester}).
+            </p>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-extrabold uppercase text-[#722F45] mb-1">Subject Name</label>
+                <input
+                  type="text"
+                  value={bookSubjectName}
+                  onChange={(e) => setBookSubjectName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-white border border-[#D5A3AE] text-xs font-bold text-[#2D2226]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-extrabold uppercase text-[#722F45] mb-1">Select File (PDF, DOCX, TXT, Image)</label>
+                <input
+                  type="file"
+                  accept="image/*,.pdf,.docx,.txt,.md"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      setBookFileName(f.name);
+                      const reader = new FileReader();
+                      reader.onload = () => setBookFileData(reader.result as string || '');
+                      reader.readAsDataURL(f);
+                    }
+                  }}
+                  className="w-full text-xs text-[#2D2226] file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-[#722F45] file:text-white hover:file:bg-[#5A2235] cursor-pointer"
+                />
+                {bookFileName && (
+                  <p className="text-[11px] text-emerald-800 font-semibold mt-1">Loaded: {bookFileName}</p>
+                )}
+              </div>
+
+              {bookSaveMsg && (
+                <p className="text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 p-2 rounded-xl">
+                  {bookSaveMsg}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#D5A3AE]/60">
+              <button
+                type="button"
+                onClick={() => setIsBookModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-white border border-[#D5A3AE] text-xs font-bold text-[#722F45] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!bookFileName || !bookSubjectName.trim()) {
+                    setBookSaveMsg('Please provide a subject name and select a file.');
+                    return;
+                  }
+                  const newBook = {
+                    id: 'book_' + Date.now(),
+                    studentId: profile?.id || 'student_local',
+                    subjectName: bookSubjectName.trim(),
+                    semester: selectedSemester,
+                    fileName: bookFileName,
+                    fileData: bookFileData,
+                    createdAt: Date.now()
+                  };
+                  storageService.saveStudentBookMaterial(newBook);
+                  handleRefreshVault();
+                  setBookSaveMsg('Study material / book successfully uploaded and connected to subject!');
+                  setTimeout(() => {
+                    setIsBookModalOpen(false);
+                    setBookSaveMsg(null);
+                    setBookFileName('');
+                    setBookFileData('');
+                  }, 1000);
+                }}
+                className="px-5 py-2 rounded-xl bg-[#722F45] hover:bg-[#5A2235] text-white text-xs font-extrabold shadow-md cursor-pointer"
+              >
+                Upload &amp; Save Material
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MY STUDY VAULT / MATERIAL MANAGER MODAL */}
+      {isManagerModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#FAF4EE] border border-[#D5A3AE] rounded-3xl max-w-2xl w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Book className="w-5 h-5 text-[#722F45]" />
+                <h3 className="font-serif-accent text-lg font-bold text-[#722F45]">My Study Vault &amp; Uploaded Materials</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsManagerModalOpen(false)}
+                className="p-1.5 rounded-full hover:bg-[#E8D5C4] text-[#722F45] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#6C555C]">
+              Review all your uploaded syllabi, textbooks, and notes organized by subject, semester, and university.
+            </p>
+
+            <div className="space-y-4">
+              <div>
+                <h4 className="text-xs font-extrabold uppercase text-[#722F45] mb-2">Saved Syllabi ({studentSyllabi.length})</h4>
+                {studentSyllabi.length === 0 ? (
+                  <p className="text-xs text-[#6C555C] italic">No custom syllabi uploaded yet. Click "Add Your Syllabus" above.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {studentSyllabi.map((s) => (
+                      <div key={s.id} className="p-3 rounded-xl bg-white border border-[#D5A3AE]/60 flex items-center justify-between gap-3">
+                        <div>
+                          <p className="text-xs font-bold text-[#722F45]">{s.subjectName} ({s.semester})</p>
+                          <p className="text-[11px] text-[#6C555C]">File: {s.fileName} &bull; University: {s.university}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            storageService.deleteStudentSyllabus(s.id);
+                            handleRefreshVault();
+                          }}
+                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                          title="Remove syllabus"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <h4 className="text-xs font-extrabold uppercase text-[#722F45] mb-2">Uploaded Books &amp; Study Materials ({studentBooks.length})</h4>
+                {studentBooks.length === 0 ? (
+                  <p className="text-xs text-[#6C555C] italic">No books or study materials uploaded yet.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {studentBooks.map((b) => (
+                      <div key={b.id} className="p-3 rounded-xl bg-white border border-[#D5A3AE]/60 flex items-center justify-between gap-3">
+                        <div>
+                          <p className="text-xs font-bold text-[#722F45]">{b.subjectName} ({b.semester})</p>
+                          <p className="text-[11px] text-[#6C555C]">File: {b.fileName}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            storageService.deleteStudentBookMaterial(b.id);
+                            handleRefreshVault();
+                          }}
+                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                          title="Remove material"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end pt-3 border-t border-[#D5A3AE]/60">
+              <button
+                type="button"
+                onClick={() => setIsManagerModalOpen(false)}
+                className="px-5 py-2 rounded-xl bg-[#722F45] hover:bg-[#5A2235] text-white text-xs font-extrabold shadow-md cursor-pointer"
+              >
+                Close Vault
+              </button>
+            </div>
           </div>
         </div>
       )}

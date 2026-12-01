@@ -27,8 +27,11 @@ export const AIReadinessSection: React.FC<AIReadinessSectionProps> = ({
   
   // Assessment flow state
   const [isTakingAssessment, setIsTakingAssessment] = useState(false);
+  const [isReviewing, setIsReviewing] = useState(false);
+  const [reviewAttempt, setReviewAttempt] = useState<AIReadinessAssessmentAttempt | null>(null);
+  const [reviewQuestionIdx, setReviewQuestionIdx] = useState(0);
   const [currentQuestionIdx, setCurrentQuestionIdx] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({});
   const [usageFrequency, setUsageFrequency] = useState<string>('A few times a week');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
@@ -48,16 +51,17 @@ export const AIReadinessSection: React.FC<AIReadinessSectionProps> = ({
   const fallbackDiagnostic = useMemo(() => calculateAIReadiness(specialization), [specialization]);
 
   const handleStartAssessment = () => {
-    setAnswers({});
+    setSelectedAnswers({});
     setCurrentQuestionIdx(0);
     setSaveError(null);
+    setIsReviewing(false);
     setIsTakingAssessment(true);
   };
 
-  const handleSelectAnswer = (qId: string, points: number) => {
-    setAnswers((prev) => ({
+  const handleSelectOption = (qId: string, optIdx: number) => {
+    setSelectedAnswers((prev) => ({
       ...prev,
-      [qId]: points,
+      [qId]: optIdx,
     }));
   };
 
@@ -76,14 +80,24 @@ export const AIReadinessSection: React.FC<AIReadinessSectionProps> = ({
   const handleSubmitAssessment = () => {
     setSaveError(null);
     // Verify all 10 questions answered
-    const unanswered = AI_READINESS_QUESTIONS.filter((q) => answers[q.id] === undefined);
+    const unanswered = AI_READINESS_QUESTIONS.filter((q) => selectedAnswers[q.id] === undefined);
     if (unanswered.length > 0) {
       setSaveError(`Please answer all questions before submitting (${unanswered.length} remaining).`);
       return;
     }
 
-    const newAttempt = calculateAIReadinessDiagnostic(answers, specialization);
+    // Map selected option indices to points for diagnostic calculation
+    const pointsMap: Record<string, number> = {};
+    AI_READINESS_QUESTIONS.forEach((q) => {
+      const chosenIdx = selectedAnswers[q.id];
+      if (chosenIdx !== undefined && q.options[chosenIdx]) {
+        pointsMap[q.id] = q.options[chosenIdx].points;
+      }
+    });
+
+    const newAttempt = calculateAIReadinessDiagnostic(pointsMap, specialization);
     newAttempt.usageFrequency = usageFrequency;
+    newAttempt.selectedOptionIndices = selectedAnswers;
 
     const res = storageService.saveAIReadinessAttempt(newAttempt);
     if (!res.ok) {
@@ -94,8 +108,11 @@ export const AIReadinessSection: React.FC<AIReadinessSectionProps> = ({
     const updatedAttempts = storageService.getAIReadinessAttempts();
     setAttempts(updatedAttempts);
     setIsTakingAssessment(false);
-    setSuccessToast('AI Readiness assessment saved successfully!');
-    window.setTimeout(() => setSuccessToast(null), 3000);
+    setReviewAttempt(newAttempt);
+    setReviewQuestionIdx(0);
+    setIsReviewing(true);
+    setSuccessToast('AI Readiness assessment saved successfully! You can now review all questions and explanations below.');
+    window.setTimeout(() => setSuccessToast(null), 4000);
   };
 
   const handleTogglePlanTask = (taskId: string) => {
@@ -163,6 +180,19 @@ export const AIReadinessSection: React.FC<AIReadinessSectionProps> = ({
                   <RotateCcw className="w-4 h-4" />
                   <span>Retake Assessment (v2)</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewAttempt(latestAttempt);
+                    setReviewQuestionIdx(0);
+                    setIsReviewing(true);
+                    setIsTakingAssessment(false);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-[#FFF9F2] border border-[#D5A3AE]/50 text-xs font-bold shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <BookOpen className="w-4 h-4 text-[#D5A3AE]" />
+                  <span>Review Questions &amp; Explanations</span>
+                </button>
                 <span className="text-xs text-[#FFF1DF]/90 font-medium">
                   Last assessed: {new Date(latestAttempt.completedAt).toLocaleDateString()} · Level: <strong className="text-white">{activeLevel}</strong>
                 </span>
@@ -227,6 +257,214 @@ export const AIReadinessSection: React.FC<AIReadinessSectionProps> = ({
       )}
 
       {/* ========================================================== */}
+      {/* POST-SUBMISSION REVIEW MODAL / VIEW                        */}
+      {/* ========================================================== */}
+      {isReviewing && reviewAttempt && (
+        <div className="p-6 sm:p-8 rounded-2xl bg-white border-2 border-emerald-600 shadow-xl space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#D5A3AE]/50">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs uppercase font-extrabold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-md border border-emerald-200">
+                  Assessment Review
+                </span>
+                <span className="text-xs font-bold text-[#6C555C]">
+                  Score: <strong className="text-emerald-800">{reviewAttempt.overallScore}/100</strong> ({reviewAttempt.level})
+                </span>
+              </div>
+              <h2 className="text-xl font-extrabold text-[#722F45] font-serif-accent mt-1">
+                AI Readiness Question Review &amp; Explanations
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsReviewing(false)}
+              className="px-3 py-1.5 rounded-lg bg-[#FAF4EE] border border-[#D5A3AE] text-xs font-bold text-[#722F45] hover:bg-[#FAF4EE]/80 cursor-pointer"
+            >
+              Close Review
+            </button>
+          </div>
+
+          {/* Question Stepper / Jump Bar in Review Mode */}
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[#722F45]">
+              <span>
+                Question {reviewQuestionIdx + 1} of {AI_READINESS_QUESTIONS.length} · Area {AI_READINESS_QUESTIONS[reviewQuestionIdx].area}: {AI_READINESS_QUESTIONS[reviewQuestionIdx].areaName}
+              </span>
+              <span className="text-xs text-[#5A454C]">
+                Select a number to jump to any question
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {AI_READINESS_QUESTIONS.map((q, idx) => {
+                let chosenIdx = reviewAttempt.selectedOptionIndices?.[q.id];
+                if (chosenIdx === undefined) {
+                  const pts = reviewAttempt.userAnswers?.[q.id];
+                  chosenIdx = q.options.findIndex(opt => opt.points === pts);
+                }
+                const earnedPts = chosenIdx !== undefined && chosenIdx !== -1 && q.options[chosenIdx]
+                  ? q.options[chosenIdx].points
+                  : (reviewAttempt.userAnswers?.[q.id] ?? 0);
+                const isFull = earnedPts === 3;
+                const isCurrent = reviewQuestionIdx === idx;
+
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => setReviewQuestionIdx(idx)}
+                    className={`w-7 h-7 rounded-lg text-xs font-bold flex items-center justify-center cursor-pointer transition-all ${
+                      isCurrent
+                        ? 'ring-2 ring-[#722F45] ring-offset-2 scale-105 shadow-xs font-extrabold ' + (isFull ? 'bg-emerald-700 text-white' : 'bg-[#722F45] text-white')
+                        : isFull
+                        ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                        : 'bg-amber-100 text-amber-900 border border-amber-300'
+                    }`}
+                    title={`Question ${idx + 1}: ${earnedPts}/3 pts`}
+                  >
+                    {idx + 1}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Current Question Review Details */}
+            {(() => {
+              const revQ = AI_READINESS_QUESTIONS[reviewQuestionIdx];
+              let chosenIdx = reviewAttempt.selectedOptionIndices?.[revQ.id];
+              if (chosenIdx === undefined) {
+                const pts = reviewAttempt.userAnswers?.[revQ.id];
+                chosenIdx = revQ.options.findIndex(opt => opt.points === pts);
+              }
+              const earnedPts = chosenIdx !== undefined && chosenIdx !== -1 && revQ.options[chosenIdx]
+                ? revQ.options[chosenIdx].points
+                : (reviewAttempt.userAnswers?.[revQ.id] ?? 0);
+
+              return (
+                <div className="p-5 rounded-2xl bg-[#FAF4EE] border border-[#D5A3AE]/60 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#722F45] bg-[#D5A3AE]/30 px-2.5 py-0.5 rounded">
+                      Area {revQ.area}: {revQ.areaName}
+                    </span>
+                    <span className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full ${
+                      earnedPts === 3 ? 'bg-emerald-100 text-emerald-900 border border-emerald-300' : 'bg-amber-100 text-amber-900 border border-amber-300'
+                    }`}>
+                      Points: {earnedPts} / 3
+                    </span>
+                  </div>
+
+                  <p className="text-sm sm:text-base font-extrabold text-[#2D2226] leading-relaxed">
+                    {revQ.question}
+                  </p>
+
+                  <div className="space-y-3">
+                    {revQ.options.map((opt, oIdx) => {
+                      const isChosen = chosenIdx === oIdx;
+                      const isOptimal = opt.points === 3;
+
+                      let containerStyle = 'bg-white text-[#2D2226] border-[#D5A3AE]/50 opacity-80';
+                      let badgeStyle = 'bg-[#FAF4EE] text-[#722F45] border border-[#D5A3AE]';
+                      let label = null;
+
+                      if (isChosen && isOptimal) {
+                        containerStyle = 'bg-emerald-50 text-emerald-950 border-2 border-emerald-600 font-semibold shadow-xs';
+                        badgeStyle = 'bg-emerald-600 text-white font-extrabold';
+                        label = (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-100/80 px-2 py-0.5 rounded">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                            Your Answer &bull; Optimal (Full 3/3 pts)
+                          </span>
+                        );
+                      } else if (isChosen && !isOptimal) {
+                        containerStyle = 'bg-rose-50 text-rose-950 border-2 border-rose-400 font-semibold shadow-xs';
+                        badgeStyle = 'bg-rose-600 text-white font-extrabold';
+                        label = (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-800 bg-rose-100/80 px-2 py-0.5 rounded">
+                            <AlertCircle className="w-3.5 h-3.5 text-rose-700" />
+                            Your Answer ({opt.points}/3 pts)
+                          </span>
+                        );
+                      } else if (!isChosen && isOptimal) {
+                        containerStyle = 'bg-emerald-50/50 text-emerald-950 border-2 border-dashed border-emerald-400';
+                        badgeStyle = 'bg-emerald-100 text-emerald-800 border border-emerald-400 font-bold';
+                        label = (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-100/60 px-2 py-0.5 rounded">
+                            <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                            Recommended Best Practice (3/3 pts)
+                          </span>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={oIdx}
+                          className={`w-full p-4 rounded-xl text-xs border transition-all space-y-2 ${containerStyle}`}
+                        >
+                          <div className="flex items-start gap-3">
+                            <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 mt-0.5 ${badgeStyle}`}>
+                              {String.fromCharCode(65 + oIdx)}
+                            </span>
+                            <div className="flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium text-xs sm:text-sm">{opt.text}</span>
+                                {label}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Detailed Explanation / Educational Takeaway */}
+                          {opt.explanation && (
+                            <div className="pl-9 pt-1.5 text-[11px] text-[#5A454C] leading-relaxed border-t border-black/5 mt-1">
+                              <span className="font-bold text-[#722F45]">💡 Explanation: </span>
+                              <span>{opt.explanation}</span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Review Navigation Controls */}
+          <div className="flex items-center justify-between gap-3 pt-2">
+            <button
+              type="button"
+              disabled={reviewQuestionIdx === 0}
+              onClick={() => setReviewQuestionIdx((prev) => Math.max(0, prev - 1))}
+              className="px-4 py-2 rounded-xl bg-[#FAF4EE] border border-[#D5A3AE] text-xs font-bold text-[#722F45] disabled:opacity-40 cursor-pointer"
+            >
+              Previous Question
+            </button>
+
+            <div className="flex items-center gap-2">
+              {reviewQuestionIdx < AI_READINESS_QUESTIONS.length - 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setReviewQuestionIdx((prev) => Math.min(AI_READINESS_QUESTIONS.length - 1, prev + 1))}
+                  className="px-5 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold shadow-xs cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <span>Next Question</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setIsReviewing(false)}
+                  className="px-5 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold shadow-xs cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Done Reviewing</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================== */}
       {/* INTERACTIVE ASSESSMENT MODAL / VIEW                        */}
       {/* ========================================================== */}
       {isTakingAssessment && (
@@ -276,14 +514,39 @@ export const AIReadinessSection: React.FC<AIReadinessSectionProps> = ({
                 Question {currentQuestionIdx + 1} of {AI_READINESS_QUESTIONS.length} · Area {AI_READINESS_QUESTIONS[currentQuestionIdx].area}: {AI_READINESS_QUESTIONS[currentQuestionIdx].areaName}
               </span>
               <span className="tabular-nums">
-                {Math.round(((currentQuestionIdx + 1) / AI_READINESS_QUESTIONS.length) * 100)}% Complete
+                {Object.keys(selectedAnswers).length} of {AI_READINESS_QUESTIONS.length} answered ({Math.round(((Object.keys(selectedAnswers).length) / AI_READINESS_QUESTIONS.length) * 100)}%)
               </span>
+            </div>
+
+            {/* Quick Question Jump Buttons */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              {AI_READINESS_QUESTIONS.map((q, idx) => {
+                const isAnswered = selectedAnswers[q.id] !== undefined;
+                const isCurrent = currentQuestionIdx === idx;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => setCurrentQuestionIdx(idx)}
+                    className={`w-7 h-7 rounded-lg text-xs font-bold flex items-center justify-center cursor-pointer transition-all ${
+                      isCurrent
+                        ? 'bg-[#722F45] text-white ring-2 ring-[#722F45] ring-offset-2 scale-105 shadow-xs'
+                        : isAnswered
+                        ? 'bg-[#D5A3AE]/40 text-[#722F45] hover:bg-[#D5A3AE]/60 font-extrabold'
+                        : 'bg-white text-[#6C555C] border border-[#D5A3AE]/60 hover:border-[#722F45]'
+                    }`}
+                    title={`Question ${idx + 1}: ${q.areaName} (${isAnswered ? 'Answered' : 'Unanswered'})`}
+                  >
+                    {idx + 1}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="w-full bg-[#FAF4EE] h-2 rounded-full overflow-hidden border border-[#D5A3AE]/40">
               <div
                 className="bg-[#722F45] h-full transition-all duration-300"
-                style={{ width: `${((currentQuestionIdx + 1) / AI_READINESS_QUESTIONS.length) * 100}%` }}
+                style={{ width: `${((Object.keys(selectedAnswers).length) / AI_READINESS_QUESTIONS.length) * 100}%` }}
               />
             </div>
 
@@ -295,30 +558,35 @@ export const AIReadinessSection: React.FC<AIReadinessSectionProps> = ({
               <div className="space-y-2.5">
                 {AI_READINESS_QUESTIONS[currentQuestionIdx].options.map((opt, oIdx) => {
                   const qId = AI_READINESS_QUESTIONS[currentQuestionIdx].id;
-                  const isSelected = answers[qId] === opt.points;
+                  const isSelected = selectedAnswers[qId] === oIdx;
                   return (
                     <button
                       key={oIdx}
                       type="button"
-                      onClick={() => handleSelectAnswer(qId, opt.points)}
+                      onClick={() => handleSelectOption(qId, oIdx)}
                       className={`w-full text-left p-3.5 rounded-xl text-xs transition-all border cursor-pointer flex items-start gap-3 ${
                         isSelected
                           ? 'bg-[#722F45] text-white border-[#722F45] font-bold shadow-xs'
-                          : 'bg-white text-[#2D2226] border-[#D5A3AE]/70 hover:border-[#722F45]'
+                          : 'bg-white text-[#2D2226] border-[#D5A3AE]/70 hover:border-[#722F45] hover:bg-[#FAF4EE]/40'
                       }`}
+                      aria-pressed={isSelected}
                     >
-                      <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 mt-0.5 ${
+                      <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 mt-0.5 transition-colors ${
                         isSelected ? 'bg-white text-[#722F45]' : 'bg-[#FAF4EE] text-[#722F45] border border-[#D5A3AE]'
                       }`}>
                         {String.fromCharCode(65 + oIdx)}
                       </span>
                       <div className="space-y-1 flex-1">
-                        <span>{opt.text}</span>
-                        {isSelected && opt.explanation && (
-                          <p className={`text-[11px] font-normal opacity-90 ${isSelected ? 'text-[#FFF1DF]' : 'text-[#5A454C]'}`}>
-                            💡 {opt.explanation}
-                          </p>
-                        )}
+                        <span className="leading-relaxed">{opt.text}</span>
+                      </div>
+                      <div className="shrink-0 mt-0.5">
+                        <div className={`w-4 h-4 rounded-full border flex items-center justify-center transition-colors ${
+                          isSelected ? 'border-white bg-white' : 'border-[#D5A3AE] bg-transparent'
+                        }`}>
+                          {isSelected && (
+                            <div className="w-2 h-2 rounded-full bg-[#722F45]" />
+                          )}
+                        </div>
                       </div>
                     </button>
                   );
@@ -573,9 +841,23 @@ export const AIReadinessSection: React.FC<AIReadinessSectionProps> = ({
                       Level: <strong className="text-[#2D2226]">{att.level}</strong> · Strongest: {att.strongestSkill}
                     </p>
                   </div>
-                  <div className="text-right shrink-0">
-                    <strong className="text-base font-extrabold text-emerald-800 tabular-nums">{att.overallScore}%</strong>
-                    <span className="text-[10px] text-[#6C555C] block">Overall Score</span>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReviewAttempt(att);
+                        setReviewQuestionIdx(0);
+                        setIsReviewing(true);
+                        setIsTakingAssessment(false);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#FAF4EE] hover:bg-[#FAF4EE]/80 text-[#722F45] border border-[#D5A3AE] text-[11px] font-bold cursor-pointer"
+                    >
+                      Review
+                    </button>
+                    <div className="text-right">
+                      <strong className="text-base font-extrabold text-emerald-800 tabular-nums">{att.overallScore}%</strong>
+                      <span className="text-[10px] text-[#6C555C] block">Overall Score</span>
+                    </div>
                   </div>
                 </div>
               ))}

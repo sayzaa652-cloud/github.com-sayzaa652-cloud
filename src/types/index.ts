@@ -230,6 +230,7 @@ export interface AIReadinessAssessmentAttempt {
   level: 'Beginner' | 'Emerging' | 'Competent' | 'Advanced' | 'Pioneer';
   skillScores: AIReadinessSkillScore[];
   userAnswers: Record<string, number>;
+  selectedOptionIndices?: Record<string, number>;
   strongestSkill: string;
   priorityGap: string;
   usageFrequency?: string;
@@ -247,6 +248,7 @@ export interface AIReadinessQuestion {
   areaName: string;
   question: string;
   options: AIReadinessQuestionOption[];
+  isMultiSelect?: boolean;
 }
 
 export interface AIReadinessFourWeekPlan {
@@ -491,7 +493,11 @@ export interface AdditionalSkillLesson {
     objective: string;
     steps: string[];
     realLifeTask: string;
+    toolsRequired?: string[];
+    expectedOutput?: string;
+    difficultyLevel?: 'Beginner' | 'Intermediate' | 'Advanced';
   };
+  difficultyLevel?: 'Beginner' | 'Intermediate' | 'Advanced';
   quiz?: QuizQuestion[];
   isCompleted: boolean;
   conceptNotes?: {
@@ -519,6 +525,7 @@ export interface AdditionalSkillLesson {
     url: string;
     topicCovered: string;
     learningOrder: number;
+    difficultyLevel?: 'Beginner' | 'Intermediate' | 'Advanced';
     isVerified?: boolean;
     verificationLabel?: string;
   }[];

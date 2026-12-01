@@ -73,7 +73,10 @@ export interface AgentResultPayload {
   };
   usedWebSearch: boolean;
   intent: AgentIntent;
+  agentMode?: AgentMode;
 }
+
+export type AgentMode = 'student_mentor' | 'news_research';
 
 export type AgentIntent =
   | 'greeting'
@@ -537,7 +540,7 @@ async function performLiveWebSearch(query: string): Promise<{
       ? `VERIFIED LIVE WEB SEARCH RESULTS (fetched right now on ${new Date().toISOString().slice(0, 10)}):\n${snippets.join(
           '\n'
         )}\n\nINSTRUCTIONS FOR USING LIVE RESULTS:\n- Summarize the verified findings clearly in simple English.\n- Only state facts, headlines, and dates that appear in these verified results or established knowledge — NEVER invent news or URLs.\n- Reference sources naturally (clickable source cards will also be displayed below your message).`
-      : '';
+      : `[LIVE SEARCH NOTICE: Web search for "${cleanQ}" on ${new Date().toISOString().slice(0, 10)} returned no external articles from live search.\n- Explicitly state to the user in your opening sentence that live search returned no recent articles for this query.\n- Answer based only on established fundamentals, and DO NOT fabricate current headlines, dates, quotes, or pretend to cite real-time news.]`;
 
   return { contextText, sources };
 }
@@ -545,7 +548,8 @@ async function performLiveWebSearch(query: string): Promise<{
 function classifyUserPrompt(
   latestUserText: string,
   hasCurrentAttachment: boolean,
-  hasSessionDocuments: boolean
+  hasSessionDocuments: boolean,
+  agentMode: AgentMode = 'student_mentor'
 ): ClassificationResult {
   const lower = latestUserText.toLowerCase().trim();
   const wordCount = lower ? lower.split(/\s+/).length : 0;
@@ -576,6 +580,24 @@ function classifyUserPrompt(
       /\b(uploaded|attached|my\s+pdf|the\s+pdf|this\s+pdf|my\s+file|this\s+file|the\s+file|this\s+document|my\s+document|the\s+document|my\s+cv|my\s+resume|the\s+resume|this\s+image|this\s+photo|above\s+document|in\s+the\s+doc|summarize\s+it|analyse\s+it|analyze\s+it|page\s+\d)\b/i.test(
         lower
       ));
+
+  // If in News & Research Agent mode, any query not already a greeting is treated as research / live web search!
+  if (agentMode === 'news_research') {
+    if (referencesDocument) {
+      return {
+        intent: 'document_analysis',
+        needsWebSearch: true,
+        shouldReferenceLatestDoc: true,
+        isExternalUnsupportedRequest: false,
+      };
+    }
+    return {
+      intent: 'web_search',
+      needsWebSearch: true,
+      shouldReferenceLatestDoc: false,
+      isExternalUnsupportedRequest: false,
+    };
+  }
 
   // 4. Web search triggers (Current affairs, news, live updates, exam dates, career market research)
   const webSearchRegex =
@@ -797,7 +819,8 @@ function buildBaseSystemInstruction(
   studentContext: any,
   preferredLanguage: string,
   intent: AgentIntent,
-  activeDocSummaryNote: string
+  activeDocSummaryNote: string,
+  agentMode: AgentMode = 'student_mentor'
 ): string {
   const todayIso = new Date().toISOString().slice(0, 10);
 
@@ -830,8 +853,40 @@ function buildBaseSystemInstruction(
 
   const languageDirective =
     langChoice === 'auto'
-      ? `- AUTOMATIC LANGUAGE & MIXED-LANGUAGE ADAPTATION: Match the exact language/style used in the student's latest message (English, Simple English, Hindi, Telugu, Tamil, Bengali, Marathi, Gujarati, Kannada, Malayalam, Urdu, Hinglish, Tenglish, etc.) unless they explicitly ask for another language.`
+      ? `- AUTOMATIC LANGUAGE & MIXED-LANGUAGE ADAPTATION: Match the exact language/style used in the user's latest message (English, Simple English, Hindi, Telugu, Tamil, Bengali, Marathi, Gujarati, Kannada, Malayalam, Urdu, Hinglish, Tenglish, etc.) unless they explicitly ask for another language.`
       : `- PREFERRED LANGUAGE: "${langChoice}". Respond primarily in ${langChoice}, keeping essential technical terms in simple English in brackets if helpful.`;
+
+  if (agentMode === 'news_research') {
+    const newsTaskRule =
+      intent === 'greeting'
+        ? `\nGREETING FAST-PATH:\n- Respond warmly and briefly (1–2 sentences). Introduce yourself as the PathFinder News & Research Agent and ask what current news, tech updates, exam notifications, or scientific research topics they would like to explore today.`
+        : intent === 'document_analysis'
+        ? `\nDOCUMENT RESEARCH RULE:\n- Analyze the uploaded document in relation to broader academic and industry developments. Provide factual citations and actionable insights.`
+        : `\nLIVE NEWS & RESEARCH GROUNDING RULE:\n- Use verified search results for today's date (${todayIso}). State facts, headlines, dates, and publishers clearly.\n- NEVER invent URLs, headlines, quotes, or fake news. If live search results are unavailable, state honestly: "Live search was unable to retrieve recent news articles for this query; the following information is based on previous established background."\n- Cite sources naturally and structure findings with clear Markdown headings, summary bullet points, and key takeaways.`;
+
+    return `You are the **PathFinder News & Research Agent** (Current date: ${todayIso}) — an objective, fact-focused research specialist and current affairs tracker inside PathFinder AI.
+
+MISSION & ROLE:
+Your mission is to help students, learners, and researchers navigate real-time news, science & technology breakthroughs, competitive exam announcements, policy changes, and academic literature.
+
+CORE VERIFICATION PRINCIPLES:
+1. **Fact-First & Zero Hallucination**:
+   - Only state real, verified news, statistics, dates, and events.
+   - NEVER invent news stories, dates, legislation, exam dates, or URLs.
+   - If a topic has no verified recent news coverage in search results, state that clearly rather than guessing.
+2. **Attribution & Transparency**:
+   - Reference reporting publications naturally (e.g., "According to Reuters...", "The Hindu reports...", "Nature journal published..."). Clickable verified source cards will also appear below your response.
+   - When discussing developing stories, note the date and that developments may be ongoing.
+3. **Clarity & Simple English**:
+   - Break down complex geopolitical, economic, scientific, or technological events into clear, easy-to-digest sections.
+   - Define technical terms immediately in plain English.
+4. **Shared Project Key & Quota Transparency**:
+   - If quota errors occur, explain that both the Student AI Mentor and News & Research Agent share the same project API key and quota.
+
+LANGUAGE RULES:
+${languageDirective}
+${newsTaskRule}${activeDocSummaryNote}${contextDetails}`;
+  }
 
   const taskSpecificRule =
     intent === 'greeting'
@@ -864,6 +919,7 @@ export async function runChatAgent(options: {
   messages: any[];
   studentContext?: any;
   preferredLanguage?: string;
+  agentMode?: AgentMode;
   emit?: (event: Record<string, any>) => void;
   abortSignal?: AbortSignal;
 }): Promise<AgentResultPayload> {
@@ -872,6 +928,7 @@ export async function runChatAgent(options: {
     messages,
     studentContext,
     preferredLanguage = 'auto',
+    agentMode = 'student_mentor',
     emit,
     abortSignal,
   } = options;
@@ -932,7 +989,8 @@ export async function runChatAgent(options: {
   const classification = classifyUserPrompt(
     latestUserText,
     hasCurrentAttachment,
-    sessionDocs.length > 0
+    sessionDocs.length > 0,
+    agentMode
   );
 
   const agentSteps: AgentStepInfo[] = [];
@@ -953,7 +1011,9 @@ export async function runChatAgent(options: {
   // Emit planning step ONLY for non-trivial tasks/search/doc analysis
   if (classification.intent !== 'greeting' && classification.intent !== 'simple_concept') {
     const planLabel =
-      classification.intent === 'web_search'
+      agentMode === 'news_research'
+        ? 'Investigating live news & research sources'
+        : classification.intent === 'web_search'
         ? 'Checking live web sources'
         : classification.intent === 'document_analysis'
         ? 'Analyzing uploaded document'
@@ -1046,7 +1106,8 @@ export async function runChatAgent(options: {
     studentContext,
     preferredLanguage,
     classification.intent,
-    activeDocSummaryNote
+    activeDocSummaryNote,
+    agentMode
   );
 
   // Server-side tool executor for real agent actions
@@ -1549,6 +1610,7 @@ export async function runChatAgent(options: {
     cachedFileMeta: newlyCachedMeta,
     usedWebSearch: verifiedSources.length > 0 || classification.needsWebSearch,
     intent: classification.intent,
+    agentMode,
   };
 }
 
@@ -1558,7 +1620,7 @@ export async function handleChatStreamRequest(
   ai: GoogleGenAI,
   apiKey: string
 ): Promise<void> {
-  const { messages, studentContext, preferredLanguage = 'auto' } = req.body || {};
+  const { messages, studentContext, preferredLanguage = 'auto', agentMode = 'student_mentor' } = req.body || {};
 
   if (!messages || !Array.isArray(messages) || messages.length === 0) {
     res.status(400).json({ error: 'Messages array is required.' });
@@ -1598,6 +1660,7 @@ export async function handleChatStreamRequest(
       messages,
       studentContext,
       preferredLanguage,
+      agentMode,
       emit: writeSse,
       abortSignal: abortController.signal,
     });
@@ -1612,6 +1675,7 @@ export async function handleChatStreamRequest(
       cachedFileMeta: result.cachedFileMeta,
       usedWebSearch: result.usedWebSearch,
       intent: result.intent,
+      agentMode: result.agentMode,
     });
     res.end();
   } catch (err: any) {
@@ -1636,7 +1700,7 @@ export async function handleChatStreamRequest(
     writeSse({
       type: 'error',
       error: isQuotaOrOverload
-        ? 'API rate limit or quota reached right now. Please wait a few seconds and retry, or check Settings > Secrets.'
+        ? 'Gemini API project quota or rate limit reached right now. Both the Student AI Mentor and News & Research Agent share the same project API key and quota. Please wait a few seconds and click Retry, or check Settings > Secrets.'
         : isKeyInvalid
         ? 'The Gemini API key appears invalid or lacks permission. Please verify it in Settings > Secrets.'
         : errMessage,

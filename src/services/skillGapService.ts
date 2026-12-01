@@ -487,17 +487,18 @@ function resolveSubjectsForProfile(profile: StudentProfile | null): {
     };
   }
 
-  // 7. Computing, IT, AI, Data Science (Default for tech/B.Sc. CS/BCA/MCA/B.Tech CSE, or fallback when no profile)
+  // 7. Computing, IT, AI, Data Science (Default for tech/B.Sc. CS/BCA/MCA/B.Tech CSE, or General Diagnostic fallback when no profile is selected)
+  const hasSelectedEducationProfile = Boolean(profile?.educationLevel && profile.educationLevel.trim());
   const label = profile?.specialization || profile?.classOrDegree || 'Core Academic & Quantitative Skills';
-  if (!profile) {
+  if (!hasSelectedEducationProfile) {
     return {
-      streamLabel: 'General Academic Profile (Select your profile to personalize)',
-      streamAssessmentKey: 'MPC',
+      streamLabel: 'General Diagnostic (No student profile selected)',
+      streamAssessmentKey: 'General Diagnostic',
       subjects: [
-        { id: 'gen_math', name: 'Mathematics & Quantitative Reasoning', category: 'Quantitative', assessmentKey: 'Mathematics', matchKeywords: ['math', 'algebra', 'calculus', 'statistics'] },
-        { id: 'gen_sci', name: 'Science & Analytical Concepts', category: 'Science', assessmentKey: 'Physics', matchKeywords: ['physic', 'chem', 'bio', 'science'] },
-        { id: 'gen_tech', name: 'Computing & Data Fundamentals', category: 'Technology', assessmentKey: 'Computer Science', matchKeywords: ['data structures', 'system', 'artificial intelligence', 'network', 'computer'] },
-        { id: 'gen_comm', name: 'Business, Economics & Communication', category: 'Commerce & Verbal', assessmentKey: 'Economics', matchKeywords: ['financial', 'marketing', 'operations', 'organizational', 'econ', 'commerce', 'english'] }
+        { id: 'gen_math', name: 'Mathematics & Quantitative Reasoning', category: 'General Diagnostic · Quantitative', assessmentKey: 'Mathematics', matchKeywords: ['math', 'algebra', 'calculus', 'statistics'] },
+        { id: 'gen_sci', name: 'Science & Analytical Concepts', category: 'General Diagnostic · Science', assessmentKey: 'Physics', matchKeywords: ['physic', 'chem', 'bio', 'science'] },
+        { id: 'gen_tech', name: 'Computing & Data Fundamentals', category: 'General Diagnostic · Technology', assessmentKey: 'Computer Science', matchKeywords: ['data structures', 'system', 'artificial intelligence', 'network', 'computer'] },
+        { id: 'gen_comm', name: 'Business, Economics & Communication', category: 'General Diagnostic · Commerce & Verbal', assessmentKey: 'Economics', matchKeywords: ['financial', 'marketing', 'operations', 'organizational', 'econ', 'commerce', 'english'] }
       ]
     };
   }
@@ -543,7 +544,7 @@ function isAssessmentRelevantToStream(
   streamAssessmentKey: string,
   profile: StudentProfile | null
 ): boolean {
-  if (!profile) return true;
+  if (!profile || !profile.educationLevel || !profile.educationLevel.trim()) return true;
   const hay = `${res.assessmentTitle} ${res.specialization} ${res.educationLevel}`.toLowerCase();
   if (streamAssessmentKey && hay.includes(streamAssessmentKey.toLowerCase())) return true;
   if (profile.specialization && hay.includes(profile.specialization.toLowerCase())) return true;
@@ -720,15 +721,19 @@ export function buildAcademicWeaknessReport(
     isAssessmentRelevantToStream(res, resolved.subjects, resolved.streamAssessmentKey, profile)
   );
 
+  const hasSelectedEducationProfile = Boolean(profile?.educationLevel && profile.educationLevel.trim());
+
   return {
-    hasProfile: Boolean(profile),
-    educationLevelLabel: profile?.educationLevel || 'Not selected',
+    hasProfile: hasSelectedEducationProfile,
+    educationLevelLabel: hasSelectedEducationProfile ? profile!.educationLevel : 'Not selected',
     boardOrUniversityLabel:
       profile?.boardOrUniversity || (isIntermediate ? boardId : 'Not selected'),
     courseOrStreamLabel:
-      [profile?.classOrDegree || profile?.course, profile?.branchOrCombination || profile?.streamOrGroup, profile?.specialization]
-        .filter(Boolean)
-        .join(' · ') || resolved.streamLabel,
+      (hasSelectedEducationProfile
+        ? [profile?.classOrDegree || profile?.course, profile?.branchOrCombination || profile?.streamOrGroup, profile?.specialization]
+            .filter(Boolean)
+            .join(' · ')
+        : '') || resolved.streamLabel,
     yearLabel: [profile?.yearOfStudy, profile?.semester].filter(Boolean).join(' · ') || 'Current Term',
     streamAssessmentKey: resolved.streamAssessmentKey,
     streamAssessmentLabel: resolved.streamLabel,

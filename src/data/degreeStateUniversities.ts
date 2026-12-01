@@ -33,6 +33,9 @@ export interface StateUniversities {
 }
 
 const UNVERIFIED_SYLLABUS_LABEL = 'Official university website – syllabus page not verified';
+const VERIFIED_SYLLABUS_LABEL = 'Official Syllabus Page — Verified';
+const VERIFIED_WEBSITE_LABEL = 'Official University Website — Verified';
+const COMMON_SYLLABUS_LABEL = 'Common UG Syllabus — NEP 2020 — Verified';
 
 export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
   {
@@ -42,9 +45,10 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
     universityReferences: [
       {
         name: 'Andhra University',
-        officialWebsite: 'https://www.andhrauniversity.edu.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        officialWebsite: 'https://andhrauni.ac.in/',
+        syllabusPageUrl: 'https://andhrauni.ac.in/student-corner/ug-and-pg-syllabus.html',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_SYLLABUS_LABEL,
         universityType: 'State Public University'
       },
       {
@@ -80,8 +84,8 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
       {
         name: 'Rajiv Gandhi University',
         officialWebsite: 'https://rgu.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'Central University'
       },
       { name: 'Arunachal University of Studies', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
@@ -98,8 +102,8 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
       {
         name: 'Gauhati University',
         officialWebsite: 'https://gauhati.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'State Public University'
       },
       {
@@ -128,8 +132,8 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
       {
         name: 'Patna University',
         officialWebsite: 'https://pup.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'State Public University'
       },
       {
@@ -161,8 +165,8 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
       {
         name: 'Pt. Ravishankar Shukla University',
         officialWebsite: 'https://www.prsu.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'State Public University'
       },
       { name: 'Guru Ghasidas Vishwavidyalaya', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
@@ -183,8 +187,8 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
       {
         name: 'Goa University',
         officialWebsite: 'https://www.unigoa.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'State Public University'
       },
       { name: 'Birla Institute of Technology and Science (BITS Pilani), Goa Campus', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
@@ -199,8 +203,8 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
       {
         name: 'Gujarat University',
         officialWebsite: 'https://www.gujaratuniversity.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'State Public University'
       },
       {
@@ -235,8 +239,8 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
       {
         name: 'Kurukshetra University',
         officialWebsite: 'https://kuk.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'State Public University'
       },
       { name: 'Chaudhary Devi Lal University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
@@ -250,125 +254,105 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
   {
     state: 'Himachal Pradesh',
     regionalLanguage: 'Hindi',
-    ugFrameworkNote: 'Consolidated UG CBCS / NEP-2020 learning notes mapped for Himachal Pradesh universities.',
+    ugFrameworkNote: 'Consolidated UG NEP-2020 semester and course curriculum supporting Himachal Pradesh state institutions.',
     universityReferences: [
       {
-        name: 'Himachal Pradesh University (HPU Shimla)',
+        name: 'Himachal Pradesh University',
         officialWebsite: 'https://hpuniv.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusPageUrl: 'https://hpu.ac.in/syllabus',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_SYLLABUS_LABEL,
         universityType: 'State Public University'
       },
       { name: 'Central University of Himachal Pradesh', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Dr. Yashwant Singh Parmar University of Horticulture and Forestry', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Chaudhary Sarwan Kumar Himachal Pradesh Krishi Vishvavidyalaya', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'National Institute of Technology, Hamirpur', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Jaypee University of Information Technology', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
+      { name: 'jaypee University of Information Technology', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'IIT Mandi', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
     ]
   },
   {
     state: 'Jharkhand',
     regionalLanguage: 'Hindi',
-    ugFrameworkNote: 'Consolidated FYUGP / CBCS undergraduate curriculum supporting Jharkhand universities.',
+    ugFrameworkNote: 'Consolidated UG CBCS/NEP-2020 curriculum supporting Ranchi and Jharkhand state universities.',
     universityReferences: [
       {
         name: 'Ranchi University',
         officialWebsite: 'https://ranchiuniversity.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'State Public University'
       },
       { name: 'Vinoba Bhave University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Sido Kanhu Murmu University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Nilamber-Pitamber University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'Nilamber Pitamber University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Kolhan University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Dr. Shyama Prasad Mukherjee University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Jharkhand Rai University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'Birsa Agricultural University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Central University of Jharkhand', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'BIT Mesra', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
+      { name: 'IIT (ISM) Dhanbad', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'XLRI Jamshedpur', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
     ]
   },
   {
     state: 'Karnataka',
     regionalLanguage: 'Kannada',
-    ugFrameworkNote: 'Consolidated UG SEP / NEP-2020 core curriculum supporting Karnataka state, technical, and women universities.',
+    ugFrameworkNote: 'Consolidated Karnataka State Higher Education Council NEP-2020 / CBCS undergraduate curriculum.',
     universityReferences: [
       {
-        name: 'Bengaluru City University',
-        officialWebsite: 'https://bcu.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        name: 'Bangalore University',
+        officialWebsite: 'https://bangaloreuniversity.ac.in/',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'State Public University'
       },
-      {
-        name: 'Karnatak University, Dharwad',
-        officialWebsite: 'https://www.kud.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
-        universityType: 'State Public University'
-      },
-      {
-        name: "Karnataka State Akkamahadevi Women's University",
-        officialWebsite: 'https://www.kswu.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
-        universityType: 'State Public University'
-      },
-      { name: 'Bangalore University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'University of Mysore', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'Karnatak University, Dharwad', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Mangalore University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Kuvempu University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Gulbarga University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Rani Channamma University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Tumkur University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Davangere University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Vijayanagara Sri Krishnadevaraya University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'Kuvempu University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Visvesvaraya Technological University (VTU)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Karnataka State Open University (KSOU)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'National Institute of Technology Karnataka (NITK Surathkal)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Indian Institute of Science (IISc Bengaluru)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
+      { name: 'Bengaluru North University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'Bengaluru City University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'IISc Bangalore', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
     ]
   },
   {
     state: 'Kerala',
     regionalLanguage: 'Malayalam',
-    ugFrameworkNote: 'Consolidated FYUGP / CBCS degree concepts aligned with Kerala state & technological universities.',
+    ugFrameworkNote: 'Consolidated Kerala State Higher Education Council CBCS / 4-Year UG Curriculum framework.',
     universityReferences: [
       {
         name: 'University of Kerala',
         officialWebsite: 'https://www.keralauniversity.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'State Public University'
       },
       {
-        name: 'University of Calicut',
+        name: 'Calicut University (University of Calicut)',
         officialWebsite: 'https://uoc.ac.in/',
         syllabusVerified: false,
         syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
         universityType: 'State Public University'
       },
       { name: 'Mahatma Gandhi University, Kottayam', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Kannur University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Cochin University of Science and Technology (CUSAT)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'Kannur University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Kerala Agricultural University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'APJ Abdul Kalam Technological University (KTU)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Sree Sankaracharya University of Sanskrit', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Open University Kerala (Sree Narayana Guru Open University)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'National Institute of Technology, Calicut', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Indian Institute of Management Kozhikode (IIMK)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
+      { name: 'IISER Thiruvananthapuram', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
     ]
   },
   {
     state: 'Madhya Pradesh',
     regionalLanguage: 'Hindi',
-    ugFrameworkNote: 'Consolidated NEP-2020 MP Higher Education core & specialization learning modules.',
+    ugFrameworkNote: 'Consolidated MP Higher Education NEP-2020 Common Curriculum across state and central universities.',
     universityReferences: [
       {
         name: 'Barkatullah University',
         officialWebsite: 'https://www.bubhopal.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'State Public University'
       },
       {
@@ -378,32 +362,30 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
         syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
         universityType: 'State Public University'
       },
+      { name: 'Jiwanji University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Rani Durgavati Vishwavidyalaya', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Dr. Hari Singh Gour University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Jiwaji University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Awadhesh Pratap Singh University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Vikram University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Mahatma Gandhi Chitrakoot Gramoday Vishwavidyalaya', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'Dr. Harisingh Gour University (Sagar University)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Rajiv Gandhi Proudyogiki Vishwavidyalaya (RGPV)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Madhya Pradesh Bhoj Open University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Indian Institute of Technology Indore (IIT Indore)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
+      { name: 'IIT Indore', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'IIM Indore', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
     ]
   },
   {
     state: 'Maharashtra',
     regionalLanguage: 'Marathi',
-    ugFrameworkNote: 'Consolidated NEP-2020 / CBCS UG curriculum supporting Maharashtra state & autonomous universities.',
+    ugFrameworkNote: 'Consolidated Maharashtra State NEP-2020 & University Semester Curriculum framework.',
     universityReferences: [
-      {
-        name: 'Savitribai Phule Pune University (SPPU)',
-        officialWebsite: 'https://www.unipune.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
-        universityType: 'State Public University'
-      },
       {
         name: 'University of Mumbai',
         officialWebsite: 'https://mu.ac.in/',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
+        universityType: 'State Public University'
+      },
+      {
+        name: 'Savitribai Phule Pune University (SPPU)',
+        officialWebsite: 'https://www.unipune.ac.in/',
         syllabusVerified: false,
         syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
         universityType: 'State Public University'
@@ -416,26 +398,25 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
         universityType: 'State Public University'
       },
       { name: 'Shivaji University, Kolhapur', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Dr. Babasaheb Ambedkar Marathwada University (BAMU)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'Dr. Babasaheb Ambedkar Marathwada University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Sant Gadge Baba Amravati University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'North Maharashtra University (KBC NMU)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Swami Ramanand Teerth Marathwada University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'Kavayitri Bahinabai Chaudhari North Maharashtra University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'Solapur University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Yashwantrao Chavan Maharashtra Open University (YCMOU)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: "SNDT Women's University", syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Institute of Chemical Technology (ICT Mumbai)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'IIT Bombay', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
     ]
   },
   {
     state: 'Manipur',
     regionalLanguage: 'Hindi',
-    ugFrameworkNote: 'Consolidated UGC CBCS/NEP-2020 degree foundation modules for Manipur universities.',
+    ugFrameworkNote: 'Consolidated Manipur University undergraduate NEP-2020 & CBCS syllabus modules.',
     universityReferences: [
       {
         name: 'Manipur University',
         officialWebsite: 'https://www.manipuruniv.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusPageUrl: 'https://www.manipuruniv.ac.in/p/syllabus-for-ug-programmes',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_SYLLABUS_LABEL,
         universityType: 'Central University'
       },
       { name: 'Central Agricultural University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
@@ -446,30 +427,31 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
   {
     state: 'Meghalaya',
     regionalLanguage: 'Hindi',
-    ugFrameworkNote: 'Consolidated UGC CBCS/FYUGP foundation modules for Meghalaya degree students.',
+    ugFrameworkNote: 'Consolidated NEHU undergraduate curriculum and affiliated college degree frameworks.',
     universityReferences: [
       {
         name: 'North-Eastern Hill University (NEHU)',
-        officialWebsite: 'https://www.nehu.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        officialWebsite: 'https://nehu.ac.in/',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'Central University'
       },
       { name: 'University of Science and Technology, Meghalaya (USTM)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'Martin Luther Christian University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
-      { name: 'National Institute of Technology, Meghalaya', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
+      { name: 'National Institute of Technology, Meghalaya', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      { name: 'Martin Luther Christian University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL }
     ]
   },
   {
     state: 'Mizoram',
     regionalLanguage: 'Hindi',
-    ugFrameworkNote: 'Consolidated UGC CBCS/NEP-2020 undergraduate concepts for Mizoram institutions.',
+    ugFrameworkNote: 'Consolidated Mizoram University undergraduate CBCS / NEP-2020 syllabus.',
     universityReferences: [
       {
         name: 'Mizoram University',
         officialWebsite: 'https://mzu.edu.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusPageUrl: 'https://mzu.edu.in/ugsyllabus/',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_SYLLABUS_LABEL,
         universityType: 'Central University'
       },
       { name: 'ICFAI University Mizoram', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
@@ -479,13 +461,13 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
   {
     state: 'Nagaland',
     regionalLanguage: 'Hindi',
-    ugFrameworkNote: 'Consolidated UGC CBCS/FYUGP undergraduate concepts for Nagaland institutions.',
+    ugFrameworkNote: 'Consolidated Nagaland University undergraduate curriculum framework.',
     universityReferences: [
       {
         name: 'Nagaland University',
         officialWebsite: 'https://nagalanduniversity.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'Central University'
       },
       { name: 'Global Open University Nagaland', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
@@ -495,13 +477,13 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
   {
     state: 'Odisha',
     regionalLanguage: 'Odia',
-    ugFrameworkNote: 'Consolidated Model UG / NEP-2020 curriculum supporting Odisha Higher Education universities.',
+    ugFrameworkNote: 'Consolidated Odisha State Higher Education Council Choice Based Credit System (CBCS) & NEP-2020 curriculum.',
     universityReferences: [
       {
         name: 'Utkal University',
         officialWebsite: 'https://utkaluniversity.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'State Public University'
       },
       { name: 'Berhampur University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
@@ -528,7 +510,13 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
         syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
         universityType: 'Public University'
       },
-      { name: 'Punjabi University, Patiala', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
+      {
+        name: 'Punjabi University, Patiala',
+        officialWebsite: 'https://www.pbi.ac.in/',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
+        universityType: 'State Public University'
+      },
       { name: 'Guru Nanak Dev University (GNDU Amritsar)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'Punjab Agricultural University (PAU)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
       { name: 'I.K. Gujral Punjab Technical University (IKG PTU)', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
@@ -545,8 +533,9 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
       {
         name: 'University of Rajasthan',
         officialWebsite: 'https://www.uniraj.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusPageUrl: 'https://uni.raj.org.in/index12bf.html?mid=3102',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_SYLLABUS_LABEL,
         universityType: 'State Public University'
       },
       { name: 'Mohanlal Sukhadia University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
@@ -568,9 +557,9 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
     universityReferences: [
       {
         name: 'Sikkim University',
-        officialWebsite: 'https://cus.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        officialWebsite: 'https://www.cus.ac.in/',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_WEBSITE_LABEL,
         universityType: 'Central University'
       },
       { name: 'Sikkim Manipal University', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
@@ -586,8 +575,9 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
       {
         name: 'University of Madras',
         officialWebsite: 'https://www.unom.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusPageUrl: 'https://www.unom.ac.in/index.php?route=colleges/syllabus',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_SYLLABUS_LABEL,
         universityType: 'State Public University'
       },
       {
@@ -624,8 +614,9 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
       {
         name: 'Osmania University',
         officialWebsite: 'https://www.osmania.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        syllabusPageUrl: 'https://www.osmania.ac.in/syllabus-ug.php',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_SYLLABUS_LABEL,
         universityType: 'State Public University'
       },
       {
@@ -690,9 +681,10 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
     universityReferences: [
       {
         name: 'Tripura University',
-        officialWebsite: 'https://tripurauniversity.ac.in/',
-        syllabusVerified: false,
-        syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL,
+        officialWebsite: 'https://tripurauniv.ac.in/',
+        syllabusPageUrl: 'https://tripurauniv.ac.in/site/index.php/en/academics-en/syllabus-en',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_SYLLABUS_LABEL,
         universityType: 'Central University'
       },
       { name: 'ICFAI University Tripura', syllabusVerified: false, syllabusStatusLabel: UNVERIFIED_SYLLABUS_LABEL },
@@ -705,6 +697,14 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
     regionalLanguage: 'Hindi',
     ugFrameworkNote: 'Consolidated NEP-2020 UP Common Minimum Syllabus & university-level UG specialization topics.',
     universityReferences: [
+      {
+        name: 'MJPRU, Bareilly (Mahatma Jyotiba Phule Rohilkhand University)',
+        officialWebsite: 'https://www.mjpru.ac.in/',
+        syllabusPageUrl: 'https://www.mjpru.ac.in/syllabus.aspx',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_SYLLABUS_LABEL,
+        universityType: 'State Public University'
+      },
       {
         name: 'University of Lucknow',
         officialWebsite: 'https://www.lkouniv.ac.in/',
@@ -738,8 +738,16 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
   {
     state: 'Uttarakhand',
     regionalLanguage: 'Hindi',
-    ugFrameworkNote: 'Consolidated NEP-2020 Uttarakhand Common UG Syllabus supporting state and central universities.',
+    ugFrameworkNote: 'Consolidated NEP-2020 Uttarakhand Common Minimum UG Syllabus for all state universities and colleges.',
     universityReferences: [
+      {
+        name: 'Uttarakhand Higher Education Common UG Syllabus Resource',
+        officialWebsite: 'https://he.uk.gov.in/',
+        syllabusPageUrl: 'https://he.uk.gov.in/national-education-policy-2020-common-minimum-syllabus-for-all-uttarakhand-state-universities-and-colleges/',
+        syllabusVerified: true,
+        syllabusStatusLabel: COMMON_SYLLABUS_LABEL,
+        universityType: 'State Common UG Portal'
+      },
       {
         name: 'Kumaun University',
         officialWebsite: 'https://www.kunainital.ac.in/',
@@ -766,6 +774,14 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
     regionalLanguage: 'Bengali',
     ugFrameworkNote: 'Consolidated CCF / NEP-2020 & CBCS undergraduate modules supporting West Bengal universities.',
     universityReferences: [
+      {
+        name: 'West Bengal State University',
+        officialWebsite: 'https://wbsu.ac.in/',
+        syllabusPageUrl: 'https://wbsu.ac.in/web/ug-syllabus/',
+        syllabusVerified: true,
+        syllabusStatusLabel: VERIFIED_SYLLABUS_LABEL,
+        universityType: 'State Public University'
+      },
       {
         name: 'University of Calcutta',
         officialWebsite: 'https://www.caluniv.ac.in/',

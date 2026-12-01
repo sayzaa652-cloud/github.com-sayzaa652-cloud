@@ -545,13 +545,14 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
     return base;
   }, [hasEducationDetails, educationLevel, isClass10, isIntermediate, isPostgraduate, isDegree, isDiploma, isBSc, studyType, currentBranchObj, currentCourseObj, yearOfStudy]);
 
-  const showSemesterField = isDegree || isPostgraduate;
+  const showSemesterField = isDegree || isPostgraduate || isDiploma;
 
   const semesterOptions = useMemo(() => {
     if (!showSemesterField) return [];
     if (!hasEducationDetails && !semester) return [];
     const has8Sems =
       !isPostgraduate &&
+      !isDiploma &&
       (currentBranchObj?.semestersAllowed?.includes('Sem 8') ||
         (isBSc && studyType.toLowerCase().includes('research')) ||
         currentCourseObj?.id === 'ug_btech' ||
@@ -565,7 +566,7 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
       return [...base, semester];
     }
     return base;
-  }, [showSemesterField, hasEducationDetails, isPostgraduate, isBSc, studyType, currentBranchObj, currentCourseObj, yearOfStudy, semester]);
+  }, [showSemesterField, hasEducationDetails, isPostgraduate, isDiploma, isBSc, studyType, currentBranchObj, currentCourseObj, yearOfStudy, semester]);
 
   const relevantInterests = useMemo(() => {
     return getRelevantInterestsForText(`${classOrDegree} ${course} ${streamOrGroup} ${specialization} ${educationLevel}`);

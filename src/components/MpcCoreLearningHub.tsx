@@ -34,6 +34,7 @@ import {
 import { getAdditionalSkillsForStream } from '../data/additionalSkillsData';
 import { getDegreeCatalog, DEGREE_CATALOG } from '../data/degreeAdditionalSkillsData';
 import { AdditionalSkillModule, StudentProfile } from '../types';
+import { DegreeCatalogKey } from '../utils/studentEligibility';
 import {
   INDIAN_STATES_FOR_INTERMEDIATE,
   resolveStateFromProfileOrBoard,
@@ -54,6 +55,13 @@ interface MpcCoreLearningHubProps {
   syncedClassLevel?: BoardClassLevel;
   syncedStream?: string;
   syncedTab?: 'concepts' | 'mindmap' | 'visualization' | 'reallife' | 'quiz' | 'practice' | 'miniproject' | 'resources';
+  initialHubMode?: 'academic' | 'additional_skills';
+  initialAdditionalSkillsArea?: 'intermediate' | 'degree';
+  initialDegreeKey?: DegreeCatalogKey;
+  initialDegreeYearIdx?: number;
+  standaloneSkillsContext?: 'degree' | 'mba';
+  onBack?: () => void;
+  backLabel?: string;
 }
 
 function getStreamsForBoard(boardId: string): string[] {
@@ -314,18 +322,38 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
   syncedBoard,
   syncedClassLevel,
   syncedStream,
-  syncedTab
+  syncedTab,
+  initialHubMode,
+  initialAdditionalSkillsArea,
+  initialDegreeKey,
+  initialDegreeYearIdx,
+  standaloneSkillsContext,
+  onBack,
+  backLabel
 }) => {
   const skillsModules = useMemo(() => {
     return getAdditionalSkillsForStream(profile?.streamOrGroup || profile?.specialization || 'mpc');
   }, [profile]);
 
-  const [additionalSkillsArea, setAdditionalSkillsArea] = useState<'intermediate' | 'degree'>('intermediate');
-  const [selectedDegree, setSelectedDegree] = useState<string>('bba');
-  const [selectedDegreeYearIdx, setSelectedDegreeYearIdx] = useState<number>(0);
-  const [selectedDegreeSpecialization, setSelectedDegreeSpecialization] = useState<string>('');
-
   const degreeCatalog = useMemo(() => getDegreeCatalog(), []);
+
+  const [additionalSkillsArea, setAdditionalSkillsArea] = useState<'intermediate' | 'degree'>(
+    () => initialAdditionalSkillsArea || (standaloneSkillsContext ? 'degree' : 'intermediate')
+  );
+  const [selectedDegree, setSelectedDegree] = useState<string>(
+    () => initialDegreeKey || (standaloneSkillsContext === 'mba' ? 'mba' : 'bba')
+  );
+  const [selectedDegreeYearIdx, setSelectedDegreeYearIdx] = useState<number>(() => {
+    const degEntry = degreeCatalog.find((d) => d.degree === (initialDegreeKey || (standaloneSkillsContext === 'mba' ? 'mba' : 'bba'))) || degreeCatalog[0];
+    const requested = initialDegreeYearIdx ?? 0;
+    return Math.min(Math.max(0, requested), Math.max(0, degEntry.years.length - 1));
+  });
+  const [selectedDegreeSpecialization, setSelectedDegreeSpecialization] = useState<string>(() => {
+    const rawSpec = (profile?.specialization || '').toLowerCase();
+    const specs = ['Finance', 'Marketing', 'HR', 'Operations', 'Business Analytics'];
+    return specs.find((s) => rawSpec.includes(s.toLowerCase())) || '';
+  });
+
   const currentDegreeCatalog = useMemo(() => {
     return degreeCatalog.find(d => d.degree === selectedDegree) || degreeCatalog[0];
   }, [degreeCatalog, selectedDegree]);
@@ -336,6 +364,49 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
   }, [currentDegreeCatalog, selectedDegreeYearIdx]);
 
   const activeAdditionalSkillsModules = additionalSkillsArea === 'intermediate' ? skillsModules : degreeModules;
+
+  React.useEffect(() => {
+    if (!standaloneSkillsContext && !initialHubMode && !initialAdditionalSkillsArea && !initialDegreeKey) {
+      return;
+    }
+    const nextArea = initialAdditionalSkillsArea || (standaloneSkillsContext ? 'degree' : 'intermediate');
+    const nextDegree = initialDegreeKey || (standaloneSkillsContext === 'mba' ? 'mba' : 'bba');
+    const degEntry = degreeCatalog.find((d) => d.degree === nextDegree) || degreeCatalog[0];
+    const nextYearIdx = Math.min(Math.max(0, initialDegreeYearIdx ?? 0), Math.max(0, degEntry.years.length - 1));
+    const nextModules = degEntry.years[nextYearIdx]?.modules || degEntry.years[0].modules;
+
+    if (initialHubMode || standaloneSkillsContext) {
+      setHubMode(initialHubMode || 'additional_skills');
+    }
+    setAdditionalSkillsArea(nextArea);
+    setSelectedDegree(nextDegree);
+    setSelectedDegreeYearIdx(nextYearIdx);
+
+    if (nextArea === 'degree' && nextModules.length > 0) {
+      setSelectedSkillCourseId((prev) =>
+        nextModules.some((m) => m.id === prev) ? prev : nextModules[0].id
+      );
+      setSelectedSkillLessonId((prev) => {
+        const hasPrev = nextModules.some((m) => m.lessons.some((l) => l.id === prev));
+        return hasPrev ? prev : nextModules[0].lessons[0]?.id || 'comp_1';
+      });
+    }
+
+    if (nextDegree === 'mba') {
+      const rawSpec = (profile?.specialization || '').toLowerCase();
+      const specs = degEntry.years[0]?.specializations || [];
+      const matchedSpec = specs.find((s) => rawSpec.includes(s.toLowerCase()));
+      if (matchedSpec) setSelectedDegreeSpecialization(matchedSpec);
+    }
+  }, [
+    standaloneSkillsContext,
+    initialHubMode,
+    initialAdditionalSkillsArea,
+    initialDegreeKey,
+    initialDegreeYearIdx,
+    degreeCatalog,
+    profile?.specialization
+  ]);
 
   // Multi-State, Board, Class (11/12), Stream & Learning Mode State
   const [selectedBoard, setSelectedBoard] = useState<string>(() => {
@@ -358,7 +429,9 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
     const activeBoard = BOARD_SELECTOR_LIST.some((b) => b.id === resolved) ? resolved : 'Telangana Board';
     return normalizeStreamForBoard(syncedStream || profile?.streamOrGroup || profile?.branchOrCombination, activeBoard);
   });
-  const [hubMode, setHubMode] = useState<'academic' | 'additional_skills'>('academic');
+  const [hubMode, setHubMode] = useState<'academic' | 'additional_skills'>(
+    () => initialHubMode || (standaloneSkillsContext ? 'additional_skills' : 'academic')
+  );
 
   // Sync Learning Hub state/board/class/stream whenever saved student profile or catalog props change
   React.useEffect(() => {
@@ -382,16 +455,18 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
   // Additional Skills State (persisted via storageService)
   const [initialSkillsProgress] = useState(() => storageService.getAdditionalSkillsProgress());
   const [selectedSkillCourseId, setSelectedSkillCourseId] = useState<string>(() => {
+    const initialList = (initialAdditionalSkillsArea === 'degree' || standaloneSkillsContext) ? degreeModules : skillsModules;
     const savedCourseId = initialSkillsProgress.lastOpenedCourseId;
-    if (savedCourseId && skillsModules.some((c) => c.id === savedCourseId)) {
+    if (savedCourseId && initialList.some((c) => c.id === savedCourseId)) {
       return savedCourseId;
     }
-    return skillsModules[0]?.id || 'basic_computer_skills';
+    return initialList[0]?.id || 'basic_computer_skills';
   });
   const [selectedSkillLessonId, setSelectedSkillLessonId] = useState<string>(() => {
+    const initialList = (initialAdditionalSkillsArea === 'degree' || standaloneSkillsContext) ? degreeModules : skillsModules;
     const savedCourseId = initialSkillsProgress.lastOpenedCourseId;
     const savedLessonId = initialSkillsProgress.lastOpenedLessonId;
-    const matchedCourse = skillsModules.find((c) => c.id === savedCourseId) || skillsModules[0];
+    const matchedCourse = initialList.find((c) => c.id === savedCourseId) || initialList[0];
     if (savedLessonId && matchedCourse?.lessons.some((l) => l.id === savedLessonId)) {
       return savedLessonId;
     }
@@ -1066,7 +1141,27 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
   return (
     <div className="space-y-6">
 
-      {/* MULTI-STATE, BOARD & CLASS SELECTOR BAR */}
+      {/* Standalone Back Navigation Bar when opened from Degree / MBA Dashboard */}
+      {standaloneSkillsContext && onBack && (
+        <div className="p-4 rounded-2xl bg-[#722F45] text-white flex flex-wrap items-center justify-between gap-3 shadow-md">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white text-[#722F45] hover:bg-[#FAF4EE] text-xs font-extrabold transition-colors cursor-pointer shadow-xs"
+          >
+            <span>&larr; {backLabel || 'Back to Previous Dashboard'}</span>
+          </button>
+          <span className="text-xs font-bold text-[#E8D5C4]">
+            {standaloneSkillsContext === 'mba'
+              ? 'Degree & MBA Additional Skills • MBA Executive Track'
+              : `Degree Additional Skills • ${currentDegreeCatalog.degreeLabel}`}
+          </span>
+        </div>
+      )}
+
+      {/* MULTI-STATE, BOARD & CLASS SELECTOR BAR (Hidden when opened directly in standalone Degree/MBA mode) */}
+      {!standaloneSkillsContext && (
+      <>
       <div className="p-4 rounded-2xl bg-[#FAF4EE] border-2 border-[#D5A3AE]/70 space-y-3 shadow-xs">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
@@ -1251,6 +1346,8 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
           <span>Additional Skills – Beyond the Textbook (8 Courses)</span>
         </button>
       </div>
+      </>
+      )}
 
       {hubMode === 'additional_skills' ? (
         /* =====================================================================
@@ -1262,14 +1359,19 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
               Beyond the Textbook • Practical Skills & AI Readiness
             </span>
             <h3 className="text-2xl font-extrabold text-[#722F45]">
-              Practical Non-Academic Courses & Higher Education Skill Tracks
+              {standaloneSkillsContext === 'mba'
+                ? 'Degree & MBA Additional Skills Track'
+                : standaloneSkillsContext === 'degree'
+                ? 'Degree Additional Skills — Practical Career & Tech Mastery'
+                : 'Practical Non-Academic Courses & Higher Education Skill Tracks'}
             </h3>
             <p className="text-xs sm:text-sm text-[#5A454C] leading-relaxed">
               Master practical coding, data spreadsheets, AI prompt engineering, business analytics, financial modeling, accounting, and professional readiness!
             </p>
           </div>
 
-          {/* Sub-Toggle: Intermediate vs Degree & MBA Additional Skills */}
+          {/* Sub-Toggle: Intermediate vs Degree & MBA Additional Skills (preserved for Intermediate hub; hidden in standalone Degree/MBA mode) */}
+          {!standaloneSkillsContext && (
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-1.5 rounded-2xl bg-white border-2 border-[#D5A3AE]/70 shadow-xs">
             <button
               type="button"
@@ -1308,6 +1410,7 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
               <span>Degree & MBA Additional Skills (BBA, B.Com, BCA, BA, B.Sc, MBA)</span>
             </button>
           </div>
+          )}
 
           {/* Degree & MBA Selector Panel (Visible only when 'degree' area is selected) */}
           {additionalSkillsArea === 'degree' && (

@@ -6,9 +6,12 @@ import {
   Mic, MicOff, Camera, Upload, X, MessageSquare, 
   Sparkles, ChevronLeft, ChevronRight, AlertCircle, FileText,
   User, StopCircle, Globe, ShieldCheck, Paperclip, ExternalLink,
-  CheckCircle2, Loader2, Calendar, Scale, Square, ChevronDown, ChevronUp
+  CheckCircle2, Loader2, Calendar, Scale, Square, ChevronDown, ChevronUp,
+  GraduationCap, Newspaper, BookOpen
 } from 'lucide-react';
 import { StudentProfile, AssessmentResult } from '../types';
+
+export type AgentMode = 'student_mentor' | 'news_research';
 
 export interface ChatAttachment {
   data?: string; // base64 data URL for images, PDFs, or DOCX
@@ -77,6 +80,7 @@ export interface ChatMessage {
 export interface ChatSession {
   id: string;
   title: string;
+  agentType?: AgentMode; // 'student_mentor' or 'news_research' (defaults to 'student_mentor' for backwards-compatibility)
   createdAt: number;
   updatedAt: number;
   messages: ChatMessage[];
@@ -90,6 +94,7 @@ interface AIChatViewProps {
 const STORAGE_KEY_SESSIONS = 'pathfinder_chat_sessions_v1';
 const STORAGE_KEY_CURRENT_ID = 'pathfinder_chat_current_id_v1';
 const STORAGE_KEY_LANGUAGE = 'pathfinder_chat_lang_v1';
+const STORAGE_KEY_AGENT_MODE = 'pathfinder_chat_agent_mode_v1';
 
 const PREFERRED_LANGUAGES = [
   { id: 'auto', label: 'Auto (Match My Language)', sttLang: 'en-IN' },
@@ -106,12 +111,8 @@ const PREFERRED_LANGUAGES = [
   { id: 'Urdu (اردو)', label: 'اردو (Urdu)', sttLang: 'ur-IN' },
 ];
 
-// Student AI Agent Starter Prompts (Real-time Web Search, Study Plans, Career Comparison, Academics, Multilingual)
+// Student AI Mentor Starter Suggestions (Academics, Study Plans, Career Guidance, Multilingual)
 const QUICK_SUGGESTIONS = [
-  {
-    text: 'What are the latest technology and AI updates happening right now?',
-    label: 'Live Web Research',
-  },
   {
     text: 'Create a 7-day study plan for my subjects and core job skills with daily tasks.',
     label: '7-Day Study Plan Agent',
@@ -125,12 +126,44 @@ const QUICK_SUGGESTIONS = [
     label: 'Concept Explanation',
   },
   {
+    text: 'What are the highest-paying entry level job roles for my degree and stream?',
+    label: 'Career Guidance',
+  },
+  {
     text: 'न्यूटन के गति के तीनों नियम बहुत आसान हिंदी में रोज़मर्रा के उदाहरण के साथ समझाइए।',
     label: 'हिंदी (Hindi)',
   },
   {
     text: 'SQL మరియు Python నేర్చుకోవడం ఎలా మొదలుపెట్టాలో చాలా సులభమైన తెలుగులో ఉదాహరణతో చెప్పండి.',
     label: 'తెలుగు (Telugu)',
+  },
+];
+
+// News & Research Agent Starter Suggestions (Live News, Tech Breakthroughs, Exam Updates, Academic Research)
+const RESEARCH_SUGGESTIONS = [
+  {
+    text: 'What are the latest AI and technology research breakthroughs this week?',
+    label: 'AI & Tech News',
+  },
+  {
+    text: 'Top current affairs, economic updates, and policy changes in India right now.',
+    label: 'Current Affairs & Economy',
+  },
+  {
+    text: 'Latest notifications, exam dates, and admit card updates for JEE, NEET, GATE, and UPSC.',
+    label: 'Exam & Admissions Live',
+  },
+  {
+    text: 'Recent discoveries and scientific updates in space exploration and astronomy.',
+    label: 'Space & Science Research',
+  },
+  {
+    text: 'Latest developments in clean energy, electric vehicles, and climate technology.',
+    label: 'Energy & Climate Tech',
+  },
+  {
+    text: 'What are the current hiring trends and job market demands for Data Science and AI?',
+    label: 'Career Market Trends',
   },
 ];
 
@@ -162,6 +195,14 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => {
     const savedId = localStorage.getItem(STORAGE_KEY_CURRENT_ID);
     return savedId || sessions[0]?.id || 'session-' + Date.now();
+  });
+
+  const [selectedAgent, setSelectedAgent] = useState<AgentMode>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_AGENT_MODE);
+      if (saved === 'news_research' || saved === 'student_mentor') return saved;
+    } catch {}
+    return 'student_mentor';
   });
 
   const [preferredLanguage, setPreferredLanguage] = useState<string>(() => {
@@ -198,12 +239,18 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Speech-to-Text (STT) state
+  // Speech-to-Text (STT) state & duplicate fix ref
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef<any>(null);
+  const sttBaseTextRef = useRef('');
 
-  // Text-to-Speech (TTS) state
+  // Text-to-Speech (TTS) state & voice duplication fix refs
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const speechTimeoutRef = useRef<any>(null);
+
+  // Request lock to prevent duplicate sends / duplicate assistant messages
+  const isSendingRef = useRef(false);
 
   // Copy status tracking
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
@@ -213,8 +260,21 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Find active session
-  const activeSession = sessions.find(s => s.id === currentSessionId) || sessions[0];
+  // Find active session & resolve current agent mode
+  const activeSession =
+    sessions.find(s => s.id === currentSessionId) ||
+    sessions.find(s => (s.agentType || 'student_mentor') === selectedAgent) ||
+    sessions[0];
+  const currentAgentMode: AgentMode = activeSession?.agentType || selectedAgent || 'student_mentor';
+
+  // Save selected agent mode
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_AGENT_MODE, selectedAgent);
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedAgent]);
 
   // Save preferred language
   useEffect(() => {
@@ -256,12 +316,25 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
     }
   }, [isCameraModalOpen, cameraStream]);
 
-  // Clean up speech synthesis on unmount
+  // Helper: Stop any running speech synthesis cleanly without duplicate queueing
+  const stopSpeechPlayback = () => {
+    if (speechTimeoutRef.current) {
+      clearTimeout(speechTimeoutRef.current);
+      speechTimeoutRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (_) {}
+    }
+    activeUtteranceRef.current = null;
+    setSpeakingMessageId(null);
+  };
+
+  // Clean up speech synthesis & recognition on unmount
   useEffect(() => {
     return () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      stopSpeechPlayback();
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop();
@@ -271,34 +344,50 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
   }, []);
 
   // -------------------------------------------------------------
-  // Session Management
+  // Agent & Session Management
   // -------------------------------------------------------------
-  const handleCreateNewChat = () => {
+  const handleCreateNewChat = (overrideAgent?: AgentMode) => {
+    const targetAgent = overrideAgent || selectedAgent;
     const newSession: ChatSession = {
       id: 'session-' + Date.now(),
-      title: 'New Chat',
+      title: targetAgent === 'news_research' ? 'New Research Thread' : 'New Chat',
+      agentType: targetAgent,
       createdAt: Date.now(),
       updatedAt: Date.now(),
       messages: []
     };
     setSessions(prev => [newSession, ...prev]);
     setCurrentSessionId(newSession.id);
+    setSelectedAgent(targetAgent);
     setInputMessage('');
     setAttachedFile(null);
     setErrorBanner(null);
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    stopSpeechPlayback();
+  };
+
+  const handleSwitchAgent = (newMode: AgentMode) => {
+    if (newMode === selectedAgent && currentAgentMode === newMode) return;
+    setSelectedAgent(newMode);
+    stopSpeechPlayback();
+
+    // Find the most recent session belonging to the requested agent
+    const matchingSession = sessions.find(s => (s.agentType || 'student_mentor') === newMode);
+    if (matchingSession) {
+      setCurrentSessionId(matchingSession.id);
+    } else {
+      handleCreateNewChat(newMode);
     }
-    setSpeakingMessageId(null);
   };
 
   const handleDeleteSession = (sessionId: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    stopSpeechPlayback();
     if (sessions.length <= 1) {
       const freshId = 'session-' + Date.now();
       setSessions([{
         id: freshId,
-        title: 'New Chat',
+        title: selectedAgent === 'news_research' ? 'New Research Thread' : 'New Chat',
+        agentType: selectedAgent,
         createdAt: Date.now(),
         updatedAt: Date.now(),
         messages: []
@@ -310,7 +399,8 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
     const filtered = sessions.filter(s => s.id !== sessionId);
     setSessions(filtered);
     if (currentSessionId === sessionId) {
-      setCurrentSessionId(filtered[0]?.id || '');
+      const sameAgentSession = filtered.find(s => (s.agentType || 'student_mentor') === selectedAgent);
+      setCurrentSessionId(sameAgentSession?.id || filtered[0]?.id || '');
     }
   };
 
@@ -446,13 +536,16 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
 
     if (isListening) {
       if (recognitionRef.current) {
-        recognitionRef.current.stop();
+        try {
+          recognitionRef.current.stop();
+        } catch (_) {}
       }
       setIsListening(false);
       return;
     }
 
     try {
+      sttBaseTextRef.current = inputMessage;
       const recognition = new SpeechRecognition();
       recognition.continuous = false;
       recognition.interimResults = true;
@@ -464,12 +557,19 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
       };
 
       recognition.onresult = (event: any) => {
-        let transcript = '';
-        for (let i = event.resultIndex; i < event.results.length; ++i) {
-          transcript += event.results[i][0].transcript;
+        let finalTranscript = '';
+        let interimTranscript = '';
+        for (let i = 0; i < event.results.length; ++i) {
+          if (event.results[i].isFinal) {
+            finalTranscript += event.results[i][0].transcript;
+          } else {
+            interimTranscript += event.results[i][0].transcript;
+          }
         }
-        if (transcript) {
-          setInputMessage(prev => (prev ? `${prev} ${transcript}` : transcript));
+        const speechChunk = (finalTranscript + (finalTranscript && interimTranscript ? ' ' : '') + interimTranscript).trim();
+        const base = sttBaseTextRef.current.trim();
+        if (speechChunk) {
+          setInputMessage(base ? `${base} ${speechChunk}` : speechChunk);
         }
       };
 
@@ -491,7 +591,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
   };
 
   // -------------------------------------------------------------
-  // Voice Output (Text-to-Speech)
+  // Voice Output (Text-to-Speech) - Single Utterance Locking
   // -------------------------------------------------------------
   const handleToggleSpeech = (messageId: string, text: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -499,13 +599,14 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
       return;
     }
 
+    // Toggle off if currently speaking this message
     if (speakingMessageId === messageId) {
-      window.speechSynthesis.cancel();
-      setSpeakingMessageId(null);
+      stopSpeechPlayback();
       return;
     }
 
-    window.speechSynthesis.cancel();
+    // Stop and flush previous utterance queue
+    stopSpeechPlayback();
 
     // Clean markdown symbols for natural speech
     const cleanText = text
@@ -513,45 +614,58 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
       .replace(/`([^`]+)`/g, '$1')
       .replace(/[#*_~>]/g, '')
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/\s+/g, ' ')
       .trim();
 
     if (!cleanText) return;
 
-    const utterance = new SpeechSynthesisUtterance(cleanText);
+    // Small delay ensures the browser audio pipeline has completely settled
+    speechTimeoutRef.current = setTimeout(() => {
+      try {
+        const utterance = new SpeechSynthesisUtterance(cleanText);
 
-    // Auto-detect language script for TTS voice accent
-    if (/[\u0900-\u097F]/.test(cleanText)) {
-      utterance.lang = 'hi-IN'; // Hindi
-    } else if (/[\u0C00-\u0C7F]/.test(cleanText)) {
-      utterance.lang = 'te-IN'; // Telugu
-    } else if (/[\u0B80-\u0BFF]/.test(cleanText)) {
-      utterance.lang = 'ta-IN'; // Tamil
-    } else if (/[\u0980-\u09FF]/.test(cleanText)) {
-      utterance.lang = 'bn-IN'; // Bengali
-    } else if (/[\u0C80-\u0CFF]/.test(cleanText)) {
-      utterance.lang = 'kn-IN'; // Kannada
-    } else if (/[\u0D00-\u0D7F]/.test(cleanText)) {
-      utterance.lang = 'ml-IN'; // Malayalam
-    } else {
-      utterance.lang = 'en-IN';
-    }
+        // Auto-detect language script for TTS voice accent
+        if (/[\u0900-\u097F]/.test(cleanText)) {
+          utterance.lang = 'hi-IN'; // Hindi
+        } else if (/[\u0C00-\u0C7F]/.test(cleanText)) {
+          utterance.lang = 'te-IN'; // Telugu
+        } else if (/[\u0B80-\u0BFF]/.test(cleanText)) {
+          utterance.lang = 'ta-IN'; // Tamil
+        } else if (/[\u0980-\u09FF]/.test(cleanText)) {
+          utterance.lang = 'bn-IN'; // Bengali
+        } else if (/[\u0C80-\u0CFF]/.test(cleanText)) {
+          utterance.lang = 'kn-IN'; // Kannada
+        } else if (/[\u0D00-\u0D7F]/.test(cleanText)) {
+          utterance.lang = 'ml-IN'; // Malayalam
+        } else {
+          utterance.lang = 'en-IN';
+        }
 
-    utterance.rate = 1.0;
-    utterance.pitch = 1.0;
+        utterance.rate = 1.0;
+        utterance.pitch = 1.0;
 
-    utterance.onstart = () => {
-      setSpeakingMessageId(messageId);
-    };
+        utterance.onstart = () => {
+          setSpeakingMessageId(messageId);
+        };
 
-    utterance.onend = () => {
-      setSpeakingMessageId(null);
-    };
+        utterance.onend = () => {
+          activeUtteranceRef.current = null;
+          setSpeakingMessageId(null);
+        };
 
-    utterance.onerror = () => {
-      setSpeakingMessageId(null);
-    };
+        utterance.onerror = (e) => {
+          console.warn('Speech synthesis error:', e);
+          activeUtteranceRef.current = null;
+          setSpeakingMessageId(null);
+        };
 
-    window.speechSynthesis.speak(utterance);
+        activeUtteranceRef.current = utterance;
+        window.speechSynthesis.speak(utterance);
+      } catch (err) {
+        console.error('Speech synthesis initiation failed:', err);
+        stopSpeechPlayback();
+      }
+    }, 50);
   };
 
   // -------------------------------------------------------------
@@ -684,6 +798,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
         messages: serializeMessagesForApi(messagesPayload),
         studentContext: buildStudentContextPayload(),
         preferredLanguage,
+        agentMode: currentAgentMode,
       }),
     });
 
@@ -699,7 +814,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
       if (response.status === 429 || data.isQuotaExceeded) {
         throw new Error(
           data.error ||
-            'Quota limit reached right now. Please wait a few seconds and retry, or check Settings > Secrets.'
+            'Gemini API project quota or rate limit reached right now. Both the Student AI Mentor and News & Research Agent share the same project API key and quota. Please wait a few seconds and click Retry, or check Settings > Secrets.'
         );
       }
       throw new Error(data.error || 'Failed to connect to the AI Agent.');
@@ -812,9 +927,12 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
   // Send Message / Call PathFinder AI Agent (SSE Stream)
   // -------------------------------------------------------------
   const handleSendMessage = async (customPrompt?: string) => {
+    if (isSendingRef.current || isLoading) return;
     const textToSend = (customPrompt !== undefined ? customPrompt : inputMessage).trim();
-    if ((!textToSend && !attachedFile) || isLoading) return;
+    if (!textToSend && !attachedFile) return;
 
+    isSendingRef.current = true;
+    stopSpeechPlayback();
     setErrorBanner(null);
 
     const activeAttachment = attachedFile ? { ...attachedFile } : undefined;
@@ -840,7 +958,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
     if (isFirstMessage) {
       newTitle = textToSend
         ? textToSend.slice(0, 34) + (textToSend.length > 34 ? '...' : '')
-        : activeAttachment?.fileName?.slice(0, 34) || 'Document Review';
+        : activeAttachment?.fileName?.slice(0, 34) || (currentAgentMode === 'news_research' ? 'Research Topic' : 'Document Review');
     }
 
     const updatedMessages = [...activeSession.messages, userMessage];
@@ -921,6 +1039,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
         )
       );
     } finally {
+      isSendingRef.current = false;
       abortControllerRef.current = null;
       setIsLoading(false);
       setStreamingText('');
@@ -933,7 +1052,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
   // Regenerate Response
   // -------------------------------------------------------------
   const handleRegenerate = async () => {
-    if (isLoading || activeSession.messages.length === 0) return;
+    if (isSendingRef.current || isLoading || activeSession.messages.length === 0) return;
 
     const messagesForApi = [...activeSession.messages];
     while (
@@ -946,6 +1065,8 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
 
     if (messagesForApi.length === 0) return;
 
+    isSendingRef.current = true;
+    stopSpeechPlayback();
     setIsLoading(true);
     setErrorBanner(null);
 
@@ -996,6 +1117,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
         setErrorBanner(err.message || 'Failed to regenerate answer.');
       }
     } finally {
+      isSendingRef.current = false;
       abortControllerRef.current = null;
       setIsLoading(false);
       setStreamingText('');
@@ -1025,54 +1147,118 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
         } transition-all duration-200 ease-in-out shrink-0 bg-[#F4EBE1] border-[#D5A3AE]/50 flex flex-col z-30 md:z-20 overflow-hidden select-none h-full shadow-xl md:shadow-none`}
       >
         {/* New Chat Button */}
-        <div className="p-3 border-b border-[#D5A3AE]/40">
+        {/* Agent Switcher Tabs in Sidebar */}
+        <div className="grid grid-cols-2 p-1.5 m-2.5 bg-[#E8D5C4]/70 rounded-xl border border-[#D5A3AE]/50 text-xs gap-1">
           <button
-            onClick={handleCreateNewChat}
-            className="w-full py-2.5 px-3.5 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
+            type="button"
+            onClick={() => handleSwitchAgent('student_mentor')}
+            className={`py-1.5 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              selectedAgent === 'student_mentor'
+                ? 'bg-[#722F45] text-white shadow-xs'
+                : 'text-[#722F45] hover:bg-[#FAF6F0]'
+            }`}
+            title="Switch to Student AI Mentor"
           >
-            <Plus className="w-4 h-4 stroke-[2.5]" />
-            <span>New Chat</span>
+            <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Student Mentor</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSwitchAgent('news_research')}
+            className={`py-1.5 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              selectedAgent === 'news_research'
+                ? 'bg-emerald-800 text-white shadow-xs'
+                : 'text-emerald-900 hover:bg-emerald-100/60'
+            }`}
+            title="Switch to News & Research Agent"
+          >
+            <Newspaper className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">News & Research</span>
           </button>
         </div>
 
-        {/* Sessions List */}
+        {/* New Chat Button */}
+        <div className="px-3 pb-2.5 pt-0.5 border-b border-[#D5A3AE]/40">
+          <button
+            onClick={() => handleCreateNewChat(selectedAgent)}
+            className={`w-full py-2.5 px-3.5 rounded-xl text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer ${
+              selectedAgent === 'news_research'
+                ? 'bg-emerald-800 hover:bg-emerald-900'
+                : 'bg-[#722F45] hover:bg-[#5C2436]'
+            }`}
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" />
+            <span>{selectedAgent === 'news_research' ? 'New Research Thread' : 'New Chat'}</span>
+          </button>
+        </div>
+
+        {/* Sessions List (Filtered by selected agent) */}
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#722F45]/70">
-            Recent Conversations
+          <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#722F45]/70 flex items-center justify-between">
+            <span>{selectedAgent === 'news_research' ? 'Research Threads' : 'Mentor Conversations'}</span>
+            <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-[#E8D5C4] text-[#722F45] font-semibold">
+              {sessions.filter(s => (s.agentType || 'student_mentor') === selectedAgent).length}
+            </span>
           </div>
 
-          {sessions.map(s => {
-            const isActive = s.id === activeSession.id;
-            return (
-              <div
-                key={s.id}
-                onClick={() => {
-                  setCurrentSessionId(s.id);
-                  if (window.innerWidth < 768) setIsSidebarOpen(false);
-                }}
-                className={`group flex items-center justify-between px-3 py-2.5 rounded-xl text-xs cursor-pointer transition-all ${
-                  isActive
-                    ? 'bg-[#E8D5C4] text-[#722F45] font-semibold shadow-xs border border-[#D5A3AE]/60'
-                    : 'text-[#4A383E] hover:bg-[#E8D5C4]/50'
+          {sessions
+            .filter(s => (s.agentType || 'student_mentor') === selectedAgent)
+            .map(s => {
+              const isActive = s.id === activeSession.id;
+              const isNewsAgent = s.agentType === 'news_research';
+              return (
+                <div
+                  key={s.id}
+                  onClick={() => {
+                    setCurrentSessionId(s.id);
+                    if (window.innerWidth < 768) setIsSidebarOpen(false);
+                  }}
+                  className={`group flex items-center justify-between px-3 py-2.5 rounded-xl text-xs cursor-pointer transition-all ${
+                    isActive
+                      ? isNewsAgent
+                        ? 'bg-emerald-100 text-emerald-950 font-semibold shadow-xs border border-emerald-300'
+                        : 'bg-[#E8D5C4] text-[#722F45] font-semibold shadow-xs border border-[#D5A3AE]/60'
+                      : isNewsAgent
+                      ? 'text-emerald-900 hover:bg-emerald-50'
+                      : 'text-[#4A383E] hover:bg-[#E8D5C4]/50'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {isNewsAgent ? (
+                      <Newspaper className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-emerald-800' : 'text-emerald-700'}`} />
+                    ) : (
+                      <GraduationCap className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-[#722F45]' : 'text-[#8C7078]'}`} />
+                    )}
+                    <span className="truncate max-w-[150px]">{s.title || 'Untitled Thread'}</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => handleDeleteSession(s.id, e)}
+                    title="Delete thread"
+                    aria-label="Delete thread"
+                    className="opacity-75 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 hover:text-red-600 p-1.5 rounded transition-opacity cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+
+          {sessions.filter(s => (s.agentType || 'student_mentor') === selectedAgent).length === 0 && (
+            <div className="p-4 text-center text-xs text-[#8C7078] space-y-2">
+              <p>No saved {selectedAgent === 'news_research' ? 'research threads' : 'mentor chats'} yet.</p>
+              <button
+                type="button"
+                onClick={() => handleCreateNewChat(selectedAgent)}
+                className={`text-[11px] font-bold underline cursor-pointer ${
+                  selectedAgent === 'news_research' ? 'text-emerald-800' : 'text-[#722F45]'
                 }`}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <MessageSquare className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-[#722F45]' : 'text-[#8C7078]'}`} />
-                  <span className="truncate max-w-[150px]">{s.title || 'Untitled Chat'}</span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={(e) => handleDeleteSession(s.id, e)}
-                  title="Delete chat"
-                  aria-label="Delete chat"
-                  className="opacity-75 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 hover:text-red-600 p-1.5 rounded transition-opacity cursor-pointer shrink-0"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            );
-          })}
+                Start a {selectedAgent === 'news_research' ? 'research thread' : 'chat'}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Profile Context Indicator at Bottom */}
@@ -1103,7 +1289,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
       <section className="flex-1 flex flex-col min-w-0 relative bg-white">
         
         {/* Top Header Bar */}
-        <header className="h-14 border-b border-[#E8D5C4] px-3 sm:px-4 flex items-center justify-between gap-2 bg-white/90 backdrop-blur-xs sticky top-0 z-10 shrink-0">
+        <header className="min-h-14 py-2 border-b border-[#E8D5C4] px-3 sm:px-4 flex flex-wrap items-center justify-between gap-2 bg-white/90 backdrop-blur-xs sticky top-0 z-10 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <button
               onClick={() => setIsSidebarOpen(prev => !prev)}
@@ -1114,32 +1300,77 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
               {isSidebarOpen ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
             </button>
             <div className="flex items-center gap-2 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-[#722F45] text-white flex items-center justify-center font-semibold text-xs shadow-xs shrink-0">
-                AI
+              <div className={`w-8 h-8 rounded-lg ${currentAgentMode === 'news_research' ? 'bg-emerald-800' : 'bg-[#722F45]'} text-white flex items-center justify-center font-semibold text-xs shadow-xs shrink-0`}>
+                {currentAgentMode === 'news_research' ? <Newspaper className="w-4 h-4" /> : <GraduationCap className="w-4 h-4" />}
               </div>
               <div className="min-w-0">
-                <h1 className="text-sm font-bold text-[#722F45] leading-tight truncate">
-                  {activeSession?.title && activeSession.title !== 'New Chat'
-                    ? activeSession.title
-                    : 'PathFinder AI Agent & Mentor'}
-                </h1>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h1 className="text-sm font-bold text-[#722F45] leading-tight truncate">
+                    {activeSession?.title && activeSession.title !== 'New Chat' && activeSession.title !== 'New Research Thread'
+                      ? activeSession.title
+                      : currentAgentMode === 'news_research'
+                      ? 'PathFinder News & Research Agent'
+                      : 'PathFinder Student AI Mentor'}
+                  </h1>
+                  <span className={`text-[10px] font-extrabold uppercase px-1.5 py-0.5 rounded-full ${
+                    currentAgentMode === 'news_research'
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                      : 'bg-[#F2E8DC] text-[#722F45] border border-[#D5A3AE]/50'
+                  }`}>
+                    {currentAgentMode === 'news_research' ? 'Live News & Research' : 'Academic Mentor'}
+                  </span>
+                </div>
                 <p className="text-[10px] text-[#6C555C] truncate">
-                  Live Web Search &bull; Study Plans &bull; Career Comparison &bull; Docs (PDF/DOCX)
+                  {currentAgentMode === 'news_research'
+                    ? 'Verified Live Search • Scientific Breakthroughs • Exam Notifications • Current Affairs'
+                    : 'Live Web Search • Study Plans • Career Comparison • Docs (PDF/DOCX)'}
                 </p>
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {/* Agent Mode Toggle Switcher */}
+            <div className="flex items-center bg-[#FAF6F0] p-1 rounded-xl border border-[#D5A3AE]/60">
+              <button
+                type="button"
+                onClick={() => handleSwitchAgent('student_mentor')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  currentAgentMode === 'student_mentor'
+                    ? 'bg-[#722F45] text-white shadow-xs'
+                    : 'text-[#722F45] hover:bg-[#E8D5C4]/50'
+                }`}
+                title="Switch to Student AI Mentor"
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Student AI Mentor</span>
+                <span className="sm:hidden">Mentor</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchAgent('news_research')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  currentAgentMode === 'news_research'
+                    ? 'bg-emerald-800 text-white shadow-xs'
+                    : 'text-emerald-900 hover:bg-emerald-100/60'
+                }`}
+                title="Switch to News & Research Agent"
+              >
+                <Newspaper className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">News & Research Agent</span>
+                <span className="sm:hidden">News & Research</span>
+              </button>
+            </div>
+
             {/* Preferred Language Selector */}
-            <div className="flex items-center gap-1.5 bg-[#FAF6F0] border border-[#D5A3AE]/60 rounded-lg px-2 py-1">
+            <div className="hidden lg:flex items-center gap-1.5 bg-[#FAF6F0] border border-[#D5A3AE]/60 rounded-lg px-2 py-1">
               <Globe className="w-3.5 h-3.5 text-[#722F45] shrink-0" />
               <select
                 value={preferredLanguage}
                 onChange={(e) => setPreferredLanguage(e.target.value)}
                 aria-label="Preferred response language"
                 title="Change preferred response language anytime"
-                className="bg-transparent text-[11px] font-semibold text-[#722F45] focus:outline-hidden cursor-pointer max-w-[125px] sm:max-w-[175px]"
+                className="bg-transparent text-[11px] font-semibold text-[#722F45] focus:outline-hidden cursor-pointer max-w-[130px]"
               >
                 {PREFERRED_LANGUAGES.map((lang) => (
                   <option key={lang.id} value={lang.id}>
@@ -1150,7 +1381,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
             </div>
 
             <button
-              onClick={handleCreateNewChat}
+              onClick={() => handleCreateNewChat(currentAgentMode)}
               className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[#722F45] bg-[#FAF6F0] hover:bg-[#E8D5C4]/50 border border-[#D5A3AE]/50 flex items-center gap-1 transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -1189,73 +1420,133 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
           {activeSession.messages.length === 0 ? (
             /* Empty State / Welcome Screen */
             <div className="max-w-2xl mx-auto py-6 sm:py-10 text-center space-y-5">
-              <div className="w-14 h-14 mx-auto rounded-2xl bg-[#722F45] text-white flex items-center justify-center shadow-md">
-                <Sparkles className="w-7 h-7 stroke-[1.8]" />
-              </div>
-              <div className="space-y-2">
-                <h2 className="text-2xl sm:text-3xl font-extrabold text-[#722F45] font-serif-accent">
-                  Your PathFinder Student AI Mentor
-                </h2>
-                <p className="text-xs sm:text-sm text-[#6C555C] max-w-xl mx-auto leading-relaxed">
-                  Ask doubts from Class 11–12 Intermediate, BBA, B.Com, B.Sc, BCA, B.Tech, BA, or MBA. Get help with Excel, SQL, Python, Power BI, Finance, Careers, or upload your CV/notes — explained in simple English or your own language.
-                </p>
-              </div>
+              {currentAgentMode === 'news_research' ? (
+                /* News & Research Agent Empty State */
+                <>
+                  <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-800 text-white flex items-center justify-center shadow-md">
+                    <Newspaper className="w-7 h-7 stroke-[1.8]" />
+                  </div>
+                  <div className="space-y-2">
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+                      <Globe className="w-3.5 h-3.5" />
+                      <span>Live Grounded News & Research Specialist</span>
+                    </div>
+                    <h2 className="text-2xl sm:text-3xl font-extrabold text-emerald-950 font-serif-accent">
+                      News & Research Agent
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#54605C] max-w-xl mx-auto leading-relaxed">
+                      Investigate breaking news, current affairs, science & technology updates, competitive exam notifications (JEE, NEET, GATE, UPSC), and policy shifts. Grounded in real-time web search with verified sources, dates, and publishers.
+                    </p>
+                  </div>
 
-              {/* Interactive Language Quick-Switch Pills */}
-              <div className="space-y-1.5">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#8C7078]">
-                  Tap to choose language (or just type in any language)
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-1.5">
-                  {PREFERRED_LANGUAGES.slice(0, 8).map(lang => {
-                    const isSelected = preferredLanguage === lang.id;
-                    return (
+                  {/* Verification Guarantee Chip */}
+                  <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-2xl text-[11px] text-emerald-900 max-w-xl mx-auto flex items-center justify-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span><strong>Fact-First Principle:</strong> Cites actual reporting outlets and dates. Never hallucinates news headlines or unverified links.</span>
+                  </div>
+
+                  {/* Upload Research Document / PDF Shortcut */}
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-4 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-xs font-bold text-emerald-900 inline-flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <Paperclip className="w-3.5 h-3.5" />
+                      <span>Upload Research Paper, Article or Document (PDF, DOCX, TXT)</span>
+                    </button>
+                  </div>
+
+                  {/* Quick Research Suggestions */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 text-left">
+                    {RESEARCH_SUGGESTIONS.map((item, idx) => (
                       <button
-                        key={lang.id}
-                        type="button"
-                        onClick={() => setPreferredLanguage(lang.id)}
-                        className={`px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'bg-[#722F45] text-white border-[#722F45]'
-                            : 'bg-[#FAF6F0] border-[#D5A3AE]/50 text-[#722F45] hover:bg-[#E8D5C4]/60'
-                        }`}
+                        key={idx}
+                        onClick={() => handleSendMessage(item.text)}
+                        className="p-3.5 rounded-2xl bg-white hover:bg-emerald-50/60 border border-emerald-200 hover:border-emerald-500 text-xs text-[#2D2226] transition-all text-left group shadow-2xs cursor-pointer flex flex-col justify-between"
                       >
-                        {lang.label}
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 mb-1">
+                          {item.label}
+                        </span>
+                        <span className="line-clamp-2 text-[#2D2226] group-hover:text-emerald-900 font-medium">
+                          {item.text}
+                        </span>
                       </button>
-                    );
-                  })}
-                </div>
-              </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                /* Student AI Mentor Empty State */
+                <>
+                  <div className="w-14 h-14 mx-auto rounded-2xl bg-[#722F45] text-white flex items-center justify-center shadow-md">
+                    <GraduationCap className="w-7 h-7 stroke-[1.8]" />
+                  </div>
+                  <div className="space-y-2">
+                    <h2 className="text-2xl sm:text-3xl font-extrabold text-[#722F45] font-serif-accent">
+                      Your PathFinder Student AI Mentor
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#6C555C] max-w-xl mx-auto leading-relaxed">
+                      Ask doubts from Class 11–12 Intermediate, BBA, B.Com, B.Sc, BCA, B.Tech, BA, or MBA. Get help with Excel, SQL, Python, Power BI, Finance, Careers, or upload your CV/notes — explained in simple English or your own language.
+                    </p>
+                  </div>
 
-              {/* Upload CV / Document Shortcut */}
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="px-4 py-2 rounded-xl bg-[#F9ECE0] hover:bg-[#E8D5C4] border border-[#D5A3AE] text-xs font-bold text-[#722F45] inline-flex items-center gap-2 cursor-pointer transition-colors"
-                >
-                  <Paperclip className="w-3.5 h-3.5" />
-                  <span>Upload CV / Resume or Study Document (PDF, DOCX, TXT, Image)</span>
-                </button>
-              </div>
+                  {/* Interactive Language Quick-Switch Pills */}
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#8C7078]">
+                      Tap to choose language (or just type in any language)
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      {PREFERRED_LANGUAGES.slice(0, 8).map(lang => {
+                        const isSelected = preferredLanguage === lang.id;
+                        return (
+                          <button
+                            key={lang.id}
+                            type="button"
+                            onClick={() => setPreferredLanguage(lang.id)}
+                            className={`px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#722F45] text-white border-[#722F45]'
+                                : 'bg-[#FAF6F0] border-[#D5A3AE]/50 text-[#722F45] hover:bg-[#E8D5C4]/60'
+                            }`}
+                          >
+                            {lang.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-              {/* Quick Starter Suggestions */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 text-left">
-                {QUICK_SUGGESTIONS.map((item, idx) => (
-                  <button
-                    key={idx}
-                    onClick={() => handleSendMessage(item.text)}
-                    className="p-3.5 rounded-2xl bg-[#FAF6F0] hover:bg-[#F2E8DC] border border-[#E8D5C4] hover:border-[#722F45]/30 text-xs text-[#2D2226] transition-all text-left group shadow-2xs cursor-pointer flex flex-col justify-between"
-                  >
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#722F45] mb-1">
-                      {item.label}
-                    </span>
-                    <span className="line-clamp-2 text-[#4A383E] group-hover:text-[#722F45] font-medium">
-                      {item.text}
-                    </span>
-                  </button>
-                ))}
-              </div>
+                  {/* Upload CV / Document Shortcut */}
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-4 py-2 rounded-xl bg-[#F9ECE0] hover:bg-[#E8D5C4] border border-[#D5A3AE] text-xs font-bold text-[#722F45] inline-flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <Paperclip className="w-3.5 h-3.5" />
+                      <span>Upload CV / Resume or Study Document (PDF, DOCX, TXT, Image)</span>
+                    </button>
+                  </div>
+
+                  {/* Quick Starter Suggestions */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 text-left">
+                    {QUICK_SUGGESTIONS.map((item, idx) => (
+                      <button
+                        key={idx}
+                        onClick={() => handleSendMessage(item.text)}
+                        className="p-3.5 rounded-2xl bg-[#FAF6F0] hover:bg-[#F2E8DC] border border-[#E8D5C4] hover:border-[#722F45]/30 text-xs text-[#2D2226] transition-all text-left group shadow-2xs cursor-pointer flex flex-col justify-between"
+                      >
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#722F45] mb-1">
+                          {item.label}
+                        </span>
+                        <span className="line-clamp-2 text-[#4A383E] group-hover:text-[#722F45] font-medium">
+                          {item.text}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           ) : (
             /* Render Messages */
@@ -1273,8 +1564,8 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
                   >
                     {/* Assistant Avatar */}
                     {!isUser && (
-                      <div className="w-8 h-8 rounded-xl bg-[#722F45] text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs mt-1">
-                        AI
+                      <div className={`w-8 h-8 rounded-xl ${currentAgentMode === 'news_research' ? 'bg-emerald-800' : 'bg-[#722F45]'} text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs mt-1`}>
+                        {currentAgentMode === 'news_research' ? <Newspaper className="w-4 h-4" /> : 'AI'}
                       </div>
                     )}
 

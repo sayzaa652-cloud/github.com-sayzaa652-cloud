@@ -132,7 +132,7 @@ app.post('/api/chat/stream', (req, res) => {
 // Conversational Student AI Agent Endpoint (JSON, backwards-compatible)
 app.post('/api/chat', async (req, res) => {
   try {
-    const { messages, studentContext, preferredLanguage = 'auto' } = req.body || {};
+    const { messages, studentContext, preferredLanguage = 'auto', agentMode = 'student_mentor' } = req.body || {};
 
     if (!messages || !Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ error: 'Messages array is required.' });
@@ -151,6 +151,7 @@ app.post('/api/chat', async (req, res) => {
       messages,
       studentContext,
       preferredLanguage,
+      agentMode,
     });
 
     return res.json({
@@ -162,6 +163,7 @@ app.post('/api/chat', async (req, res) => {
       cachedFileMeta: result.cachedFileMeta,
       usedWebSearch: result.usedWebSearch,
       intent: result.intent,
+      agentMode: result.agentMode,
     });
   } catch (err: any) {
     console.error('Server /api/chat error after retries & fallback:', err);
@@ -180,7 +182,7 @@ app.post('/api/chat', async (req, res) => {
     if (isQuotaOrOverload) {
       return res.status(429).json({
         error:
-          'API rate limit or quota reached right now. Please wait a few seconds and retry, or check Settings > Secrets.',
+          'Gemini API project quota or rate limit reached right now. Both the Student AI Mentor and News & Research Agent share the same project API key and quota. Please wait a few seconds and retry, or check Settings > Secrets.',
         isQuotaExceeded: true,
       });
     }
@@ -1590,6 +1592,342 @@ app.post('/api/projects/submissions', (req, res) => {
     console.error('Server /api/projects/submissions POST error:', err);
     return res.status(500).json({
       error: err?.message || 'Failed to save project submission.',
+    });
+  }
+});
+
+// -------------------------------------------------------------
+// CONTINUOUS WEEKLY QUIZ HUB PERSISTENCE & CACHED AI CYCLE ROUTES
+// -------------------------------------------------------------
+const WEEKLY_QUIZ_STORE_FILE = path.join(APTITUDE_DATA_DIR, 'weekly_quiz_store.json');
+const ALLOWED_WEEKLY_LEVELS = new Set(['Intermediate', 'Degree', 'MBA', 'Diploma', 'General']);
+const ALLOWED_WEEKLY_CATEGORIES = new Set([
+  'Subject Knowledge',
+  'Technical Fundamentals',
+  'Practical Concepts',
+  'Aptitude & Reasoning',
+  'General Knowledge',
+  'AI & Technology',
+  'Career & Industry',
+]);
+
+interface WeeklyQuizServerStore {
+  attemptsByStudent: Record<string, any[]>;
+  aiQuizzesByKey: Record<string, any>;
+}
+
+function readWeeklyQuizStore(): WeeklyQuizServerStore {
+  try {
+    if (!fs.existsSync(WEEKLY_QUIZ_STORE_FILE)) {
+      return { attemptsByStudent: {}, aiQuizzesByKey: {} };
+    }
+    const raw = fs.readFileSync(WEEKLY_QUIZ_STORE_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    return {
+      attemptsByStudent:
+        parsed?.attemptsByStudent && typeof parsed.attemptsByStudent === 'object' && !Array.isArray(parsed.attemptsByStudent)
+          ? parsed.attemptsByStudent
+          : {},
+      aiQuizzesByKey:
+        parsed?.aiQuizzesByKey && typeof parsed.aiQuizzesByKey === 'object' && !Array.isArray(parsed.aiQuizzesByKey)
+          ? parsed.aiQuizzesByKey
+          : {},
+    };
+  } catch (err) {
+    console.warn('Could not read weekly quiz store:', err);
+    return { attemptsByStudent: {}, aiQuizzesByKey: {} };
+  }
+}
+
+function writeWeeklyQuizStore(store: WeeklyQuizServerStore): void {
+  try {
+    if (!fs.existsSync(APTITUDE_DATA_DIR)) {
+      fs.mkdirSync(APTITUDE_DATA_DIR, { recursive: true });
+    }
+    const tmpFile = `${WEEKLY_QUIZ_STORE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, WEEKLY_QUIZ_STORE_FILE);
+  } catch (err) {
+    console.error('Failed to persist weekly quiz store to disk:', err);
+  }
+}
+
+function sanitizeWeeklyAnswers(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, string> = {};
+  const entries = Object.entries(raw as Record<string, unknown>).slice(0, 40);
+  for (const [k, v] of entries) {
+    const cleanKey = sanitizeShortText(k, 80);
+    const cleanVal = sanitizeShortText(v, 10).toUpperCase();
+    if (cleanKey && ['A', 'B', 'C', 'D'].includes(cleanVal)) {
+      result[cleanKey] = cleanVal;
+    }
+  }
+  return result;
+}
+
+app.get('/api/weekly-quiz/attempts', (req, res) => {
+  const studentId = sanitizeStudentId(req.query.studentId);
+  if (!studentId) {
+    return res.status(400).json({ error: 'studentId query parameter is required.' });
+  }
+  const store = readWeeklyQuizStore();
+  const attempts = Array.isArray(store.attemptsByStudent[studentId])
+    ? store.attemptsByStudent[studentId]
+    : [];
+  return res.json({ attempts });
+});
+
+app.post('/api/weekly-quiz/attempts', (req, res) => {
+  const attempt = req.body?.attempt;
+  if (!attempt || typeof attempt !== 'object' || Array.isArray(attempt)) {
+    return res.status(400).json({ error: 'attempt object is required.' });
+  }
+  const studentId = sanitizeStudentId(attempt.studentId);
+  if (!studentId) {
+    return res.status(400).json({ error: 'Valid studentId is required to save weekly quiz history.' });
+  }
+
+  const sanitizedAttempt = {
+    attemptId: sanitizeShortText(attempt.attemptId, 80) || `wkq_${Date.now()}`,
+    studentId,
+    quizId: sanitizeShortText(attempt.quizId, 100),
+    quizTitle: sanitizeShortText(attempt.quizTitle, 180) || 'Weekly Assessment',
+    studentLevel: sanitizeShortText(attempt.studentLevel, 40) || 'General',
+    weekNumber:
+      typeof attempt.weekNumber === 'number' && Number.isFinite(attempt.weekNumber)
+        ? Math.max(1, Math.min(520, Math.floor(attempt.weekNumber)))
+        : undefined,
+    monthNumber:
+      typeof attempt.monthNumber === 'number' && Number.isFinite(attempt.monthNumber)
+        ? Math.max(1, Math.min(130, Math.floor(attempt.monthNumber)))
+        : undefined,
+    dateRangeLabel: sanitizeShortText(attempt.dateRangeLabel, 60) || undefined,
+    branchKey: sanitizeShortText(attempt.branchKey, 40) || undefined,
+    branchLabel: sanitizeShortText(attempt.branchLabel, 100) || undefined,
+    yearOfStudy: sanitizeShortText(attempt.yearOfStudy, 40) || undefined,
+    semester: sanitizeShortText(attempt.semester, 40) || undefined,
+    source: sanitizeShortText(attempt.source, 30) || undefined,
+    score: Math.max(0, Math.min(100, Number(attempt.score) || 0)),
+    totalQuestions: Math.max(1, Math.min(100, Number(attempt.totalQuestions) || 1)),
+    percentage: Math.max(0, Math.min(100, Number(attempt.percentage) || 0)),
+    completedAt: sanitizeShortText(attempt.completedAt, 40) || new Date().toISOString(),
+    answers: sanitizeWeeklyAnswers(attempt.answers),
+    isPassed: Boolean(attempt.isPassed),
+  };
+
+  if (!sanitizedAttempt.quizId) {
+    return res.status(400).json({ error: 'quizId is required.' });
+  }
+
+  const store = readWeeklyQuizStore();
+  const existing = Array.isArray(store.attemptsByStudent[studentId])
+    ? store.attemptsByStudent[studentId]
+    : [];
+  // Keep previous months' & weeks' records intact (cap generously at 500 attempts per student)
+  const merged = [
+    sanitizedAttempt,
+    ...existing.filter((a: any) => a.attemptId !== sanitizedAttempt.attemptId),
+  ]
+    .sort((a: any, b: any) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime())
+    .slice(0, 500);
+
+  store.attemptsByStudent[studentId] = merged;
+  writeWeeklyQuizStore(store);
+
+  return res.json({ attempt: sanitizedAttempt, totalAttempts: merged.length });
+});
+
+// Cached per-cycle AI enrichment endpoint for Week 5+ continuous quizzes
+// Never makes repeated calls once a weekly cycle + category + branch + yearTier is cached
+app.post('/api/weekly-quiz/ai-cycle', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const weekNumber = Math.floor(Number(body.weekNumber) || 0);
+    const targetLevel = sanitizeShortText(body.targetLevel, 30);
+    const branchKey = sanitizeShortText(body.branchKey, 40) || 'core';
+    const branchLabel = sanitizeShortText(body.branchLabel, 100);
+    const yearSemesterLabel = sanitizeShortText(body.yearSemesterLabel, 80);
+    const yearTier = sanitizeShortText(body.yearTier, 20) || 'all';
+    const quizId = sanitizeShortText(body.quizId, 100);
+    const excludeStems = Array.isArray(body.excludeStems)
+      ? body.excludeStems
+          .filter((s: unknown) => typeof s === 'string')
+          .map((s: string) => sanitizeShortText(s, 140))
+          .filter(Boolean)
+          .slice(0, 48)
+      : [];
+
+    if (weekNumber < 5 || weekNumber > 520 || !ALLOWED_WEEKLY_LEVELS.has(targetLevel)) {
+      return res.status(400).json({ error: 'Valid weekNumber (>= 5) and targetLevel are required.' });
+    }
+
+    const cacheKey = `${weekNumber}:${targetLevel}:${branchKey}:${yearTier}`;
+    const store = readWeeklyQuizStore();
+    const cached = store.aiQuizzesByKey[cacheKey];
+    if (cached && Array.isArray(cached.questions) && cached.questions.length === 6) {
+      return res.json({
+        quiz: cached,
+        cached: true,
+        aiAvailable: Boolean(apiKey),
+      });
+    }
+
+    if (!apiKey) {
+      return res.json({
+        quiz: null,
+        cached: false,
+        aiAvailable: false,
+      });
+    }
+
+    const monthNumber = Math.floor((weekNumber - 1) / 4) + 1;
+    const weekInMonth = ((weekNumber - 1) % 4) + 1;
+    const isDiploma = targetLevel === 'Diploma';
+    const categoryMix = isDiploma
+      ? [
+          'Technical Fundamentals',
+          'Practical Concepts',
+          'Aptitude & Reasoning',
+          'Aptitude & Reasoning',
+          'General Knowledge',
+          'AI & Technology',
+        ]
+      : [
+          'Subject Knowledge',
+          'Subject Knowledge',
+          'Aptitude & Reasoning',
+          'General Knowledge',
+          'AI & Technology',
+          'Career & Industry',
+        ];
+
+    const avoidBlock =
+      excludeStems.length > 0
+        ? `\nDO NOT repeat or closely paraphrase any of these recent stems:\n${excludeStems
+            .map((s: string, i: number) => `${i + 1}. ${s}`)
+            .join('\n')}`
+        : '';
+
+    const diplomaContext = isDiploma
+      ? `Diploma / Polytechnic Student\nBranch: ${branchLabel || branchKey}\nAcademic Progression: ${yearSemesterLabel || 'Polytechnic Core'}\nFocus heavily on hands-on laboratory, workshop, instrumentation, standards, troubleshooting, and applied engineering concepts alongside aptitude, GK, and AI literacy.`
+      : `${targetLevel} Student`;
+
+    const prompt = `Generate exactly 6 fresh, factually accurate multiple-choice questions for Week ${weekNumber} (Month ${monthNumber}, Week ${weekInMonth} of the continuous academic cycle).
+
+STUDENT TARGET:
+${diplomaContext}
+
+REQUIRED QUESTION SLOTS (exact order, 1 question per slot):
+1. Category: "${categoryMix[0]}"
+2. Category: "${categoryMix[1]}"
+3. Category: "${categoryMix[2]}" (Quantitative / Numerical Aptitude)
+4. Category: "${categoryMix[3]}" (Logical Reasoning / Data Interpretation)
+5. Category: "${categoryMix[4]}" (Evergreen General Knowledge / Science / Economy — NO fragile breaking-news claims)
+6. Category: "${categoryMix[5]}" (Practical AI/Technology awareness or Industry/Career readiness)
+
+STRICT RULES:
+- Each question must have 4 distinct, unambiguous options (optionA, optionB, optionC, optionD) and exactly one correct letter ("A", "B", "C", or "D").
+- Vary the correct letter across A, B, C, D.
+- Include a concise 1–2 sentence factual explanation for every question.
+${avoidBlock}`;
+
+    const jsonText = await generateStructuredJsonWithRetry(prompt, {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            question: { type: Type.STRING },
+            optionA: { type: Type.STRING },
+            optionB: { type: Type.STRING },
+            optionC: { type: Type.STRING },
+            optionD: { type: Type.STRING },
+            correctOptionId: { type: Type.STRING },
+            explanation: { type: Type.STRING },
+            category: { type: Type.STRING },
+          },
+          required: [
+            'question',
+            'optionA',
+            'optionB',
+            'optionC',
+            'optionD',
+            'correctOptionId',
+            'explanation',
+            'category',
+          ],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(jsonText);
+    if (!Array.isArray(parsed) || parsed.length < 6) {
+      return res.json({ quiz: null, cached: false, aiAvailable: true });
+    }
+
+    const validLetters = new Set(['A', 'B', 'C', 'D']);
+    const questions = parsed.slice(0, 6).map((item: any, idx: number) => {
+      const letterRaw = String(item?.correctOptionId || 'A').trim().toUpperCase().charAt(0);
+      const rawCategory = sanitizeShortText(item?.category, 40);
+      const category = ALLOWED_WEEKLY_CATEGORIES.has(rawCategory)
+        ? rawCategory
+        : categoryMix[idx];
+      return {
+        id: `ai_w${weekNumber}_${branchKey}_${idx + 1}`,
+        question: sanitizeShortText(item?.question, 400),
+        options: [
+          { id: 'A', text: sanitizeShortText(item?.optionA, 220) },
+          { id: 'B', text: sanitizeShortText(item?.optionB, 220) },
+          { id: 'C', text: sanitizeShortText(item?.optionC, 220) },
+          { id: 'D', text: sanitizeShortText(item?.optionD, 220) },
+        ],
+        correctOptionId: validLetters.has(letterRaw) ? letterRaw : 'A',
+        explanation: sanitizeShortText(item?.explanation, 500),
+        category,
+      };
+    });
+
+    const allValid = questions.every(
+      (q: any) =>
+        q.question.length >= 12 &&
+        q.explanation.length >= 10 &&
+        q.options.every((o: any) => o.text.length >= 1)
+    );
+
+    if (!allValid) {
+      return res.json({ quiz: null, cached: false, aiAvailable: true });
+    }
+
+    const cachedQuiz = {
+      id: quizId || (isDiploma ? `week-${weekNumber}-diploma-${branchKey}` : `week-${weekNumber}-${targetLevel.toLowerCase()}`),
+      weekNumber,
+      monthNumber,
+      weekInMonth,
+      targetLevel,
+      branchKey: isDiploma ? branchKey : undefined,
+      branchLabel: isDiploma ? branchLabel : undefined,
+      yearSemesterLabel: isDiploma ? yearSemesterLabel : undefined,
+      passingScorePercent: targetLevel === 'MBA' ? 75 : targetLevel === 'Degree' ? 70 : targetLevel === 'Intermediate' ? 65 : 60,
+      source: 'ai_cached',
+      questions,
+    };
+
+    store.aiQuizzesByKey[cacheKey] = cachedQuiz;
+    writeWeeklyQuizStore(store);
+
+    return res.json({
+      quiz: cachedQuiz,
+      cached: false,
+      aiAvailable: true,
+    });
+  } catch (err: any) {
+    console.warn('Weekly quiz AI cycle fallback triggered:', err?.message || err);
+    return res.json({
+      quiz: null,
+      cached: false,
+      aiAvailable: Boolean(apiKey),
     });
   }
 });

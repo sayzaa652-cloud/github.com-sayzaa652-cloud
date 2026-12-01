@@ -9,6 +9,7 @@ import {
   BIOLOGY_QUESTIONS,
   ECONOMICS_QUESTIONS,
   COMMERCE_QUESTIONS,
+  COMPUTER_SCIENCE_QUESTIONS,
   APTITUDE_POOL
 } from '../data/intermediateStreamAssessments';
 import { BoardClassLevel, getBoardConfig, resolveBoardIdFromString } from '../data/boardCurriculumData';
@@ -1450,20 +1451,77 @@ export function getOrGenerateAssessment(
   const levelSlug = (educationLevel || '').toLowerCase();
   const groupSlug = (courseOrGroup || '').toLowerCase();
 
+  // General Diagnostic (no student profile selected)
+  if (levelSlug === 'general diagnostic' || searchSlug === 'general diagnostic') {
+    if (searchSlug === 'general diagnostic') {
+      const generalQuestions: AssessmentQuestion[] = [
+        ...MATH_QUESTIONS.slice(0, 5),
+        ...PHYSICS_QUESTIONS.slice(0, 5),
+        ...COMPUTER_SCIENCE_QUESTIONS.slice(0, 5),
+        ...ECONOMICS_QUESTIONS.slice(0, 5)
+      ];
+      return {
+        id: `general_diagnostic_${Date.now()}`,
+        title: 'General Diagnostic Assessment (4 Core Academic Areas)',
+        educationLevel: 'General Diagnostic',
+        courseOrGroup: 'General Diagnostic',
+        specialization: 'General Diagnostic',
+        totalQuestions: generalQuestions.length,
+        timeLimitMinutes: 25,
+        description:
+          'A broad 20-question General Diagnostic spanning Quantitative Reasoning, Science, Computing Fundamentals, and Business & Economics before selecting a course-specific profile.',
+        topicsCovered: Array.from(new Set(generalQuestions.map((q) => q.topic))),
+        questions: generalQuestions,
+        isCurated: true
+      };
+    }
+
+    if (searchSlug === 'mathematics') {
+      const mathAssessment = buildBoardSubjectAssessment(
+        'Telangana Board',
+        'General Diagnostic',
+        'General Diagnostic',
+        'Mathematics IA',
+        'Class 11'
+      );
+      if (mathAssessment) return mathAssessment;
+    }
+
+    if (searchSlug === 'physics') {
+      const physAssessment = buildBoardSubjectAssessment(
+        'Telangana Board',
+        'General Diagnostic',
+        'General Diagnostic',
+        'Physics',
+        'Class 11'
+      );
+      if (physAssessment) return physAssessment;
+    }
+
+    if (searchSlug === 'economics') {
+      const econAssessment = buildBoardSubjectAssessment(
+        'Telangana Board',
+        'General Diagnostic',
+        'General Diagnostic',
+        'Economics',
+        'Class 11'
+      );
+      if (econAssessment) return econAssessment;
+    }
+  }
+
+  const isSingleBoardSubjectSpec =
+    /^(mathematics(\s+(ia|ib|iia|iib|1a|1b|2a|2b))?|applied mathematics|business mathematics|physics|chemistry|biology|botany|zoology|accountancy|book-keeping & accountancy|business studies|organisation of commerce & management|commerce|commerce & accountancy|secretarial practice|economics|history|political science|civics|sociology)$/i.test(
+      (specialization || '').trim()
+    );
+
   const isIntermediate = 
     levelSlug.includes('intermediate') || 
     levelSlug.includes('11') || 
     levelSlug.includes('12') || 
     levelSlug.includes('+2') || 
     levelSlug.includes('junior college') ||
-    searchSlug.includes('mpc') ||
-    searchSlug.includes('bipc') ||
-    searchSlug.includes('mec') ||
-    searchSlug.includes('cec') ||
-    searchSlug.includes('hec') ||
-    searchSlug.includes('mbipc') ||
-    searchSlug.includes('pcm') ||
-    searchSlug.includes('pcb') ||
+    /\b(mpc|bipc|mec|cec|hec|mbipc|pcm|pcb|seba|ceba|heba|heps)\b/.test(searchSlug) ||
     searchSlug.includes('i.sc') ||
     searchSlug.includes('i.com') ||
     searchSlug.includes('i.a.') ||
@@ -1472,10 +1530,6 @@ export function getOrGenerateAssessment(
     searchSlug.includes('group a') ||
     searchSlug.includes('group b') ||
     searchSlug.includes('non-medical') ||
-    searchSlug.includes('seba') ||
-    searchSlug.includes('ceba') ||
-    searchSlug.includes('heba') ||
-    searchSlug.includes('heps') ||
     groupSlug.includes('core');
 
   // Handle Intermediate streams
@@ -1501,6 +1555,7 @@ export function getOrGenerateAssessment(
 
     // Explicit state-specific stream tracks (for Chhattisgarh, Tamil Nadu, Gujarat, Karnataka, Maharashtra, CBSE, etc.)
     const hasExplicitStateStreamToken =
+      !isSingleBoardSubjectSpec &&
       !isTelanganaOrAp &&
       (searchSlug.includes('group ') ||
         searchSlug.includes('i.sc') ||
@@ -1668,13 +1723,20 @@ export function getOrGenerateAssessment(
   }
 
 
-  // Determine domain archetype based on keyword scanning
+  // Determine domain archetype based on keyword scanning (boundary-safe for short tokens like ai/cad/cam/ece)
   let chosenBlueprint = DOMAIN_BLUEPRINTS.tech_computing;
   const combinedText = `${educationLevel} ${courseOrGroup} ${specialization}`.toLowerCase();
+  const matchesKw = (kw: string) => {
+    if (kw.length <= 4 && /^[a-z0-9.]+$/.test(kw)) {
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:[^a-z0-9]|$)`).test(combinedText);
+    }
+    return combinedText.includes(kw);
+  };
 
-  const isMedical = DOMAIN_BLUEPRINTS.medical_healthcare.keywords.some((kw) => combinedText.includes(kw));
-  const isBusiness = DOMAIN_BLUEPRINTS.business_finance.keywords.some((kw) => combinedText.includes(kw));
-  const isEngineering = DOMAIN_BLUEPRINTS.engineering_physical.keywords.some((kw) => combinedText.includes(kw));
+  const isMedical = DOMAIN_BLUEPRINTS.medical_healthcare.keywords.some(matchesKw);
+  const isBusiness = DOMAIN_BLUEPRINTS.business_finance.keywords.some(matchesKw);
+  const isEngineering = DOMAIN_BLUEPRINTS.engineering_physical.keywords.some(matchesKw);
 
   if (isMedical) {
     chosenBlueprint = DOMAIN_BLUEPRINTS.medical_healthcare;

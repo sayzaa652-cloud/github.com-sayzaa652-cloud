@@ -28,12 +28,14 @@ interface SkillGapTrackerProps {
   profile: StudentProfile | null;
   assessmentResults: AssessmentResult[];
   onTakeAssessment: (specialization: string) => void;
+  onOpenProfileModal?: () => void;
 }
 
 export const SkillGapTracker: React.FC<SkillGapTrackerProps> = ({
   profile,
   assessmentResults,
-  onTakeAssessment
+  onTakeAssessment,
+  onOpenProfileModal
 }) => {
   const report = useMemo(
     () => buildAcademicWeaknessReport(profile, assessmentResults),
@@ -104,14 +106,26 @@ export const SkillGapTracker: React.FC<SkillGapTrackerProps> = ({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onTakeAssessment(report.streamAssessmentKey)}
-            className="px-5 py-3 rounded-xl bg-white hover:bg-[#FAF4EE] text-[#722F45] text-xs sm:text-sm font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer shrink-0"
-          >
-            <PlayCircle className="w-4 h-4 shrink-0" />
-            <span>Assess Full Stream / Course</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {!report.hasProfile && onOpenProfileModal && (
+              <button
+                type="button"
+                onClick={onOpenProfileModal}
+                className="px-4 py-3 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/30 text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <GraduationCap className="w-4 h-4 shrink-0" />
+                <span>Select Student Profile</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onTakeAssessment(report.streamAssessmentKey)}
+              className="px-5 py-3 rounded-xl bg-white hover:bg-[#FAF4EE] text-[#722F45] text-xs sm:text-sm font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <PlayCircle className="w-4 h-4 shrink-0" />
+              <span>{report.hasProfile ? 'Assess Full Stream / Course' : 'Start General Diagnostic'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Active Student Academic Context Strip */}
@@ -153,55 +167,88 @@ export const SkillGapTracker: React.FC<SkillGapTrackerProps> = ({
         </div>
       </div>
 
+      {/* General Diagnostic Notice when no Education Level / Course Profile is selected */}
+      {!report.hasProfile && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE] shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-8 h-8 rounded-xl bg-[#F9ECE0] text-[#722F45] flex items-center justify-center shrink-0 mt-0.5">
+              <AlertCircle className="w-4 h-4" />
+            </div>
+            <div className="space-y-0.5 text-xs text-[#5A454C] leading-relaxed">
+              <p className="font-bold text-[#722F45]">
+                General Diagnostic Mode (No Course Profile Selected)
+              </p>
+              <p>
+                The 4 broad areas below are a <strong>General Diagnostic</strong>—not your specific school, degree, or diploma syllabus. You can take them right away or select your student profile to map your exact course subjects.
+              </p>
+            </div>
+          </div>
+          {onOpenProfileModal && (
+            <button
+              type="button"
+              onClick={onOpenProfileModal}
+              className="px-4 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold transition-colors cursor-pointer shrink-0 self-start sm:self-center"
+            >
+              Select Your Profile
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Aggregate KPI Stats Bar */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 text-center">
-        <div className="p-4 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE]/60 shadow-2xs">
-          <span className="text-[10px] uppercase font-bold text-[#8C4057] block">
-            Stream Subjects
-          </span>
-          <span className="text-2xl sm:text-3xl font-extrabold text-[#722F45] mt-1 block tabular-nums">
-            {report.subjects.length}
-          </span>
-          <span className="text-[10px] text-[#5A454C] block truncate">
-            {assessedCount} assessed · {report.unassessedSubjects.length} pending
-          </span>
-        </div>
+      <div className="space-y-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 text-center">
+          <div className="p-4 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE]/60 shadow-2xs">
+            <span className="text-[10px] uppercase font-bold text-[#8C4057] block">
+              {report.hasProfile ? 'Stream Subjects' : 'General Diagnostic Areas'}
+            </span>
+            <span className="text-2xl sm:text-3xl font-extrabold text-[#722F45] mt-1 block tabular-nums">
+              {report.subjects.length}
+            </span>
+            <span className="text-[10px] text-[#5A454C] block truncate">
+              {assessedCount} assessed · {report.unassessedSubjects.length} pending
+            </span>
+          </div>
 
-        <div className="p-4 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE]/60 shadow-2xs">
-          <span className="text-[10px] uppercase font-bold text-[#8C4057] block">
-            Weak Subjects (&lt;67%)
-          </span>
-          <span className="text-2xl sm:text-3xl font-extrabold text-rose-700 mt-1 block tabular-nums">
-            {report.weakSubjects.length}
-          </span>
-          <span className="text-[10px] text-rose-800 font-semibold block">
-            Needs improvement
-          </span>
-        </div>
+          <div className="p-4 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE]/60 shadow-2xs">
+            <span className="text-[10px] uppercase font-bold text-[#8C4057] block">
+              Weak Subjects (&lt;67%)
+            </span>
+            <span className="text-2xl sm:text-3xl font-extrabold text-rose-700 mt-1 block tabular-nums">
+              {report.weakSubjects.length}
+            </span>
+            <span className="text-[10px] text-rose-800 font-semibold block">
+              {assessedCount === 0 ? 'No completed results yet' : 'Needs improvement'}
+            </span>
+          </div>
 
-        <div className="p-4 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE]/60 shadow-2xs">
-          <span className="text-[10px] uppercase font-bold text-[#8C4057] block">
-            Developing (67%–84%)
-          </span>
-          <span className="text-2xl sm:text-3xl font-extrabold text-amber-700 mt-1 block tabular-nums">
-            {report.developingSubjects.length}
-          </span>
-          <span className="text-[10px] text-amber-900 font-medium block">
-            Approaching target
-          </span>
-        </div>
+          <div className="p-4 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE]/60 shadow-2xs">
+            <span className="text-[10px] uppercase font-bold text-[#8C4057] block">
+              Developing (67%–84%)
+            </span>
+            <span className="text-2xl sm:text-3xl font-extrabold text-amber-700 mt-1 block tabular-nums">
+              {report.developingSubjects.length}
+            </span>
+            <span className="text-[10px] text-amber-900 font-medium block">
+              {assessedCount === 0 ? 'No completed results yet' : 'Approaching target'}
+            </span>
+          </div>
 
-        <div className="p-4 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE]/60 shadow-2xs">
-          <span className="text-[10px] uppercase font-bold text-[#8C4057] block">
-            Mastered (85%+)
-          </span>
-          <span className="text-2xl sm:text-3xl font-extrabold text-emerald-700 mt-1 block tabular-nums">
-            {report.masteredSubjects.length}
-          </span>
-          <span className="text-[10px] text-emerald-800 font-semibold block">
-            Target achieved
-          </span>
+          <div className="p-4 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE]/60 shadow-2xs">
+            <span className="text-[10px] uppercase font-bold text-[#8C4057] block">
+              Mastered (85%+)
+            </span>
+            <span className="text-2xl sm:text-3xl font-extrabold text-emerald-700 mt-1 block tabular-nums">
+              {report.masteredSubjects.length}
+            </span>
+            <span className="text-[10px] text-emerald-800 font-semibold block">
+              {assessedCount === 0 ? 'No completed results yet' : 'Target achieved'}
+            </span>
+          </div>
         </div>
+        <p className="text-[11px] text-[#5A454C] text-center">
+          Weak, Developing, and Mastered counts are calculated only from completed assessments{assessedCount === 0 ? ' (0 completed so far)' : ''}.
+        </p>
       </div>
 
       {/* Academic Strengths vs Weaknesses Overview */}
@@ -241,8 +288,16 @@ export const SkillGapTracker: React.FC<SkillGapTrackerProps> = ({
               {report.weakSubjects.map((subj) => (
                 <div
                   key={subj.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setSelectedSubjectId(subj.id)}
-                  className="p-3.5 rounded-xl bg-white border border-rose-200 hover:border-rose-400 transition-all cursor-pointer flex items-center justify-between gap-3"
+                  onKeyDown={(e) => {
+                    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      setSelectedSubjectId(subj.id);
+                    }
+                  }}
+                  className="p-3.5 rounded-xl bg-white border border-rose-200 hover:border-rose-400 transition-all cursor-pointer flex items-center justify-between gap-3 focus:outline-none focus:ring-2 focus:ring-[#722F45]"
                 >
                   <div className="min-w-0">
                     <span className="text-xs font-bold text-[#2D2226] block truncate">
@@ -324,8 +379,16 @@ export const SkillGapTracker: React.FC<SkillGapTrackerProps> = ({
               {report.masteredSubjects.map((subj) => (
                 <div
                   key={subj.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setSelectedSubjectId(subj.id)}
-                  className="p-3.5 rounded-xl bg-white border border-emerald-200 hover:border-emerald-400 transition-all cursor-pointer flex items-center justify-between gap-3"
+                  onKeyDown={(e) => {
+                    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      setSelectedSubjectId(subj.id);
+                    }
+                  }}
+                  className="p-3.5 rounded-xl bg-white border border-emerald-200 hover:border-emerald-400 transition-all cursor-pointer flex items-center justify-between gap-3 focus:outline-none focus:ring-2 focus:ring-[#722F45]"
                 >
                   <div className="min-w-0">
                     <span className="text-xs font-bold text-[#2D2226] block truncate">
@@ -382,8 +445,17 @@ export const SkillGapTracker: React.FC<SkillGapTrackerProps> = ({
             return (
               <div
                 key={subj.id}
+                role="button"
+                tabIndex={0}
+                aria-pressed={isSelected}
                 onClick={() => setSelectedSubjectId(subj.id)}
-                className={`p-5 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between shadow-xs ${
+                onKeyDown={(e) => {
+                  if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    setSelectedSubjectId(subj.id);
+                  }
+                }}
+                className={`p-5 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between shadow-xs focus:outline-none focus:ring-2 focus:ring-[#722F45] ${
                   isSelected
                     ? 'bg-white border-[#722F45] ring-2 ring-[#722F45]/30'
                     : 'bg-[#FFF9F2] border-[#D5A3AE]/60 hover:border-[#722F45] hover:bg-white'
@@ -418,7 +490,7 @@ export const SkillGapTracker: React.FC<SkillGapTrackerProps> = ({
                         </span>
                       )}
                       <span className="text-[11px] font-bold text-[#8C4057] tabular-nums">
-                        {subj.isAssessed ? `${subj.currentProficiency}%` : 'Not Assessed'}
+                        {subj.isAssessed ? `${subj.currentProficiency}%` : 'Pending'}
                       </span>
                     </div>
                   </div>
@@ -532,7 +604,9 @@ export const SkillGapTracker: React.FC<SkillGapTrackerProps> = ({
                 No Assessment Data for {selectedSubject.subjectName} Yet
               </h3>
               <p className="text-xs text-[#5A454C] max-w-md mx-auto leading-relaxed">
-                Take the diagnostic assessment for this subject or your full stream ({report.streamAssessmentLabel}) to identify specific weak topics and track improvement over time.
+                {report.hasProfile
+                  ? `Take the diagnostic assessment for this subject or your full stream (${report.streamAssessmentLabel}) to identify specific weak topics and track improvement over time.`
+                  : 'Take the diagnostic assessment for this area or the General Diagnostic to identify specific weak topics and track improvement over time.'}
               </p>
             </div>
           ) : (
@@ -699,16 +773,29 @@ export const SkillGapTracker: React.FC<SkillGapTrackerProps> = ({
               No Completed Assessments Found
             </h3>
             <p className="text-xs text-[#5A454C] max-w-md mx-auto">
-              Start an assessment for your course or any individual subject above to begin tracking strengths, weaknesses, and progress.
+              {report.hasProfile
+                ? 'Start an assessment for your course or any individual subject above to begin tracking strengths, weaknesses, and progress.'
+                : 'Start the General Diagnostic or any individual area above, or select your student profile to track your actual course subjects.'}
             </p>
-            <button
-              type="button"
-              onClick={() => onTakeAssessment(report.streamAssessmentKey)}
-              className="px-5 py-2.5 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold cursor-pointer inline-flex items-center gap-2 shadow-xs"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Start Stream Assessment</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => onTakeAssessment(report.streamAssessmentKey)}
+                className="px-5 py-2.5 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold cursor-pointer inline-flex items-center gap-2 shadow-xs"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{report.hasProfile ? 'Start Stream Assessment' : 'Start General Diagnostic'}</span>
+              </button>
+              {!report.hasProfile && onOpenProfileModal && (
+                <button
+                  type="button"
+                  onClick={onOpenProfileModal}
+                  className="px-4 py-2.5 rounded-xl border border-[#D5A3AE] bg-white hover:bg-[#FAF4EE] text-[#722F45] text-xs font-bold cursor-pointer"
+                >
+                  Select Your Profile
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div className="space-y-3">

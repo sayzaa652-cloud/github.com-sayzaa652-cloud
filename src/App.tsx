@@ -36,6 +36,7 @@ import { AIChatView } from './components/AIChatView';
 import { EnglishVoiceChatbot } from './components/EnglishVoiceChatbot';
 import { InteractiveGamesSection } from './components/InteractiveGamesSection';
 import { DegreeDiplomaAssessmentSection } from './components/DegreeDiplomaAssessmentSection';
+import { WeeklyQuizView } from './components/WeeklyQuizView';
 
 import { Assessment, StudentProfile, AssessmentResult, CareerInterestResult } from './types';
 import { storageService } from './services/storageService';
@@ -145,11 +146,13 @@ export default function App() {
   ) => {
     const now = new Date().toISOString();
     const resolvedCourse = courseTitle || profile?.classOrDegree || profile?.course || group || spec;
-    const isUniversityLevel =
+    const isSemesterTrackedLevel =
       level.toLowerCase().includes('undergraduate') ||
       level.toLowerCase().includes('bachelor') ||
       level.toLowerCase().includes('postgraduate') ||
-      level.toLowerCase().includes('master');
+      level.toLowerCase().includes('master') ||
+      level.toLowerCase().includes('diploma') ||
+      level.toLowerCase().includes('polytechnic');
 
     const updated: StudentProfile = {
       id: profile?.id || `student-${Date.now()}`,
@@ -165,7 +168,7 @@ export default function App() {
       studyType: studyType || undefined,
       academicYear: profile?.academicYear || '2025–2026',
       yearOfStudy: extra?.yearOfStudy?.trim() || profile?.yearOfStudy || '1st Year',
-      semester: isUniversityLevel ? (extra?.semester?.trim() || profile?.semester || 'Semester 1') : '',
+      semester: isSemesterTrackedLevel ? (extra?.semester?.trim() || profile?.semester || 'Semester 1') : '',
       interests: extra?.interests && extra.interests.length > 0 ? extra.interests : (profile?.interests || []),
       careerGoals: extra?.careerGoals?.trim() ?? (profile?.careerGoals || ''),
       email: profile?.email || '',
@@ -421,6 +424,13 @@ export default function App() {
 
             {activeTab === 'games' && (
               <InteractiveGamesSection />
+            )}
+
+            {activeTab === 'weekly-quiz' && (
+              <WeeklyQuizView
+                profile={profile}
+                onOpenProfileModal={() => setIsProfileModalOpen(true)}
+              />
             )}
 
             {activeTab === 'assessments' && (
@@ -756,9 +766,10 @@ export default function App() {
               <SkillGapTracker
                 profile={profile}
                 assessmentResults={assessmentResults}
+                onOpenProfileModal={() => setIsProfileModalOpen(true)}
                 onTakeAssessment={(spec) =>
                   handleLaunchAssessment(
-                    profile?.educationLevel || 'Undergraduate',
+                    profile?.educationLevel?.trim() || 'General Diagnostic',
                     [profile?.branchOrCombination || profile?.streamOrGroup || profile?.classOrDegree || spec, profile?.yearOfStudy]
                       .filter(Boolean)
                       .join(' '),

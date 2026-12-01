@@ -12,6 +12,7 @@ import {
   AIReadinessAssessmentAttempt
 } from '../types';
 import { CareerRoadmapProgressState } from '../types/careerRoadmapTypes';
+import { WeeklyQuizAttemptResult, WeeklyQuizDefinition } from '../data/weeklyQuizData';
 
 const STORAGE_KEYS = {
   PROFILE: 'pathfinder_student_profile',
@@ -31,7 +32,9 @@ const STORAGE_KEYS = {
   CAREER_ROADMAP_V2: 'pathfinder_career_roadmap_progress_v2',
   CAREER_HANDS_ON_PROJECTS_PROGRESS: 'pathfinder_career_projects_progress_v1',
   AI_READINESS_ATTEMPTS: 'pathfinder_ai_readiness_attempts_v2',
-  AI_READINESS_PLAN: 'pathfinder_ai_readiness_plan_v1'
+  AI_READINESS_PLAN: 'pathfinder_ai_readiness_plan_v1',
+  WEEKLY_QUIZ_RESULTS: 'pathfinder_weekly_quiz_results',
+  WEEKLY_QUIZ_AI_CACHE: 'pathfinder_weekly_quiz_ai_cache_v1'
 };
 
 export interface AdditionalSkillsProgress {
@@ -50,6 +53,7 @@ export interface AdditionalSkillsProgress {
   }>;
   lastOpenedCourseId?: string;
   lastOpenedLessonId?: string;
+  bookmarkedLessons?: Record<string, boolean>;
 }
 
 export const storageService = {
@@ -303,6 +307,7 @@ export const storageService = {
     const skillGaps = this.getSkillGapItems();
     const mentorReviews = this.getMentorReviews();
     const reflections = this.getStudentReflections();
+    const weeklyQuizResults = this.getWeeklyQuizAttempts(resolvedId);
 
     const backup = {
       platform: 'PathFinder AI',
@@ -311,6 +316,7 @@ export const storageService = {
       profile,
       assessmentResults,
       aptitudeAttempts,
+      weeklyQuizResults,
       careerInterest,
       roadmap,
       skillGaps,
@@ -429,6 +435,9 @@ export const storageService = {
       if (Array.isArray(parsed.reflections)) {
         localStorage.setItem(STORAGE_KEYS.REFLECTIONS, JSON.stringify(parsed.reflections));
       }
+      if (Array.isArray(parsed.weeklyQuizResults)) {
+        localStorage.setItem(STORAGE_KEYS.WEEKLY_QUIZ_RESULTS, JSON.stringify(parsed.weeklyQuizResults));
+      }
       return true;
     } catch (e) {
       console.error('Failed to apply imported portfolio', e);
@@ -470,7 +479,8 @@ export const storageService = {
           lessonQuizStates: parsed.lessonQuizStates || {},
           courseFinalQuizStates: parsed.courseFinalQuizStates || {},
           lastOpenedCourseId: parsed.lastOpenedCourseId,
-          lastOpenedLessonId: parsed.lastOpenedLessonId
+          lastOpenedLessonId: parsed.lastOpenedLessonId,
+          bookmarkedLessons: parsed.bookmarkedLessons || {}
         };
       }
     } catch {
@@ -479,7 +489,8 @@ export const storageService = {
     return {
       completedLessons: {},
       lessonQuizStates: {},
-      courseFinalQuizStates: {}
+      courseFinalQuizStates: {},
+      bookmarkedLessons: {}
     };
   },
 
@@ -771,6 +782,175 @@ export const storageService = {
        return { ok: true };
      } catch (e: any) {
        return { ok: false, error: e?.message || 'Could not save learning plan progress.' };
+     }
+   },
+
+   getStudentSyllabi(): any[] {
+     try {
+       const data = localStorage.getItem('pathfinder_student_syllabi_v1');
+       return data ? JSON.parse(data) : [];
+     } catch {
+       return [];
+     }
+   },
+
+   saveStudentSyllabus(item: any): void {
+     try {
+       const existing = this.getStudentSyllabi();
+       const updated = [item, ...existing.filter((s: any) => s.id !== item.id)];
+       localStorage.setItem('pathfinder_student_syllabi_v1', JSON.stringify(updated));
+     } catch (e) {
+       console.error('Failed to save student syllabus', e);
+     }
+   },
+
+   deleteStudentSyllabus(id: string): void {
+     try {
+       const existing = this.getStudentSyllabi();
+       const updated = existing.filter((s: any) => s.id !== id);
+       localStorage.setItem('pathfinder_student_syllabi_v1', JSON.stringify(updated));
+     } catch (e) {
+       console.error('Failed to delete student syllabus', e);
+     }
+   },
+
+   getStudentBookMaterials(): any[] {
+     try {
+       const data = localStorage.getItem('pathfinder_student_books_v1');
+       return data ? JSON.parse(data) : [];
+     } catch {
+       return [];
+     }
+   },
+
+   saveStudentBookMaterial(item: any): void {
+     try {
+       const existing = this.getStudentBookMaterials();
+       const updated = [item, ...existing.filter((b: any) => b.id !== item.id)];
+       localStorage.setItem('pathfinder_student_books_v1', JSON.stringify(updated));
+     } catch (e) {
+       console.error('Failed to save student book material', e);
+     }
+   },
+
+   deleteStudentBookMaterial(id: string): void {
+     try {
+       const existing = this.getStudentBookMaterials();
+       const updated = existing.filter((b: any) => b.id !== id);
+       localStorage.setItem('pathfinder_student_books_v1', JSON.stringify(updated));
+     } catch (e) {
+       console.error('Failed to delete student book material', e);
+     }
+   },
+
+   getWeeklyQuizAttempts(studentId?: string): WeeklyQuizAttemptResult[] {
+     try {
+       const raw = localStorage.getItem(STORAGE_KEYS.WEEKLY_QUIZ_RESULTS);
+       const parsed: WeeklyQuizAttemptResult[] = raw ? JSON.parse(raw) : [];
+       if (!Array.isArray(parsed)) return [];
+       const sorted = [...parsed].sort(
+         (a, b) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime()
+       );
+       if (!studentId) return sorted;
+       return sorted.filter((a) => !a.studentId || a.studentId === studentId);
+     } catch {
+       return [];
+     }
+   },
+
+   saveWeeklyQuizAttempt(attempt: WeeklyQuizAttemptResult): WeeklyQuizAttemptResult[] {
+     try {
+       const raw = localStorage.getItem(STORAGE_KEYS.WEEKLY_QUIZ_RESULTS);
+       const existing: WeeklyQuizAttemptResult[] = raw ? JSON.parse(raw) : [];
+       const safeExisting = Array.isArray(existing) ? existing : [];
+       const deduped = attempt.attemptId
+         ? safeExisting.filter((a) => a.attemptId !== attempt.attemptId)
+         : safeExisting;
+       const updated = [attempt, ...deduped].sort(
+         (a, b) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime()
+       );
+       localStorage.setItem(STORAGE_KEYS.WEEKLY_QUIZ_RESULTS, JSON.stringify(updated));
+       return updated;
+     } catch (e) {
+       console.error('Failed to save weekly quiz attempt locally', e);
+       return [attempt];
+     }
+   },
+
+   mergeWeeklyQuizAttempts(
+     serverAttempts: WeeklyQuizAttemptResult[],
+     studentId?: string
+   ): WeeklyQuizAttemptResult[] {
+     try {
+       const raw = localStorage.getItem(STORAGE_KEYS.WEEKLY_QUIZ_RESULTS);
+       const local: WeeklyQuizAttemptResult[] = raw ? JSON.parse(raw) : [];
+       const map = new Map<string, WeeklyQuizAttemptResult>();
+       const getKey = (a: WeeklyQuizAttemptResult, idx: number) =>
+         a.attemptId || `${a.quizId}__${a.completedAt}__${idx}`;
+
+       if (Array.isArray(local)) {
+         local.forEach((a, idx) => map.set(getKey(a, idx), a));
+       }
+       if (Array.isArray(serverAttempts)) {
+         serverAttempts.forEach((a, idx) => map.set(getKey(a, idx + 10000), a));
+       }
+       const merged = Array.from(map.values()).sort(
+         (a, b) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime()
+       );
+       localStorage.setItem(STORAGE_KEYS.WEEKLY_QUIZ_RESULTS, JSON.stringify(merged));
+       if (!studentId) return merged;
+       return merged.filter((a) => !a.studentId || a.studentId === studentId);
+     } catch {
+       return Array.isArray(serverAttempts) ? serverAttempts : [];
+     }
+   },
+
+   async syncWeeklyQuizAttemptsWithServer(studentId: string): Promise<WeeklyQuizAttemptResult[]> {
+     if (!studentId) return this.getWeeklyQuizAttempts();
+     try {
+       const res = await fetch(`/api/weekly-quiz/attempts?studentId=${encodeURIComponent(studentId)}`);
+       if (!res.ok) return this.getWeeklyQuizAttempts();
+       const data = await res.json();
+       const serverAttempts: WeeklyQuizAttemptResult[] = Array.isArray(data?.attempts)
+         ? data.attempts
+         : [];
+       return this.mergeWeeklyQuizAttempts(serverAttempts);
+     } catch {
+       return this.getWeeklyQuizAttempts();
+     }
+   },
+
+   async saveWeeklyQuizAttemptToServer(attempt: WeeklyQuizAttemptResult): Promise<void> {
+     try {
+       await fetch('/api/weekly-quiz/attempts', {
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json' },
+         body: JSON.stringify({ attempt })
+       });
+     } catch {
+       // Local storage already preserves the full attempt safely
+     }
+   },
+
+   getCachedWeeklyAiQuizzes(): Record<string, WeeklyQuizDefinition> {
+     try {
+       const raw = localStorage.getItem(STORAGE_KEYS.WEEKLY_QUIZ_AI_CACHE);
+       if (!raw) return {};
+       const parsed = JSON.parse(raw);
+       return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+     } catch {
+       return {};
+     }
+   },
+
+   saveCachedWeeklyAiQuiz(quiz: WeeklyQuizDefinition): Record<string, WeeklyQuizDefinition> {
+     try {
+       const existing = this.getCachedWeeklyAiQuizzes();
+       const updated = { ...existing, [quiz.id]: quiz };
+       localStorage.setItem(STORAGE_KEYS.WEEKLY_QUIZ_AI_CACHE, JSON.stringify(updated));
+       return updated;
+     } catch {
+       return { [quiz.id]: quiz };
      }
    }
 };

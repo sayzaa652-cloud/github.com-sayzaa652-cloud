@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   Compass, GraduationCap, Sparkles, User, BrainCircuit,
   FileCheck, Map, Target, Bot, Briefcase, MessageSquare,
-  Gamepad2, Menu, X, ChevronDown, Home, Mic, Bookmark
+  Gamepad2, Menu, X, ChevronDown, Home, Mic, Bookmark, CheckSquare
 } from 'lucide-react';
 import { StudentProfile } from '../types';
 
@@ -10,16 +10,17 @@ export type NavTab =
   | 'home'
   | 'quiz'
   | 'explorer'
-  | 'games'
+  | 'weekly-quiz'
   | 'assessments'
   | 'roadmap'
   | 'skill-gaps'
   | 'chat'
   | 'voice-coach'
+  | 'study-planet'
   | 'mentor'
   | 'careers'
-  | 'study-planet'
   | 'ai-readiness'
+  | 'games'
   | 'profile';
 
 interface NavbarProps {
@@ -41,6 +42,7 @@ const NAV_ITEMS: NavItemConfig[] = [
   { id: 'home', label: 'Home', icon: Home, group: 'primary' },
   { id: 'quiz', label: 'Find Stream', mobileLabel: 'Stream Quiz', icon: Sparkles, group: 'xl-only' },
   { id: 'explorer', label: 'Courses', icon: GraduationCap, group: 'primary' },
+  { id: 'weekly-quiz', label: 'Weekly Quiz', mobileLabel: 'Quiz', icon: CheckSquare, group: 'primary' },
   { id: 'assessments', label: 'Assessments', icon: FileCheck, group: 'primary' },
   { id: 'roadmap', label: 'Roadmap', icon: Map, group: 'primary' },
   { id: 'skill-gaps', label: 'Skill Gaps', icon: Target, group: 'xl-only' },
