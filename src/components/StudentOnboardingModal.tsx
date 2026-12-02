@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { X, Check, User, Sparkles, BookOpen } from 'lucide-react';
+import { X, Check, User, Sparkles, BookOpen, ShieldCheck, AlertCircle } from 'lucide-react';
 import {
   StudentProfile,
   EducationLevelConfig,
@@ -10,7 +10,7 @@ import {
 import { EDUCATION_LEVELS, ALL_BOARDS, BSC_STUDY_TYPES } from '../data/educationData';
 import { STATE_WISE_DEGREE_UNIVERSITIES, ALL_DEGREE_STATES } from '../data/degreeStateUniversities';
 import { getIntermediateBranchesForBoard } from '../data/stateIntermediateStreams';
-import { storageService } from '../services/storageService';
+import { storageService, validateStudentAge } from '../services/storageService';
 
 interface StudentOnboardingModalProps {
   isOpen: boolean;
@@ -267,10 +267,15 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
   const [customInterest, setCustomInterest] = useState('');
   const [careerGoals, setCareerGoals] = useState(initialProfile?.careerGoals || '');
   const [email, setEmail] = useState(initialProfile?.email || '');
+  const [ageInput, setAgeInput] = useState<string>(
+    typeof initialProfile?.age === 'number' ? String(initialProfile.age) : ''
+  );
+  const [ageError, setAgeError] = useState<string | null>(null);
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteOption, setDeleteOption] = useState<'all' | 'keep_progress'>('all');
   const [confirmStep, setConfirmStep] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Conditional Law State
   const [previousQualification, setPreviousQualification] = useState(initialProfile?.previousQualification || '');
@@ -345,6 +350,8 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
 
     setName(initialProfile?.name || '');
     setEmail(initialProfile?.email || '');
+    setAgeInput(typeof initialProfile?.age === 'number' ? String(initialProfile.age) : '');
+    setAgeError(null);
     setEducationLevel(resolvedLevel);
     setBoardOrUniversity(initialProfile?.boardOrUniversity || '');
     setClassOrDegree(resolvedDegree);
@@ -361,6 +368,7 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
     setCareerGoals(initialProfile?.careerGoals || '');
     setShowDeleteModal(false);
     setConfirmStep(false);
+    setIsDeleting(false);
 
     const savedPrevQual = initialProfile?.previousQualification || '';
     const isPrevQualCustom = Boolean(savedPrevQual && !PREVIOUS_BACHELOR_DEGREES.includes(savedPrevQual));
@@ -735,9 +743,19 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
     }
   };
 
+  const parsedAgeCheck = useMemo(() => validateStudentAge(ageInput), [ageInput]);
+  const isEnteredMinor = Boolean(parsedAgeCheck.valid && typeof parsedAgeCheck.age === 'number' && parsedAgeCheck.age < 18);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+
+    const ageValidation = validateStudentAge(ageInput);
+    if (!ageValidation.valid) {
+      setAgeError(ageValidation.error || 'Please enter a valid age between 5 and 100.');
+      return;
+    }
+    setAgeError(null);
 
     const finalPrevQual = is3YearLLB
       ? (isCustomPrevQual ? customPrevQual.trim() : previousQualification) || undefined
@@ -760,6 +778,7 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
     const updatedProfile: StudentProfile = {
       id: initialProfile?.id || `student-${Date.now()}`,
       name: name.trim(),
+      age: ageValidation.age,
       educationLevel,
       boardOrUniversity,
       classOrDegree: cleanDegree,
@@ -822,7 +841,7 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
               1. Your Details &amp; Contact
             </h3>
             
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label className="block text-xs font-bold text-[#2D2226] mb-1">
                   Student Name or Nickname *
@@ -832,9 +851,41 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Rahul Sharma, Ananya, or Nickname"
+                  placeholder="e.g. Rahul, Ananya, or Nickname"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-[#D5A3AE]/60 bg-white text-sm text-[#2D2226] focus:outline-none focus:ring-2 focus:ring-[#722F45]"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#2D2226] mb-1">
+                  Age (Years, Optional)
+                </label>
+                <input
+                  type="number"
+                  min={5}
+                  max={100}
+                  step={1}
+                  inputMode="numeric"
+                  value={ageInput}
+                  onChange={(e) => {
+                    setAgeInput(e.target.value);
+                    if (ageError) setAgeError(null);
+                  }}
+                  placeholder="e.g. 16 or 20"
+                  className={`w-full px-3.5 py-2.5 rounded-xl border bg-white text-sm text-[#2D2226] focus:outline-none focus:ring-2 focus:ring-[#722F45] ${
+                    ageError ? 'border-red-500' : 'border-[#D5A3AE]/60'
+                  }`}
+                />
+                {ageError ? (
+                  <p className="text-[11px] text-red-700 font-semibold mt-1 flex items-center gap-1">
+                    <AlertCircle className="w-3 h-3 shrink-0" />
+                    <span>{ageError}</span>
+                  </p>
+                ) : (
+                  <p className="text-[10px] text-[#6C555C] mt-1">
+                    Age in years only (no date of birth needed).
+                  </p>
+                )}
               </div>
 
               <div>
@@ -845,11 +896,29 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="student@example.com (Optional)"
+                  placeholder={isEnteredMinor ? 'Optional (not needed for under 18)' : 'student@example.com (Optional)'}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-[#D5A3AE]/60 bg-white text-sm text-[#2D2226] focus:outline-none focus:ring-2 focus:ring-[#722F45]"
                 />
               </div>
             </div>
+
+            {isEnteredMinor ? (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-start gap-2.5 text-xs text-emerald-950">
+                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-bold text-emerald-900">
+                    Under-18 Privacy Safeguard Active
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-emerald-900">
+                    Using a first name or nickname is recommended, and email is optional. Your name, email, and age stay stored locally in this browser and are not sent to AI mentors or voice coaches.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <p className="text-[11px] text-[#6C555C]">
+                Your profile is saved locally in this browser (no account password required). Email and age are optional and are never sent to AI chat services.
+              </p>
+            )}
           </div>
 
           {/* Section: Academic Hierarchy & Qualification */}
@@ -1562,17 +1631,21 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
+                      disabled={isDeleting}
+                      onClick={async () => {
+                        setIsDeleting(true);
+                        const sid = initialProfile?.id;
                         if (deleteOption === 'all') {
-                          storageService.deleteAllData();
+                          storageService.deleteStudentData(sid, 'all');
+                          await storageService.deleteServerStudentData(sid);
                         } else {
-                          storageService.keepProgressDeleteProfile();
+                          storageService.deleteStudentData(sid, 'keep_progress');
                         }
                         window.location.reload();
                       }}
-                      className="px-5 py-2 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer shadow-md"
+                      className="px-5 py-2 rounded-xl bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white text-xs font-bold cursor-pointer shadow-md"
                     >
-                      Confirm &amp; Delete
+                      {isDeleting ? 'Deleting...' : 'Confirm & Delete'}
                     </button>
                   </div>
                 </>

@@ -511,10 +511,8 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
     };
     timestamp: string;
   }>>(() => {
-    try {
-      const saved = localStorage.getItem('pathfinder_english_coach_messages');
-      if (saved) return JSON.parse(saved);
-    } catch {}
+    const saved = storageService.getMpcLearningState()?.englishCoachMessages;
+    if (Array.isArray(saved) && saved.length > 0) return saved;
     return [
       {
         id: 'msg_1',
@@ -562,9 +560,10 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
 
     const updated = [...coachMessages, studentMsg, aiMsg];
     setCoachMessages(updated);
-    try {
-      localStorage.setItem('pathfinder_english_coach_messages', JSON.stringify(updated));
-    } catch {}
+    storageService.saveMpcLearningState({
+      englishCoachMessages: updated,
+      quizScores
+    });
 
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -598,12 +597,7 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({});
   const [showQuizExplanations, setShowQuizExplanations] = useState<Record<string, boolean>>({});
   const [quizScores, setQuizScores] = useState<Record<string, number>>(() => {
-    try {
-      const saved = localStorage.getItem('pathfinder_mpc_quiz_scores');
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
+    return storageService.getMpcLearningState()?.quizScores || {};
   });
 
   // Practice Zone State: Hint and Explanation Toggles
@@ -1118,11 +1112,10 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
     );
     const updatedScores = { ...quizScores, [quizScoreKey]: exactScore };
     setQuizScores(updatedScores);
-    try {
-      localStorage.setItem('pathfinder_mpc_quiz_scores', JSON.stringify(updatedScores));
-    } catch {
-      // ignore
-    }
+    storageService.saveMpcLearningState({
+      englishCoachMessages: coachMessages,
+      quizScores: updatedScores
+    });
   };
 
   // Reset Chapter / Topic Quiz
@@ -1131,11 +1124,10 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
     setShowQuizExplanations({});
     const updatedScores = { ...quizScores, [quizScoreKey]: 0 };
     setQuizScores(updatedScores);
-    try {
-      localStorage.setItem('pathfinder_mpc_quiz_scores', JSON.stringify(updatedScores));
-    } catch {
-      // ignore
-    }
+    storageService.saveMpcLearningState({
+      englishCoachMessages: coachMessages,
+      quizScores: updatedScores
+    });
   };
 
   return (

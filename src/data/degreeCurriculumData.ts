@@ -294,64 +294,188 @@ export function resolveDegreeCurriculum(params: {
   };
 }
 
+export function inferDegreeDomainFromCourse(courseId: string, subjectName = ''): DegreeDomain {
+  const s = `${courseId} ${subjectName}`.toLowerCase();
+  if (s.includes('law') || courseId.includes('llb')) return 'law';
+  if (
+    s.includes('information technology') ||
+    s.includes('programming') ||
+    s.includes('data structure') ||
+    s.includes('rdbms') ||
+    s.includes('database') ||
+    s.includes('operating system') ||
+    s.includes('software') ||
+    s.includes('network') ||
+    s.includes('web tech') ||
+    courseId === 'ug_bca'
+  ) {
+    return 'cs_tech';
+  }
+  if (courseId === 'ug_bcom' || courseId === 'ug_bba') return 'commerce_mgmt';
+  if (courseId === 'ug_btech') return 'engineering';
+  if (courseId === 'ug_medical_healthcare') return 'life_science_medical';
+  if (courseId === 'ug_ba') return 'arts_humanities';
+  if (s.includes('biology') || s.includes('botany') || s.includes('zoology') || s.includes('biotech') || s.includes('microbiology')) {
+    return 'life_science_medical';
+  }
+  return 'science_math';
+}
+
+export function findMatchingCuratedTopicForSubject(
+  subjectName: string,
+  courseId: string
+): DegreeTopicRecord | null {
+  const cleanSubj = subjectName
+    .toLowerCase()
+    .replace(/\b(dsc|dse|aecc|sec|ge|mjr|pr|aec|vec|vsc)[-\s]*\d*[a-z]?\b[:\-]*/gi, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleanSubj || cleanSubj.length < 3) return null;
+
+  const domainHint = inferDegreeDomainFromCourse(courseId, subjectName);
+
+  // Strict subject matching: never return a topic from an unrelated subject
+  const stopWords = new Set(['and', 'the', 'of', 'in', 'for', 'to', 'with', 'part', 'paper', 'basics', 'fundamentals', 'introduction', 'principles', 'theory', 'practice', 'course', 'first', 'second', 'language']);
+  const subjTokens = cleanSubj.split(' ').filter((w) => w.length >= 3 && !stopWords.has(w) && !/^[ivx0-9]+$/.test(w));
+
+  if (subjTokens.length === 0) return null;
+
+  let best: { topic: DegreeTopicRecord; score: number } | null = null;
+  for (const topic of ALL_DEGREE_TOPICS) {
+    const tSubj = topic.subjectName.toLowerCase();
+    const tTitle = topic.title.toLowerCase();
+    let score = 0;
+
+    if (tSubj === cleanSubj) score += 50;
+    else if (cleanSubj.includes(tSubj) || tSubj.includes(cleanSubj)) score += 35;
+
+    let tokenHits = 0;
+    for (const tk of subjTokens) {
+      if (tSubj.includes(tk)) {
+        score += 14;
+        tokenHits++;
+      } else if (tTitle.includes(tk)) {
+        score += 7;
+        tokenHits++;
+      }
+    }
+
+    // Specific academic synonym alignment (e.g. "Accountancy and Financial Management" -> Financial Accounting)
+    if (
+      (cleanSubj.includes('business organization') || cleanSubj.includes('management principles') || cleanSubj.includes('principles of management')) &&
+      topic.id === 'cm_principles_mgmt'
+    ) {
+      score += 45;
+    }
+    if (
+      (cleanSubj.includes('financial accounting') ||
+        cleanSubj.includes('accountancy') ||
+        cleanSubj.includes('book keeping')) &&
+      topic.id === 'cm_financial_accounting'
+    ) {
+      score += 60;
+    }
+    if (
+      cleanSubj.includes('accountancy') &&
+      topic.id === 'cm_corporate_finance'
+    ) {
+      score -= 40;
+    }
+
+    if (topic.domain === domainHint) score += 5;
+
+    if (tokenHits > 0 && score >= 20 && (!best || score > best.score)) {
+      best = { topic, score };
+    }
+  }
+
+  return best ? best.topic : null;
+}
+
 export function buildDegreeYouTubeResources(params: {
   topicTitle: string;
   subjectName: string;
   domain: DegreeDomain;
   regionalLanguage: string;
+  chapterTitle?: string;
+  bookTitle?: string;
 }): DegreeYouTubeResource[] {
-  const { topicTitle, subjectName, domain, regionalLanguage } = params;
-  const cleanTopic = topicTitle.replace(/[:()&/]/g, ' ').replace(/\s+/g, ' ').trim();
-  const shortTopic = cleanTopic.split(' ').slice(0, 6).join(' ');
+  const { topicTitle, subjectName, domain, regionalLanguage, chapterTitle, bookTitle } = params;
+  const focusPhrase = (chapterTitle || topicTitle || subjectName)
+    .replace(/^(unit|module|chapter)\s*[ivx0-9]+[:.\-\s]*/i, '')
+    .replace(/[:()&/]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const shortTopic = focusPhrase.split(' ').slice(0, 6).join(' ');
+  const cleanSubject = subjectName
+    .replace(/^(dsc|dse|aecc|sec|ge|mjr|pr)[-\s]*\d*[a-z]?[:.\-\s]*/i, '')
+    .replace(/[:()&/]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const bookHint = bookTitle ? ` ${bookTitle.split(' ').slice(0, 3).join(' ')}` : '';
   const resources: DegreeYouTubeResource[] = [];
 
-  const isHindiPrimary = regionalLanguage.toLowerCase() === 'hindi';
+  const hasValidRegional = Boolean(regionalLanguage && regionalLanguage.trim());
+  const isHindiPrimary = hasValidRegional && regionalLanguage.toLowerCase() === 'hindi';
 
-  // Priority 1: Selected State's Regional Language (when non-Hindi; if Hindi, Priority 1 is Hindi)
-  if (!isHindiPrimary) {
+  // Priority 1: Selected State's Regional Language (when selected and non-Hindi)
+  if (hasValidRegional && !isHindiPrimary) {
     resources.push({
       id: 'yt_regional_primary',
       title: `${shortTopic} — ${regionalLanguage} Explanation Search`,
       channelOrQuery: `YouTube Search (${regionalLanguage} Lectures)`,
-      url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${shortTopic} ${subjectName} in ${regionalLanguage}`)}`,
+      url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${cleanSubject} ${shortTopic} in ${regionalLanguage}`)}`,
       language: regionalLanguage,
       priorityTier: 1,
       resourceType: 'topic_search',
       verificationLabel: 'Search results – video not individually verified',
-      description: `Regional-language (${regionalLanguage}) YouTube search for "${shortTopic}" prioritized for your selected state.`
+      description: `Regional-language (${regionalLanguage}) YouTube search for "${shortTopic}" in ${cleanSubject}.`
     });
   }
 
-  // Domain-matched Educator Searches & Official Channels (STRICTLY matched by domain)
+  // Domain-matched Educator Searches & Official Channels (Explicit English + Hindi coverage)
   if (domain === 'commerce_mgmt') {
     resources.push(
+      {
+        id: 'yt_cm_english_search',
+        title: `${shortTopic} — English UG Lecture Search`,
+        channelOrQuery: `English ${cleanSubject} Lectures`,
+        url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${cleanSubject} ${shortTopic}${bookHint} lecture in English`)}`,
+        language: 'English',
+        priorityTier: 2,
+        resourceType: 'topic_search',
+        verificationLabel: 'Search results – video not individually verified',
+        description: `English YouTube lecture search specifically for "${shortTopic}" (${cleanSubject}).`
+      },
+      {
+        id: 'yt_cm_amc_search',
+        title: `${shortTopic} — Hindi Lecture Search (Accounting MasterClass / Commerce)`,
+        channelOrQuery: 'Accounting MasterClass / Commerce Wallah',
+        url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${cleanSubject} ${shortTopic} in Hindi`)}`,
+        language: 'Hindi',
+        priorityTier: isHindiPrimary ? 1 : 2,
+        resourceType: 'topic_search',
+        verificationLabel: 'Search results – video not individually verified',
+        description: `Hindi undergraduate Commerce & Management lecture search for "${shortTopic}".`
+      },
       {
         id: 'yt_cm_devika_search',
         title: `${shortTopic} — Devika's Commerce & Management Academy (Search)`,
         channelOrQuery: "Devika's Commerce & Management Academy",
-        url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`Devika Commerce Management ${shortTopic}`)}`,
+        url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`Devika Commerce Management ${cleanSubject} ${shortTopic}`)}`,
         language: 'English / Hindi',
-        priorityTier: 2,
+        priorityTier: 3,
         resourceType: 'topic_search',
         verificationLabel: 'Search results – video not individually verified',
         description: `Topic search on Devika's Commerce & Management Academy for BBA/B.Com concepts.`
       },
       {
-        id: 'yt_cm_amc_search',
-        title: `${shortTopic} — Accounting MasterClass (Hindi Search)`,
-        channelOrQuery: 'Accounting MasterClass',
-        url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`Accounting MasterClass ${shortTopic}`)}`,
-        language: 'Hindi',
-        priorityTier: isHindiPrimary ? 1 : 2,
-        resourceType: 'topic_search',
-        verificationLabel: 'Search results – video not individually verified',
-        description: 'Hindi undergraduate Commerce, Accounting, and Management lecture search.'
-      },
-      {
         id: 'yt_cm_hashim_search',
         title: `${shortTopic} — Hashim Ali Khan Commerce Lectures (Search)`,
         channelOrQuery: 'Hashim Ali Khan',
-        url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`Hashim Ali Khan ${shortTopic}`)}`,
+        url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`Hashim Ali Khan ${cleanSubject} ${shortTopic}`)}`,
         language: 'English / Hindi',
         priorityTier: 3,
         resourceType: 'topic_search',

@@ -140,17 +140,19 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
     const found = STATE_WISE_DEGREE_UNIVERSITIES.find((s) =>
       profile?.boardOrUniversity ? s.universities.includes(profile.boardOrUniversity) : false
     );
-    return found?.state || 'Telangana';
+    return found?.state || '';
   });
   const [selectedDegreeUniversity, setSelectedDegreeUniversity] = useState<string>(() => {
+    if (!profile?.boardOrUniversity) return '';
+    const stateMatch = profile?.state || STATE_WISE_DEGREE_UNIVERSITIES.find((s) =>
+      s.universities.includes(profile.boardOrUniversity || '')
+    )?.state;
     const univList =
-      STATE_WISE_DEGREE_UNIVERSITIES.find(
-        (s) => s.state === (profile?.state || 'Telangana')
-      )?.universities || [];
-    if (profile?.boardOrUniversity && univList.includes(profile.boardOrUniversity)) {
+      STATE_WISE_DEGREE_UNIVERSITIES.find((s) => s.state === stateMatch)?.universities || [];
+    if (univList.includes(profile.boardOrUniversity)) {
       return profile.boardOrUniversity;
     }
-    return univList[0] || 'Osmania University';
+    return profile.boardOrUniversity;
   });
   const [selectedSemester, setSelectedSemester] = useState<string>(profile?.semester || 'Semester 1');
   const [selectedStudyType, setSelectedStudyType] = useState<string>(profile?.studyType || 'B.Sc. Honours');
@@ -490,8 +492,8 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
       (/\bb\.?\s*sc\b|\bbachelor of science\b/i.test(targetCourseTitle) &&
         !/b\.?\s*sc\.?\s*ll\.?\s*b/i.test(targetCourseTitle));
 
-    const effectiveBoardOrUniv = isUniv ? selectedDegreeUniversity : selectedBoard;
-    const effectiveState = isUniv ? selectedDegreeState : selectedStateOption.state;
+    const effectiveBoardOrUniv = isUniv ? (selectedDegreeUniversity || 'University (Pending Selection)') : selectedBoard;
+    const effectiveState = isUniv ? (selectedDegreeState || 'India') : selectedStateOption.state;
 
     onSetAsProfile(
       override?.specTitle || currentSpecialization?.title || '',
@@ -510,7 +512,7 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
     );
 
     setPathwaySaveMessage(
-      `Applied "${override?.specTitle || currentSpecialization?.title}" (${isUniv ? `${selectedDegreeUniversity}, ${selectedDegreeState}` : selectedStateOption.shortLabel}) to your Student Profile!`
+      `Applied "${override?.specTitle || currentSpecialization?.title}" (${isUniv ? `${effectiveBoardOrUniv}, ${effectiveState}` : selectedStateOption.shortLabel}) to your Student Profile!`
     );
     setTimeout(() => setPathwaySaveMessage(null), 5000);
   };
@@ -782,6 +784,8 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
       ) : activeSectionView === 'degreeHub' ? (
         <DegreeLearningHub
           profile={profile}
+          syncedState={selectedLevelId === 'undergraduate' ? selectedDegreeState : undefined}
+          syncedUniversity={selectedLevelId === 'undergraduate' ? selectedDegreeUniversity : undefined}
           syncedCourseId={selectedLevelId === 'undergraduate' ? currentCourse?.id : undefined}
           syncedBranchId={selectedLevelId === 'undergraduate' ? currentBranch?.id : undefined}
           syncedSpecId={selectedLevelId === 'undergraduate' ? currentSpecialization?.id : undefined}
@@ -1006,11 +1010,11 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
                 onChange={(e) => {
                   const st = e.target.value;
                   setSelectedDegreeState(st);
-                  const univs = STATE_WISE_DEGREE_UNIVERSITIES.find((s) => s.state === st)?.universities || [];
-                  setSelectedDegreeUniversity(univs[0] || 'State University');
+                  setSelectedDegreeUniversity('');
                 }}
                 className="w-full px-3 py-2 rounded-xl border border-[#D5A3AE]/70 bg-[#E8D5C4] text-xs font-semibold text-[#2D2226] focus:outline-none focus:ring-2 focus:ring-[#722F45]"
               >
+                <option value="">-- Select State (All 28 States) --</option>
                 {ALL_DEGREE_STATES.map((st) => (
                   <option key={st} value={st}>
                     {st}
@@ -1235,11 +1239,11 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
                       onChange={(e) => {
                         const st = e.target.value;
                         setSelectedDegreeState(st);
-                        const univs = STATE_WISE_DEGREE_UNIVERSITIES.find((s) => s.state === st)?.universities || [];
-                        setSelectedDegreeUniversity(univs[0] || 'State University');
+                        setSelectedDegreeUniversity('');
                       }}
                       className="w-full px-3 py-1.5 rounded-lg border border-[#D5A3AE]/60 bg-white text-xs text-[#2D2226]"
                     >
+                      <option value="">-- Select State (All 28 States) --</option>
                       {ALL_DEGREE_STATES.map((st) => (
                         <option key={st} value={st}>{st}</option>
                       ))}
@@ -1252,12 +1256,16 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
                     <select
                       value={selectedDegreeUniversity}
                       onChange={(e) => setSelectedDegreeUniversity(e.target.value)}
-                      className="w-full px-3 py-1.5 rounded-lg border border-[#D5A3AE]/60 bg-white text-xs text-[#2D2226]"
+                      disabled={!selectedDegreeState}
+                      className="w-full px-3 py-1.5 rounded-lg border border-[#D5A3AE]/60 bg-white disabled:opacity-60 text-xs text-[#2D2226]"
                     >
+                      <option value="">{selectedDegreeState ? '-- Select University --' : '-- Select State First --'}</option>
                       {degreeStateUniversities.map((u) => (
                         <option key={u} value={u}>{u}</option>
                       ))}
-                      <option value="Autonomous / Deemed University">Autonomous / Deemed University</option>
+                      {selectedDegreeState && (
+                        <option value="Autonomous / Deemed University">Autonomous / Deemed University</option>
+                      )}
                     </select>
                   </div>
                 </div>

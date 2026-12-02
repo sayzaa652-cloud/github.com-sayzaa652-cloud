@@ -109,6 +109,7 @@ export const MentorPortal: React.FC<MentorPortalProps> = ({
     setIsTyping(true);
 
     try {
+      const safeCtx = storageService.getSafeAiStudentContext(profile, assessmentResults);
       const response = await fetch('/api/mentor', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -120,12 +121,12 @@ export const MentorPortal: React.FC<MentorPortalProps> = ({
             sender: m.sender,
             text: m.text
           })),
-          studentName: profile?.name || 'Student',
+          studentName: safeCtx?.name || 'Student',
           subject: profile?.specialization || '',
           studentContext: {
-            studentName: profile?.name || '',
-            educationLevel: profile?.educationLevel || '',
-            specialization: profile?.specialization || '',
+            studentName: safeCtx?.name || '',
+            educationLevel: safeCtx?.educationLevel || '',
+            specialization: safeCtx?.specialization || '',
             assessmentCount: assessmentResults.length
           }
         })

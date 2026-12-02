@@ -819,10 +819,16 @@ export const STATE_WISE_DEGREE_UNIVERSITIES: StateUniversities[] = DEGREE_STATES
 
 export const ALL_DEGREE_STATES = DEGREE_STATES_28_METADATA.map((s) => s.state);
 
-export function getDegreeStateMetadata(stateName: string): DegreeStateMetadata {
+export function findDegreeStateMetadata(stateName: string | undefined | null): DegreeStateMetadata | null {
+  if (!stateName || !stateName.trim()) return null;
   const lower = stateName.toLowerCase().trim();
+  return DEGREE_STATES_28_METADATA.find((s) => s.state.toLowerCase() === lower) || null;
+}
+
+export function getDegreeStateMetadata(stateName: string): DegreeStateMetadata {
   return (
-    DEGREE_STATES_28_METADATA.find((s) => s.state.toLowerCase() === lower) ||
-    DEGREE_STATES_28_METADATA.find((s) => s.state === 'Telangana')!
+    findDegreeStateMetadata(stateName) ||
+    DEGREE_STATES_28_METADATA[0]
   );
 }
+

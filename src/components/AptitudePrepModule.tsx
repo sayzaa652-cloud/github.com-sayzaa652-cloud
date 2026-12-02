@@ -151,11 +151,15 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
   const [selectedRole, setSelectedRole] = useState<string>('');
   const [customRole, setCustomRole] = useState<string>('');
   const [jobDescription, setJobDescription] = useState<string>('');
-  const [suggestedSkills, setSuggestedSkills] = useState<string[]>([]);
+  const [suggestedSkills, setSuggestedSkills] = useState<string[]>(() => {
+    return storageService.getCvProfileData(studentId).cvSkills;
+  });
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
   const [cvSuggestedRoles, setCvSuggestedRoles] = useState<string[]>([]);
   const [customSkillInput, setCustomSkillInput] = useState<string>('');
-  const [cvFileName, setCvFileName] = useState<string>('');
+  const [cvFileName, setCvFileName] = useState<string>(() => {
+    return storageService.getCvProfileData(studentId).cvFileName;
+  });
   const [isExtractingCv, setIsExtractingCv] = useState<boolean>(false);
   const [isSuggestingJd, setIsSuggestingJd] = useState<boolean>(false);
   const [cvExtractStatus, setCvExtractStatus] = useState<string | null>(null);
@@ -517,6 +521,7 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
       if (newSkills.length > 0) {
         setSuggestedSkills((prev) => Array.from(new Set([...prev, ...newSkills])).slice(0, 24));
       }
+      storageService.saveCvProfileData(file.name, newSkills, studentId);
       if (Array.isArray(data.targetRoles) && data.targetRoles.length > 0) {
         setCvSuggestedRoles(data.targetRoles.slice(0, 4));
       }
@@ -1457,6 +1462,7 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
                       setCvExtractStatus(null);
                       setCvExtractError(null);
                       setCvSuggestedRoles([]);
+                      storageService.clearCvProfileData(studentId);
                     }}
                     className="text-[11px] font-bold text-[#6C555C] hover:text-[#722F45] cursor-pointer"
                   >

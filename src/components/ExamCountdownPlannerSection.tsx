@@ -187,6 +187,8 @@ export const ExamCountdownPlannerSection: React.FC<ExamCountdownPlannerSectionPr
         const result = generateExamRevisionRoadmap(
           extractedSubjects,
           nextState.preparationDaysOverride,
+          nextState.dailyStudyHours,
+          nextState.preferredStartTime,
           todayKey
         );
         if (!result.needsPrepDaysInput) {
@@ -407,7 +409,13 @@ export const ExamCountdownPlannerSection: React.FC<ExamCountdownPlannerSectionPr
         ? Math.min(180, Math.round(Number(prepDaysInput)))
         : null;
 
-    const result = generateExamRevisionRoadmap(planState.subjects, parsedOverride, todayKey);
+    const result = generateExamRevisionRoadmap(
+      planState.subjects,
+      parsedOverride,
+      planState.dailyStudyHours,
+      planState.preferredStartTime,
+      todayKey
+    );
     if (result.needsPrepDaysInput) {
       setPlannerNotice(
         'Exam dates are missing or unclear. Please enter how many days you have available for preparation above.'
@@ -516,14 +524,14 @@ export const ExamCountdownPlannerSection: React.FC<ExamCountdownPlannerSectionPr
 
       {/* Exam System / Board & Preparation Days Question Card */}
       <div className="bg-white p-5 rounded-2xl border border-[#E5DEC9] shadow-xs space-y-4">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <div>
             <label className="text-[11px] font-bold text-[#7A6E5D] block mb-1">
               Exam Series / Title (Optional)
             </label>
             <input
               type="text"
-              placeholder="e.g. Final Board Exams, Semester IV Finals, Entrance Prep"
+              placeholder="e.g. Final Board Exams, Semester Finals"
               value={planState.planTitle}
               onChange={(e) => updateState({ planTitle: e.target.value })}
               className="w-full px-3 py-2 text-xs border border-[#E5DEC9] rounded-xl bg-[#FAF6F0]"
@@ -531,37 +539,53 @@ export const ExamCountdownPlannerSection: React.FC<ExamCountdownPlannerSectionPr
           </div>
           <div>
             <label className="text-[11px] font-bold text-[#7A6E5D] block mb-1">
-              Board / University / Exam System (Optional)
+              Daily Study Hours
+            </label>
+            <select
+              value={planState.dailyStudyHours || 5}
+              onChange={(e) => updateState({ dailyStudyHours: Number(e.target.value) || 5 })}
+              className="w-full px-3 py-2 text-xs border border-[#E5DEC9] rounded-xl bg-[#FAF6F0] cursor-pointer font-semibold text-[#722F45]"
+            >
+              <option value={2}>2 Hours / Day</option>
+              <option value={3}>3 Hours / Day</option>
+              <option value={4}>4 Hours / Day</option>
+              <option value={5}>5 Hours / Day (Recommended)</option>
+              <option value={6}>6 Hours / Day</option>
+              <option value={8}>8 Hours / Day (Intensive)</option>
+              <option value={10}>10 Hours / Day (Marathon)</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-[11px] font-bold text-[#7A6E5D] block mb-1">
+              Preferred Start Time
             </label>
             <input
               type="text"
-              placeholder="e.g. CBSE Class 12, ICSE, State Board, B.Tech Semester, University"
-              value={planState.boardOrSystem}
-              onChange={(e) => updateState({ boardOrSystem: e.target.value })}
+              placeholder="e.g. 09:00 AM"
+              value={planState.preferredStartTime || '09:00 AM'}
+              onChange={(e) => updateState({ preferredStartTime: e.target.value })}
               className="w-full px-3 py-2 text-xs border border-[#E5DEC9] rounded-xl bg-[#FAF6F0]"
             />
           </div>
           <div>
             <label className="text-[11px] font-bold text-[#7A6E5D] block mb-1">
-              Available Preparation Days {needsDaysQuestion ? '(Required when dates unclear)' : '(Optional Override)'}
+              Available Prep Days
             </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                min={1}
-                max={180}
-                placeholder={
-                  countdownSummary.daysUntilLastExam !== null
-                    ? `Auto: ${countdownSummary.daysUntilLastExam + 1} days from timetable`
-                    : 'How many days available? e.g. 10'
-                }
-                value={prepDaysInput}
-                onChange={(e) => setPrepDaysInput(e.target.value)}
-                className={`w-full px-3 py-2 text-xs border rounded-xl bg-[#FAF6F0] ${
-                  needsDaysQuestion && !prepDaysInput ? 'border-amber-400 ring-1 ring-amber-300' : 'border-[#E5DEC9]'
-                }`}
-              />
-            </div>
+            <input
+              type="number"
+              min={1}
+              max={180}
+              placeholder={
+                countdownSummary.daysUntilLastExam !== null
+                  ? `Auto: ${countdownSummary.daysUntilLastExam + 1}d`
+                  : 'e.g. 15 days'
+              }
+              value={prepDaysInput}
+              onChange={(e) => setPrepDaysInput(e.target.value)}
+              className={`w-full px-3 py-2 text-xs border rounded-xl bg-[#FAF6F0] ${
+                needsDaysQuestion && !prepDaysInput ? 'border-amber-400 ring-1 ring-amber-300' : 'border-[#E5DEC9]'
+              }`}
+            />
           </div>
         </div>
 
@@ -570,13 +594,11 @@ export const ExamCountdownPlannerSection: React.FC<ExamCountdownPlannerSectionPr
             <AlertCircle className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
             <div>
               <strong className="font-bold block">
-                Some exam dates are missing or unclear — how many days do you have available for preparation?
+                Some exam dates are missing or unclear — specify your available preparation days above.
               </strong>
               <span>
-                {planState.clarificationNote
-                  ? `${planState.clarificationNote} `
-                  : ''}
-                Enter exact exam dates on each subject below, or type your total available preparation days above so we can build an exact day-by-day plan.
+                {planState.clarificationNote ? `${planState.clarificationNote} ` : ''}
+                Enter exact exam dates or specify total preparation days so we can distribute 6, 7 or 8 subjects across your schedule.
               </span>
             </div>
           </div>
@@ -600,7 +622,7 @@ export const ExamCountdownPlannerSection: React.FC<ExamCountdownPlannerSectionPr
             <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E5DEC9]">
               <span className="text-[10px] font-bold uppercase text-[#7A6E5D] block">Subjects Tracked</span>
               <strong className="text-lg font-extrabold text-[#22201F]">
-                {planState.subjects.length}
+                {planState.subjects.length} Subjects
               </strong>
             </div>
             <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E5DEC9]">
@@ -610,9 +632,9 @@ export const ExamCountdownPlannerSection: React.FC<ExamCountdownPlannerSectionPr
               </strong>
             </div>
             <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E5DEC9]">
-              <span className="text-[10px] font-bold uppercase text-[#7A6E5D] block">Daily Targets Done</span>
-              <strong className="text-lg font-extrabold text-[#22201F]">
-                {completedRoadmapActivities}/{totalRoadmapActivities}
+              <span className="text-[10px] font-bold uppercase text-[#7A6E5D] block">Daily Schedule</span>
+              <strong className="text-lg font-extrabold text-[#722F45]">
+                {planState.dailyStudyHours || 5}h / day
               </strong>
             </div>
           </div>
@@ -957,23 +979,30 @@ export const ExamCountdownPlannerSection: React.FC<ExamCountdownPlannerSectionPr
                               {act.completed && <Check className="w-3 h-3" />}
                             </div>
                             <div className="flex-1 min-w-0 space-y-0.5">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span
-                                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                                    act.type === 'Mock Test'
-                                      ? 'bg-purple-50 text-purple-800 border border-purple-200'
-                                      : act.type === 'Practice Questions'
-                                      ? 'bg-sky-50 text-sky-800 border border-sky-200'
-                                      : act.type === 'Revision'
-                                      ? 'bg-amber-50 text-amber-900 border border-amber-200'
-                                      : 'bg-[#FAF4EE] text-[#722F45] border border-[#D5A3AE]/60'
-                                  }`}
-                                >
-                                  {act.type}
-                                </span>
-                                <span className="text-[11px] font-bold text-[#7A6E5D]">
-                                  {act.subjectName}
-                                </span>
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                      act.type === 'Mock Test'
+                                        ? 'bg-purple-50 text-purple-800 border border-purple-200'
+                                        : act.type === 'Practice Questions'
+                                        ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                                        : act.type === 'Revision'
+                                        ? 'bg-amber-50 text-amber-900 border border-amber-200'
+                                        : 'bg-[#FAF4EE] text-[#722F45] border border-[#D5A3AE]/60'
+                                    }`}
+                                  >
+                                    {act.type}
+                                  </span>
+                                  <span className="text-[11px] font-bold text-[#7A6E5D]">
+                                    {act.subjectName}
+                                  </span>
+                                </div>
+                                {act.startTime && act.endTime && (
+                                  <span className="text-[10px] font-semibold text-[#7A6E5D] bg-[#FAF6F0] px-2 py-0.5 rounded border border-[#E5DEC9]">
+                                    {act.startTime} &ndash; {act.endTime} ({act.durationMinutes}m)
+                                  </span>
+                                )}
                               </div>
                               <p
                                 className={`text-xs ${

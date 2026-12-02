@@ -10,6 +10,7 @@ import {
   GraduationCap, Newspaper, BookOpen
 } from 'lucide-react';
 import { StudentProfile, AssessmentResult } from '../types';
+import { storageService } from '../services/storageService';
 
 export type AgentMode = 'student_mentor' | 'news_research';
 
@@ -91,10 +92,14 @@ interface AIChatViewProps {
   assessmentResults?: AssessmentResult[];
 }
 
-const STORAGE_KEY_SESSIONS = 'pathfinder_chat_sessions_v1';
-const STORAGE_KEY_CURRENT_ID = 'pathfinder_chat_current_id_v1';
-const STORAGE_KEY_LANGUAGE = 'pathfinder_chat_lang_v1';
-const STORAGE_KEY_AGENT_MODE = 'pathfinder_chat_agent_mode_v1';
+const createFreshChatSession = (agentType: AgentMode = 'student_mentor'): ChatSession => ({
+  id: 'session-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+  title: 'New Chat',
+  agentType,
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+  messages: []
+});
 
 const PREFERRED_LANGUAGES = [
   { id: 'auto', label: 'Auto (Match My Language)', sttLang: 'en-IN' },
@@ -171,46 +176,32 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
   profile,
   assessmentResults = []
 }) => {
-  // Chat sessions state
+  const activeStudentId = storageService.getOrCreateStudentId(profile);
+  const loadedStudentIdRef = useRef<string>(activeStudentId);
+
   const [sessions, setSessions] = useState<ChatSession[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_SESSIONS);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {
-      console.warn('Failed to parse chat sessions from storage', e);
+    const saved = storageService.getChatState(activeStudentId);
+    if (saved && Array.isArray(saved.sessions) && saved.sessions.length > 0) {
+      return saved.sessions;
     }
-    const initialSession: ChatSession = {
-      id: 'session-' + Date.now(),
-      title: 'New Chat',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      messages: []
-    };
-    return [initialSession];
+    return [createFreshChatSession('student_mentor')];
   });
 
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => {
-    const savedId = localStorage.getItem(STORAGE_KEY_CURRENT_ID);
-    return savedId || sessions[0]?.id || 'session-' + Date.now();
+    const saved = storageService.getChatState(activeStudentId);
+    if (saved?.currentSessionId && saved.sessions?.some((s: any) => s.id === saved.currentSessionId)) {
+      return saved.currentSessionId;
+    }
+    return sessions[0]?.id || 'session-' + Date.now();
   });
 
   const [selectedAgent, setSelectedAgent] = useState<AgentMode>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_AGENT_MODE);
-      if (saved === 'news_research' || saved === 'student_mentor') return saved;
-    } catch {}
-    return 'student_mentor';
+    const saved = storageService.getChatState(activeStudentId)?.selectedAgent;
+    return saved === 'news_research' || saved === 'student_mentor' ? saved : 'student_mentor';
   });
 
   const [preferredLanguage, setPreferredLanguage] = useState<string>(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEY_LANGUAGE) || 'auto';
-    } catch {
-      return 'auto';
-    }
+    return storageService.getChatState(activeStudentId)?.preferredLanguage || 'auto';
   });
 
   // UI state
@@ -267,33 +258,47 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
     sessions[0];
   const currentAgentMode: AgentMode = activeSession?.agentType || selectedAgent || 'student_mentor';
 
-  // Save selected agent mode
+  // Reload scoped chat sessions safely whenever active student profile changes
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_AGENT_MODE, selectedAgent);
-    } catch {
-      // ignore storage errors
-    }
-  }, [selectedAgent]);
+    if (loadedStudentIdRef.current === activeStudentId) return;
+    const saved = storageService.getChatState(activeStudentId);
+    const nextSessions =
+      saved && Array.isArray(saved.sessions) && saved.sessions.length > 0
+        ? saved.sessions
+        : [createFreshChatSession('student_mentor')];
+    const nextCurrentId =
+      saved?.currentSessionId && nextSessions.some((s: any) => s.id === saved.currentSessionId)
+        ? saved.currentSessionId
+        : nextSessions[0].id;
+    const nextAgent: AgentMode =
+      saved?.selectedAgent === 'news_research' || saved?.selectedAgent === 'student_mentor'
+        ? saved.selectedAgent
+        : 'student_mentor';
+    const nextLang = saved?.preferredLanguage || 'auto';
 
-  // Save preferred language
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_LANGUAGE, preferredLanguage);
-    } catch {
-      // ignore storage errors
-    }
-  }, [preferredLanguage]);
+    setSessions(nextSessions);
+    setCurrentSessionId(nextCurrentId);
+    setSelectedAgent(nextAgent);
+    setPreferredLanguage(nextLang);
+    loadedStudentIdRef.current = activeStudentId;
+  }, [activeStudentId]);
 
-  // Save sessions to localStorage
+  // Save scoped chat sessions & settings without overwriting another student's data
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(sessions));
-      localStorage.setItem(STORAGE_KEY_CURRENT_ID, currentSessionId);
-    } catch (e) {
-      console.warn('Failed to save chat sessions', e);
+    if (loadedStudentIdRef.current !== activeStudentId) return;
+    const res = storageService.saveChatState(
+      {
+        sessions,
+        currentSessionId,
+        selectedAgent,
+        preferredLanguage
+      },
+      activeStudentId
+    );
+    if (!res.ok && res.error) {
+      setErrorBanner(res.error);
     }
-  }, [sessions, currentSessionId]);
+  }, [sessions, currentSessionId, selectedAgent, preferredLanguage, activeStudentId]);
 
   // Scroll to bottom on new messages
   useEffect(() => {
@@ -715,26 +720,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
   // Helper: Build Student Context & Serialized Conversation
   // -------------------------------------------------------------
   const buildStudentContextPayload = () =>
-    profile
-      ? {
-          name: profile.name,
-          educationLevel: profile.educationLevel,
-          classOrDegree: profile.classOrDegree || profile.course,
-          streamOrGroup: profile.streamOrGroup,
-          specialization: profile.specialization,
-          yearOfStudy: profile.yearOfStudy,
-          boardOrUniversity: profile.boardOrUniversity,
-          careerGoals: profile.careerGoals,
-          interests: profile.interests,
-          assessmentSummary:
-            assessmentResults.length > 0
-              ? assessmentResults
-                  .slice(0, 3)
-                  .map(r => `${r.assessmentTitle}: ${r.percentage}%`)
-                  .join(', ')
-              : undefined,
-        }
-      : undefined;
+    storageService.getSafeAiStudentContext(profile, assessmentResults);
 
   const serializeMessagesForApi = (msgs: ChatMessage[]) => {
     const clean = msgs.filter(m => !m.isError);

@@ -36,6 +36,7 @@ import {
   Layers,
   GraduationCap,
   Target,
+  Upload,
 } from 'lucide-react';
 import { StudentProfile } from '../types';
 import {
@@ -51,6 +52,7 @@ import {
   CompanyInfo,
 } from '../data/voiceCoachTopics';
 import { AptitudePrepModule } from './AptitudePrepModule';
+import { storageService } from '../services/storageService';
 
 type PracticeMode = 'conversation' | 'grammar' | 'vocabulary' | 'interview';
 type ProficiencyLevel = 'beginner' | 'intermediate' | 'advanced';
@@ -119,6 +121,10 @@ const QUICK_NUDGES = [
   {
     label: 'Ask technical follow-up question',
     prompt: 'Please ask me an insightful technical follow-up question on my selected skills to test my practical understanding.',
+  },
+  {
+    label: 'Ask CV / Resume question',
+    prompt: 'Please ask me a realistic interview question directly about my uploaded CV/resume, projects, work experience, or listed skills.',
   },
   {
     label: 'Correct my sentence',
@@ -211,6 +217,140 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
   const [interviewType, setInterviewType] = useState<InterviewType>('Technical Mock Interview');
   const [showSkillQuestionsPreview, setShowSkillQuestionsPreview] = useState<boolean>(false);
   const [showFeedbackModal, setShowFeedbackModal] = useState<boolean>(false);
+
+  const activeStudentId = storageService.getOrCreateStudentId(profile);
+
+  // CV / Resume state (student-scoped via storageService)
+  const [cvFileName, setCvFileName] = useState<string>(() => {
+    return storageService.getCvProfileData(activeStudentId).cvFileName;
+  });
+  const [cvSkills, setCvSkills] = useState<string[]>(() => {
+    return storageService.getCvProfileData(activeStudentId).cvSkills;
+  });
+  const [isExtractingCv, setIsExtractingCv] = useState<boolean>(false);
+  const [cvExtractStatus, setCvExtractStatus] = useState<string | null>(null);
+  const [cvExtractError, setCvExtractError] = useState<string | null>(null);
+  const cvInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleCvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setCvFileName(file.name);
+    setIsExtractingCv(true);
+    setCvExtractStatus(null);
+    setCvExtractError(null);
+
+    try {
+      if (file.size === 0) {
+        throw new Error('The selected file is empty. Please choose a valid resume file.');
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        throw new Error('Resume file is larger than 10 MB. Please upload a smaller PDF, DOCX, or TXT file.');
+      }
+
+      const lowerName = file.name.toLowerCase();
+      const isText =
+        file.type.startsWith('text/') ||
+        lowerName.endsWith('.txt') ||
+        lowerName.endsWith('.md') ||
+        lowerName.endsWith('.csv');
+
+      let payload: Record<string, string> = { fileName: file.name };
+      if (isText) {
+        const rawText = await file.text();
+        if (!rawText.trim()) {
+          throw new Error('The uploaded text resume is empty.');
+        }
+        payload = { rawText, fileName: file.name };
+      } else {
+        const base64Data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Could not read the uploaded file.'));
+          reader.readAsDataURL(file);
+        });
+        payload = {
+          base64Data,
+          mimeType: file.type || (lowerName.endsWith('.docx')
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : lowerName.endsWith('.doc')
+            ? 'application/msword'
+            : 'application/pdf'),
+          fileName: file.name,
+        };
+      }
+
+      const res = await fetch('/api/aptitude/extract-cv', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not extract skills from the uploaded CV.');
+      }
+
+      const newSkills: string[] = Array.isArray(data.skills) ? data.skills : [];
+      if (newSkills.length > 0) {
+        setCvSkills(newSkills);
+        setSelectedSkills((prev) => Array.from(new Set([...prev, ...newSkills])).slice(0, 24));
+      }
+
+      storageService.saveCvProfileData(file.name, newSkills, activeStudentId);
+
+      if (newSkills.length === 0) {
+        setCvExtractError(
+          'No clear job skills were detected in that file. Try uploading a text-based PDF/DOCX/TXT or select skills below.'
+        );
+      } else {
+        setCvExtractStatus(
+          `Successfully loaded CV "${file.name}" and extracted ${newSkills.length} skill(s) for your interview.`
+        );
+      }
+    } catch (err: any) {
+      setCvExtractError(
+        err?.message || 'Unable to parse CV. Please try a PDF, DOCX, TXT file, or select skills manually.'
+      );
+    } finally {
+      setIsExtractingCv(false);
+      if (cvInputRef.current) {
+        cvInputRef.current.value = '';
+      }
+    }
+  };
+
+  // Synchronize CV data from student-scoped storage, profile, or other sections
+  useEffect(() => {
+    const syncCv = () => {
+      try {
+        const profileAny = profile as any;
+        const storedCv = storageService.getCvProfileData(activeStudentId);
+        const storedName =
+          profileAny?.cvFileName ||
+          profileAny?.resumeFileName ||
+          profileAny?.cvName ||
+          storedCv.cvFileName ||
+          '';
+        let parsedSkills: string[] = [];
+        if (Array.isArray(profileAny?.cvSkills) && profileAny.cvSkills.length > 0) {
+          parsedSkills = profileAny.cvSkills;
+        } else if (Array.isArray(storedCv.cvSkills)) {
+          parsedSkills = storedCv.cvSkills;
+        }
+
+        setCvFileName(storedName);
+        setCvSkills(parsedSkills);
+        if (Array.isArray(parsedSkills) && parsedSkills.length > 0) {
+          setSelectedSkills((prev) => (prev.length === 0 ? parsedSkills.slice(0, 10) : prev));
+        }
+      } catch {}
+    };
+
+    syncCv();
+    window.addEventListener('storage', syncCv);
+    return () => window.removeEventListener('storage', syncCv);
+  }, [profile, activeStudentId, selectedCategory, mode]);
 
   // Company interview specific state (IT & Non-IT / Commerce / Operations / HR / Support)
   const [companySearch, setCompanySearch] = useState<string>('');
@@ -605,10 +745,10 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
             voiceName,
             topic: isInterview
               ? interviewTrack === 'skills'
-                ? `Technical Mock Interview on [${selectedSkills.join(', ')}] (${level.toUpperCase()})`
-                : `${effectiveCompanyName} - ${effectiveRole} (${effectiveDegree}, ${experienceLevel.toUpperCase()})`
+                ? `Technical Mock Interview on [${selectedSkills.join(', ')}] (${level.toUpperCase()})${cvFileName ? ` [CV attached: ${cvFileName}]` : ''}`
+                : `${effectiveCompanyName} - ${effectiveRole} (${effectiveDegree}, ${experienceLevel.toUpperCase()})${cvFileName ? ` [CV attached: ${cvFileName}]` : ''}`
               : topic.trim(),
-            studentName: profile?.name || '',
+            studentName: storageService.isMinorProfile(profile) ? '' : (profile?.name || ''),
             category: selectedCategory,
             company: isInterview && interviewTrack === 'company' ? effectiveCompanyName : undefined,
             jobRole:
@@ -621,6 +761,8 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
             experienceLevel: isInterview ? experienceLevel : undefined,
             interviewType: isInterview ? interviewType : undefined,
             selectedSkills: skillsToSend,
+            cvFileName: cvFileName || undefined,
+            cvSkills: cvSkills && cvSkills.length > 0 ? cvSkills : undefined,
           })
         );
       };
@@ -1133,6 +1275,136 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
                     <Target className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">Aptitude Test</span>
                   </button>
+                </div>
+
+                {/* CV / Resume Section for Interview */}
+                <div className="p-3.5 rounded-2xl bg-[#FAF6F0] border border-[#E8D5C4] space-y-2.5 shadow-2xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[#722F45]">
+                      <FileText className="w-4 h-4 shrink-0" />
+                      <h4 className="text-xs sm:text-sm font-extrabold">Student CV / Resume for Interview</h4>
+                    </div>
+                    {cvFileName ? (
+                      <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md flex items-center gap-1">
+                        <Check className="w-3 h-3 text-emerald-700" />
+                        <span>Ready for Interview</span>
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-semibold text-[#8C7078] bg-white border border-[#D5A3AE]/50 px-2 py-0.5 rounded-md">
+                        Optional
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-[11px] text-[#6C555C] leading-snug">
+                    {cvFileName
+                      ? `CV loaded: "${cvFileName}". The voice interviewer will reference your projects, work experience, and skills during your mock interview.`
+                      : 'Upload your CV/resume (PDF, DOCX, TXT, or Image) so the AI interviewer can ask relevant questions tailored to your actual coursework, projects, and skills.'}
+                  </p>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={cvInputRef}
+                      type="file"
+                      accept=".pdf,.docx,.doc,.txt,.md,.csv,image/*"
+                      onChange={handleCvUpload}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={isSessionActive || isExtractingCv}
+                      onClick={() => cvInputRef.current?.click()}
+                      className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#FAF4EE] border border-[#722F45]/60 text-xs font-bold text-[#722F45] flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shadow-2xs transition-all"
+                    >
+                      {isExtractingCv ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isExtractingCv
+                          ? 'Reading Resume...'
+                          : cvFileName
+                          ? `Replace CV: ${cvFileName}`
+                          : 'Upload CV / Resume'}
+                      </span>
+                    </button>
+
+                    {cvFileName && !isExtractingCv && !isSessionActive && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCvFileName('');
+                          setCvSkills([]);
+                          setCvExtractStatus(null);
+                          setCvExtractError(null);
+                          storageService.clearCvProfileData(activeStudentId);
+                        }}
+                        className="text-[11px] font-bold text-[#6C555C] hover:text-[#722F45] px-2 py-1 rounded-lg border border-[#D5A3AE]/40 hover:bg-white cursor-pointer transition-colors"
+                      >
+                        Clear CV
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Extracted CV Skills Chips */}
+                  {cvSkills.length > 0 && (
+                    <div className="pt-1 space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-bold text-[#4A383E]">
+                          Skills detected from CV ({cvSkills.length}):
+                        </span>
+                        {!isSessionActive && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedSkills((prev) =>
+                                Array.from(new Set([...prev, ...cvSkills])).slice(0, 24)
+                              );
+                            }}
+                            className="text-[10px] text-[#722F45] hover:underline font-bold cursor-pointer"
+                          >
+                            + Add all to interview skills
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {cvSkills.map((sk) => {
+                          const isSelected = selectedSkills.includes(sk);
+                          return (
+                            <span
+                              key={sk}
+                              onClick={() => {
+                                if (!isSessionActive) {
+                                  toggleSkillSelection(sk);
+                                }
+                              }}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer transition-all border ${
+                                isSelected
+                                  ? 'bg-[#722F45] text-white border-[#722F45]'
+                                  : 'bg-white text-[#722F45] border-[#D5A3AE]/70 hover:border-[#722F45]'
+                              }`}
+                              title={isSelected ? 'Included in interview' : 'Click to include in interview'}
+                            >
+                              {isSelected ? '✓ ' : '+ '}
+                              {sk}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {cvExtractStatus && (
+                    <p className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                      {cvExtractStatus}
+                    </p>
+                  )}
+                  {cvExtractError && (
+                    <p className="text-[11px] font-semibold text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                      {cvExtractError}
+                    </p>
+                  )}
                 </div>
 
                 {interviewTrack === 'skills' ? (
@@ -1915,8 +2187,8 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
                 <p className="text-[10px] text-[#6C555C] truncate">
                   {isInterviewActive
                     ? interviewTrack === 'skills'
-                      ? `Technical Mock Interview • Skills: ${selectedSkills.join(', ')} (${level.toUpperCase()})`
-                      : `Company Interview • ${effectiveCompanyName} (${effectiveRole}, ${effectiveDegree})`
+                      ? `Technical Mock Interview • Skills: ${selectedSkills.join(', ')} (${level.toUpperCase()})${cvFileName ? ` • CV: ${cvFileName}` : ''}`
+                      : `Company Interview • ${effectiveCompanyName} (${effectiveRole}, ${effectiveDegree})${cvFileName ? ` • CV: ${cvFileName}` : ''}`
                     : activeCategoryObj?.name || 'Spoken English Practice'}
                 </p>
               </div>
@@ -2011,6 +2283,11 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
                     {interviewTrack === 'company'
                       ? `${effectiveCompanyName} • ${effectiveRole} • ${experienceLevel.toUpperCase()}`
                       : `Interview Type: ${interviewType} • Level: ${level.toUpperCase()}`}
+                    {cvFileName && (
+                      <span className="block text-[10px] text-emerald-800 font-bold mt-1">
+                        ✓ CV Linked: {cvFileName}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>

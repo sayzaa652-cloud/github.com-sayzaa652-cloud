@@ -33,6 +33,7 @@ export interface WeeklyQuizDefinition {
   branchLabel?: string;
   yearSemesterLabel?: string;
   academicYear?: string;
+  semester?: string;
   termKey?: string;
   activeSubjects?: string[];
   curriculumSource?: string;

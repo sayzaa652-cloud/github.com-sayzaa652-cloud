@@ -7,6 +7,7 @@ import {
   resolveStudentAcademicCategory,
   StudentAcademicCategory
 } from '../utils/studentEligibility';
+import { storageService } from './storageService';
 
 export interface AcademicTermInfo {
   termKey: string;
@@ -44,11 +45,6 @@ export interface AcademicCalendarConfig {
   verifiedAcademicYear: string;
   lastDismissedNoticeKey?: string;
 }
-
-const STORAGE_KEYS = {
-  MILESTONES: 'pathfinder_academic_milestones_v1',
-  CALENDAR_CONFIG: 'pathfinder_academic_calendar_config_v1'
-};
 
 // ---------------------------------------------------------------------------
 // 1. DEGREE SEMESTER SUBJECT MAPPINGS (B.Com, BBA, BCA, B.Tech, B.Sc, BA)
@@ -1162,14 +1158,10 @@ export function setStudentExplicitTerm(params: {
 
 export function getProgressionMilestones(studentId?: string): AcademicProgressionMilestone[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.MILESTONES);
-    const parsed: AcademicProgressionMilestone[] = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(parsed)) return [];
-    const sorted = [...parsed].sort(
+    const sorted = [...storageService.getAcademicMilestones(studentId)].sort(
       (a, b) => new Date(b.progressedAt).getTime() - new Date(a.progressedAt).getTime()
     );
-    if (!studentId) return sorted;
-    return sorted.filter((m) => !m.studentId || m.studentId === studentId);
+    return sorted;
   } catch {
     return [];
   }
@@ -1177,9 +1169,7 @@ export function getProgressionMilestones(studentId?: string): AcademicProgressio
 
 export function saveProgressionMilestone(milestone: AcademicProgressionMilestone): void {
   try {
-    const existing = getProgressionMilestones();
-    const updated = [milestone, ...existing.filter((m) => m.id !== milestone.id)].slice(0, 50);
-    localStorage.setItem(STORAGE_KEYS.MILESTONES, JSON.stringify(updated));
+    storageService.saveAcademicMilestone(milestone, milestone.studentId);
   } catch (e) {
     console.error('Failed to save progression milestone', e);
   }
@@ -1191,18 +1181,15 @@ export function saveProgressionMilestone(milestone: AcademicProgressionMilestone
 
 export function getAcademicCalendarConfig(): AcademicCalendarConfig {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.CALENDAR_CONFIG);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          autoReminderEnabled: parsed.autoReminderEnabled !== false,
-          oddSemesterStartMonth: parsed.oddSemesterStartMonth || 7, // July
-          evenSemesterStartMonth: parsed.evenSemesterStartMonth || 1, // January
-          verifiedAcademicYear: parsed.verifiedAcademicYear || '2026–27',
-          lastDismissedNoticeKey: parsed.lastDismissedNoticeKey
-        };
-      }
+    const parsed = storageService.getAcademicCalendarConfig();
+    if (parsed && typeof parsed === 'object') {
+      return {
+        autoReminderEnabled: parsed.autoReminderEnabled !== false,
+        oddSemesterStartMonth: parsed.oddSemesterStartMonth || 7, // July
+        evenSemesterStartMonth: parsed.evenSemesterStartMonth || 1, // January
+        verifiedAcademicYear: parsed.verifiedAcademicYear || '2026–27',
+        lastDismissedNoticeKey: parsed.lastDismissedNoticeKey
+      };
     }
   } catch {
     // fallback
@@ -1218,7 +1205,7 @@ export function getAcademicCalendarConfig(): AcademicCalendarConfig {
 
 export function saveAcademicCalendarConfig(config: AcademicCalendarConfig): void {
   try {
-    localStorage.setItem(STORAGE_KEYS.CALENDAR_CONFIG, JSON.stringify(config));
+    storageService.saveAcademicCalendarConfig(config);
   } catch (e) {
     console.error('Failed to save calendar config', e);
   }

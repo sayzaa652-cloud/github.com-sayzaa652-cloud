@@ -3,10 +3,10 @@ import {
   BookOpen, Download, Upload,
   Printer, RotateCcw, Edit3, Calendar, CheckCircle2,
   Target, TrendingUp, TrendingDown, Minus, ChevronDown, ChevronUp, XCircle,
-  AlertCircle, X, Mail, Check
+  AlertCircle, X, Mail, Check, ShieldCheck, HardDrive, Server, Trash2, Users, Plus
 } from 'lucide-react';
 import { StudentProfile, AssessmentResult, CareerInterestResult, AptitudeTestAttempt } from '../types';
-import { storageService } from '../services/storageService';
+import { storageService, StoredDataInventory, validateStudentAge } from '../services/storageService';
 
 interface ProfileViewProps {
   profile: StudentProfile | null;
@@ -16,6 +16,7 @@ interface ProfileViewProps {
   onRetakeAssessment: (specialization: string) => void;
   onRetakeQuiz: () => void;
   onPortfolioImported?: () => void;
+  onStartNewProfile?: () => void;
 }
 
 interface PendingImportState {
@@ -26,7 +27,9 @@ interface PendingImportState {
     assessmentCount: number;
     aptitudeCount: number;
     reflectionCount: number;
+    extendedItemsCount: number;
     hasProfile: boolean;
+    age?: number;
   };
 }
 
@@ -37,7 +40,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   careerInterest,
   onRetakeAssessment,
   onRetakeQuiz,
-  onPortfolioImported
+  onPortfolioImported,
+  onStartNewProfile
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const studentId = useMemo(() => storageService.getOrCreateStudentId(profile), [profile]);
@@ -47,6 +51,39 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [expandedAttemptId, setExpandedAttemptId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [pendingImport, setPendingImport] = useState<PendingImportState | null>(null);
+  const [inventoryRefreshKey, setInventoryRefreshKey] = useState(0);
+  const [serverSummary, setServerSummary] = useState<{
+    aptitudeAttemptsCount: number;
+    weeklyQuizAttemptsCount: number;
+    projectSubmissionsCount: number;
+  }>({ aptitudeAttemptsCount: 0, weeklyQuizAttemptsCount: 0, projectSubmissionsCount: 0 });
+
+  // Inline age editor state
+  const [isEditingAge, setIsEditingAge] = useState(false);
+  const [inlineAgeInput, setInlineAgeInput] = useState<string>(
+    typeof profile?.age === 'number' ? String(profile.age) : ''
+  );
+  const [inlineAgeError, setInlineAgeError] = useState<string | null>(null);
+
+  // Scoped delete modal state
+  const [showClearModal, setShowClearModal] = useState(false);
+  const [clearMode, setClearMode] = useState<'clear_learning_only' | 'all' | 'keep_progress'>('clear_learning_only');
+  const [alsoDeleteServerData, setAlsoDeleteServerData] = useState(true);
+  const [isClearing, setIsClearing] = useState(false);
+
+  const inventory: StoredDataInventory = useMemo(() => {
+    return storageService.getStoredDataInventory(studentId);
+  }, [studentId, profile, assessmentResults, aptitudeAttempts, inventoryRefreshKey]);
+
+  const savedProfiles = useMemo(() => {
+    return storageService.getSavedProfiles();
+  }, [profile, inventoryRefreshKey]);
+
+  useEffect(() => {
+    setInlineAgeInput(typeof profile?.age === 'number' ? String(profile.age) : '');
+    setInlineAgeError(null);
+    setIsEditingAge(false);
+  }, [profile?.id, profile?.age]);
 
   useEffect(() => {
     let cancelled = false;
@@ -62,10 +99,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       .catch(() => {
         // Use local storage fallback silently
       });
+
+    storageService.fetchServerDataSummary(studentId).then((sum) => {
+      if (!cancelled && sum.ok) {
+        setServerSummary({
+          aptitudeAttemptsCount: sum.aptitudeAttemptsCount,
+          weeklyQuizAttemptsCount: sum.weeklyQuizAttemptsCount,
+          projectSubmissionsCount: sum.projectSubmissionsCount
+        });
+      }
+    });
+
     return () => {
       cancelled = true;
     };
-  }, [studentId]);
+  }, [studentId, inventoryRefreshKey]);
 
   const aptitudeTrend = useMemo(() => {
     if (aptitudeAttempts.length < 2) return null;
@@ -78,13 +126,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   }, [aptitudeAttempts]);
 
   const handleExport = () => {
-    const reflectionsCount = storageService.getStudentReflections().length;
     const hasAnyRecords =
-      Boolean(profile) ||
-      assessmentResults.length > 0 ||
-      aptitudeAttempts.length > 0 ||
-      Boolean(careerInterest) ||
-      reflectionsCount > 0;
+      inventory.hasProfile ||
+      inventory.counts.assessments > 0 ||
+      inventory.counts.aptitudeAttempts > 0 ||
+      inventory.counts.weeklyQuizResults > 0 ||
+      inventory.counts.hasCareerInterest ||
+      inventory.counts.reflections > 0 ||
+      inventory.counts.chatSessions > 0 ||
+      inventory.counts.studyPlanetCourses > 0 ||
+      inventory.counts.studyPlanetTasksAndAssignments > 0 ||
+      inventory.counts.studyPlanetNotes > 0 ||
+      inventory.counts.studyPlanSlots > 0 ||
+      inventory.counts.smartNotes > 0 ||
+      inventory.counts.bookmarks > 0 ||
+      inventory.counts.degreeDiplomaResults > 0 ||
+      inventory.counts.aiReadinessAttempts > 0;
 
     if (!hasAnyRecords) {
       setStatusMessage({
@@ -173,23 +230,111 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   const handleConfirmImport = () => {
     if (!pendingImport) return;
-    const ok = storageService.applyImportedPortfolio(pendingImport.data);
-    if (ok) {
+    const result = storageService.applyImportedPortfolioWithResult(pendingImport.data);
+    if (result.ok) {
       const importedProfile = pendingImport.data.profile as StudentProfile | undefined;
       const nextStudentId = storageService.getOrCreateStudentId(importedProfile || profile);
       setAptitudeAttempts(storageService.getAptitudeAttempts(nextStudentId));
+      setInventoryRefreshKey((k) => k + 1);
       onPortfolioImported?.();
       setPendingImport(null);
       setStatusMessage({
         type: 'success',
-        text: `Imported portfolio for ${pendingImport.summary.studentName}. Dashboard summary updated.`
+        text: `Imported portfolio for ${pendingImport.summary.studentName}. Isolated under student profile without overwriting other local students.`
       });
     } else {
       setPendingImport(null);
       setStatusMessage({
         type: 'error',
-        text: 'Could not save the imported portfolio to browser storage.'
+        text: result.error || 'Could not save the imported portfolio to browser storage. Existing data was restored safely.'
       });
+    }
+  };
+
+  const handleSaveInlineAge = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    const validation = validateStudentAge(inlineAgeInput);
+    if (!validation.valid) {
+      setInlineAgeError(validation.error || 'Enter an age between 5 and 100.');
+      return;
+    }
+    const updated: StudentProfile = {
+      ...profile,
+      age: validation.age,
+      updatedAt: new Date().toISOString()
+    };
+    const res = storageService.saveProfile(updated);
+    if (!res.ok) {
+      setInlineAgeError(res.error || 'Unable to save age update.');
+      return;
+    }
+    setIsEditingAge(false);
+    setInlineAgeError(null);
+    setInventoryRefreshKey((k) => k + 1);
+    onPortfolioImported?.();
+    setStatusMessage({
+      type: 'success',
+      text:
+        validation.age !== undefined
+          ? validation.age < 18
+            ? `Saved age (${validation.age}). Under-18 privacy safeguards are active.`
+            : `Saved age (${validation.age}).`
+          : 'Cleared optional age from your local profile.'
+    });
+  };
+
+  const handleSwitchProfile = (targetId: string) => {
+    const ok = storageService.switchActiveProfile(targetId);
+    if (ok) {
+      setAptitudeAttempts(storageService.getAptitudeAttempts(targetId));
+      setInventoryRefreshKey((k) => k + 1);
+      onPortfolioImported?.();
+      const targetProfile = storageService.getProfile(targetId);
+      setStatusMessage({
+        type: 'success',
+        text: `Switched active workspace to ${targetProfile?.name || targetId}.`
+      });
+    }
+  };
+
+  const handleConfirmClearData = async () => {
+    setIsClearing(true);
+    try {
+      const targetId = studentId;
+      const res = storageService.deleteStudentData(targetId, clearMode);
+      if (!res.ok) {
+        setStatusMessage({
+          type: 'error',
+          text: res.error || 'Unable to clear browser storage cleanly.'
+        });
+        setIsClearing(false);
+        return;
+      }
+
+      let serverNote = '';
+      if ((clearMode === 'all' || clearMode === 'clear_learning_only') && alsoDeleteServerData) {
+        const srv = await storageService.deleteServerStudentData(targetId);
+        serverNote = srv.ok
+          ? ' Server-saved aptitude, quiz, and project submission records for this student ID were also removed.'
+          : ' Local data was cleared, but server records could not be deleted right now.';
+      }
+
+      setShowClearModal(false);
+      setAptitudeAttempts(storageService.getAptitudeAttempts());
+      setInventoryRefreshKey((k) => k + 1);
+      onPortfolioImported?.();
+      setStatusMessage({
+        type: 'success',
+        text:
+          clearMode === 'clear_learning_only'
+            ? `Cleared learning history and notes while keeping ${profile?.name || 'your'} profile.${serverNote}`
+            : clearMode === 'keep_progress'
+            ? 'Removed personal profile details while keeping learning records anonymized.'
+            : `Deleted this student profile and local data without affecting other saved student profiles.${serverNote}`
+      });
+    } finally {
+      setIsClearing(false);
     }
   };
 
@@ -282,6 +427,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 >
                   {profile ? 'Enrolled Student' : 'Onboarding Pending'}
                 </span>
+                {typeof profile?.age === 'number' && (
+                  <span className="text-[10px] uppercase font-bold px-2.5 py-0.5 rounded border bg-white text-[#5A454C] border-[#D5A3AE]/60 shrink-0">
+                    Age {profile.age}
+                  </span>
+                )}
+                {inventory.isMinor && (
+                  <span className="inline-flex items-center gap-1 text-[10px] uppercase font-bold px-2.5 py-0.5 rounded border bg-emerald-50 text-emerald-800 border-emerald-200 shrink-0">
+                    <ShieldCheck className="w-3 h-3" />
+                    Under-18 Privacy Active
+                  </span>
+                )}
               </div>
               <p className="text-xs text-[#5A454C] mt-0.5 break-words">
                 {[
@@ -292,21 +448,67 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   .filter(Boolean)
                   .join(' · ') || 'Complete Student Onboarding to display your academic details'}
               </p>
-              {(profile?.email || profile?.academicYear) && (
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1.5 text-[11px] text-[#6C555C]">
-                  {profile?.email && (
-                    <span className="inline-flex items-center gap-1">
-                      <Mail className="w-3 h-3 text-[#8C4057]" />
-                      {profile.email}
-                    </span>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1.5 text-[11px] text-[#6C555C]">
+                {profile?.email && (
+                  <span className="inline-flex items-center gap-1">
+                    <Mail className="w-3 h-3 text-[#8C4057]" />
+                    {profile.email}
+                  </span>
+                )}
+                {profile?.academicYear && (
+                  <span className="inline-flex items-center gap-1">
+                    <Calendar className="w-3 h-3 text-[#8C4057]" />
+                    Academic Year: {profile.academicYear}
+                  </span>
+                )}
+                {profile && !isEditingAge && (
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingAge(true)}
+                    className="no-print inline-flex items-center gap-1 text-[#722F45] font-semibold hover:underline cursor-pointer"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    <span>{typeof profile.age === 'number' ? 'Update Age' : 'Add Age (Optional)'}</span>
+                  </button>
+                )}
+              </div>
+
+              {profile && isEditingAge && (
+                <form onSubmit={handleSaveInlineAge} className="no-print mt-2.5 flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    min={5}
+                    max={100}
+                    step={1}
+                    value={inlineAgeInput}
+                    onChange={(e) => {
+                      setInlineAgeInput(e.target.value);
+                      if (inlineAgeError) setInlineAgeError(null);
+                    }}
+                    placeholder="Age (5-100)"
+                    className="w-28 px-2.5 py-1 rounded-lg border border-[#D5A3AE] bg-white text-xs text-[#2D2226] focus:outline-none focus:ring-2 focus:ring-[#722F45]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2.5 py-1 rounded-lg bg-[#722F45] text-white text-xs font-bold hover:bg-[#5C2436] cursor-pointer"
+                  >
+                    Save Age
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingAge(false);
+                      setInlineAgeInput(typeof profile.age === 'number' ? String(profile.age) : '');
+                      setInlineAgeError(null);
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-[#D5A3AE] bg-white text-xs font-semibold text-[#5A454C] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  {inlineAgeError && (
+                    <span className="text-[11px] font-semibold text-red-700 w-full">{inlineAgeError}</span>
                   )}
-                  {profile?.academicYear && (
-                    <span className="inline-flex items-center gap-1">
-                      <Calendar className="w-3 h-3 text-[#8C4057]" />
-                      Academic Year: {profile.academicYear}
-                    </span>
-                  )}
-                </div>
+                </form>
               )}
             </div>
           </div>
@@ -898,6 +1100,298 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         );
       })()}
 
+      {/* Data Storage, Privacy & Student Control */}
+      <div className="no-print bg-[#FFF9F2] rounded-2xl border border-[#D5A3AE]/60 p-5 sm:p-8 shadow-xs space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#D5A3AE]/40">
+          <div>
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[#722F45]" />
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#8C4057]">
+                Student Data Control &amp; Transparency
+              </span>
+            </div>
+            <h2 className="text-xl font-bold text-[#722F45] font-serif-accent mt-0.5">
+              Where Your Data Is Stored &amp; Privacy Controls
+            </h2>
+            <p className="text-xs text-[#5A454C] mt-0.5">
+              Inspect saved records for <strong className="text-[#722F45]">{inventory.profileName}</strong>, switch local profiles, export backups, or clear your data safely.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleExport}
+              className="px-3.5 py-2 rounded-xl border border-[#D5A3AE] bg-[#F9ECE0] hover:bg-[#D5A3AE]/30 text-[#722F45] text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export All Data</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="px-3.5 py-2 rounded-xl border border-[#D5A3AE] bg-white hover:bg-[#F9ECE0] text-[#722F45] text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Import Backup</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setClearMode('clear_learning_only');
+                setAlsoDeleteServerData(true);
+                setShowClearModal(true);
+              }}
+              className="px-3.5 py-2 rounded-xl border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear / Delete Data</span>
+            </button>
+          </div>
+        </div>
+
+        {inventory.storageWarning && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-900">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <span>{inventory.storageWarning}</span>
+          </div>
+        )}
+
+        {/* Saved Student Profiles on this Browser */}
+        {(savedProfiles.length > 1 || onStartNewProfile) && (
+          <div className="p-4 rounded-xl bg-[#F9ECE0] border border-[#D5A3AE]/50 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#722F45]">
+                <Users className="w-4 h-4" />
+                <span>Saved Local Student Profiles ({savedProfiles.length})</span>
+              </div>
+              {onStartNewProfile && (
+                <button
+                  type="button"
+                  onClick={onStartNewProfile}
+                  className="px-3 py-1.5 rounded-lg bg-[#722F45] hover:bg-[#5C2436] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add Another Student Profile</span>
+                </button>
+              )}
+            </div>
+            {savedProfiles.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {savedProfiles.map((sp) => {
+                  const isActive = sp.id === studentId;
+                  return (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      onClick={() => !isActive && handleSwitchProfile(sp.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                        isActive
+                          ? 'bg-[#722F45] text-white border-[#722F45]'
+                          : 'bg-white text-[#2D2226] border-[#D5A3AE] hover:border-[#722F45] cursor-pointer'
+                      }`}
+                    >
+                      {sp.name}
+                      {typeof sp.age === 'number' ? ` (${sp.age}y)` : ''}
+                      {isActive ? ' · Active' : ''}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <p className="text-[11px] text-[#5A454C]">
+              Each student profile stores assessments, roadmaps, notes, study plans, and chat sessions in a separate student-scoped workspace on this browser so profiles do not overwrite each other.
+            </p>
+          </div>
+        )}
+
+        {/* Storage Locations Comparison */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="p-4 rounded-xl bg-[#F9ECE0] border border-[#D5A3AE]/50 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-bold text-[#722F45]">
+                <HardDrive className="w-4 h-4" />
+                <span>Browser Storage (localStorage)</span>
+              </div>
+              <span className="text-[11px] font-semibold text-[#5A454C]">
+                ~{(inventory.estimatedLocalBytes / 1024).toFixed(1)} KB used
+              </span>
+            </div>
+            <p className="text-[11px] text-[#4A383E] leading-relaxed">
+              Stores your profile, optional age, academic assessments, roadmaps, skill gaps, Study Planet courses/tasks/notes, Smart Notes, bookmarks, reflections, teacher reviews, game progress, CV skills, and AI chat history.
+            </p>
+            <p className="text-[11px] text-[#6C555C] leading-relaxed">
+              <strong>Important limitations:</strong> Data stays only inside this browser on this device (not encrypted cloud storage, and not protected by a login/password). Clearing browser site data removes local records unless you export a JSON backup first.
+            </p>
+          </div>
+
+          <div className="p-4 rounded-xl bg-[#F9ECE0] border border-[#D5A3AE]/50 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-bold text-[#722F45]">
+                <Server className="w-4 h-4" />
+                <span>Server Storage &amp; AI Privacy</span>
+              </div>
+              <span className="text-[11px] font-semibold text-[#5A454C]">
+                ID: {studentId.slice(0, 18)}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#4A383E] leading-relaxed">
+              Aptitude mock tests ({serverSummary.aptitudeAttemptsCount}), Weekly Quiz attempts ({serverSummary.weeklyQuizAttemptsCount}), and Project Submissions ({serverSummary.projectSubmissionsCount}) are also saved in server data files keyed by your browser-generated student ID (no login authentication).
+            </p>
+            <p className="text-[11px] text-[#6C555C] leading-relaxed">
+              <strong>AI Privacy:</strong> Your email, phone, and age are never sent to AI services.{' '}
+              {inventory.isMinor
+                ? 'Because this profile is under 18, your name is also omitted from AI mentor and voice prompts.'
+                : 'Only your academic level, subjects, and study goals are shared with AI features when you ask questions.'}
+            </p>
+          </div>
+        </div>
+
+        {/* Live Data Inventory Grid */}
+        <div>
+          <h3 className="text-xs font-bold uppercase tracking-wider text-[#8C4057] mb-3">
+            Stored Records Inventory (Active Student Only)
+          </h3>
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 text-xs">
+            {[
+              { label: 'Subject Tests', count: inventory.counts.assessments },
+              { label: 'Degree/Diploma Tests', count: inventory.counts.degreeDiplomaResults },
+              { label: 'Aptitude Tests', count: inventory.counts.aptitudeAttempts },
+              { label: 'Weekly Quizzes', count: inventory.counts.weeklyQuizResults },
+              { label: 'AI Readiness', count: inventory.counts.aiReadinessAttempts },
+              { label: 'Skill Gaps', count: inventory.counts.skillGaps },
+              { label: 'Study Planet Tasks', count: inventory.counts.studyPlanetTasksAndAssignments },
+              { label: 'Notes & Bookmarks', count: inventory.counts.smartNotes + inventory.counts.studyPlanetNotes + inventory.counts.bookmarks },
+              { label: 'Reflections & Reviews', count: inventory.counts.reflections + inventory.counts.mentorReviews },
+              { label: 'AI Chat Sessions', count: inventory.counts.chatSessions },
+              { label: 'Projects Tracked', count: inventory.counts.handsOnProjects },
+              { label: 'Extracted CV Skills', count: inventory.counts.cvSkills }
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="p-2.5 rounded-xl bg-white border border-[#D5A3AE]/50 text-center"
+              >
+                <span className="block text-base font-extrabold text-[#722F45]">{item.count}</span>
+                <span className="text-[10px] font-semibold text-[#5A454C] leading-tight block mt-0.5">
+                  {item.label}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Clear / Delete Student Data Confirmation Modal */}
+      {showClearModal && (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#2D2226]/55 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="clear-data-title"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE] shadow-xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-[10px] uppercase tracking-widest font-bold text-rose-700">
+                  Student Data Control
+                </span>
+                <h3 id="clear-data-title" className="text-lg font-bold text-[#722F45] font-serif-accent mt-0.5">
+                  Clear or Delete Student Data
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowClearModal(false)}
+                aria-label="Close delete dialog"
+                className="p-1.5 rounded-lg text-[#5A454C] hover:bg-[#F9ECE0] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#5A454C]">
+              Actions apply only to <strong>{inventory.profileName}</strong>.{' '}
+              {inventory.otherSavedProfilesCount > 0
+                ? `${inventory.otherSavedProfilesCount} other saved local student profile(s) will not be affected.`
+                : ''}
+            </p>
+
+            <div className="space-y-2.5 text-xs">
+              <label className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer ${clearMode === 'clear_learning_only' ? 'bg-[#F9ECE0] border-[#722F45]' : 'bg-white border-[#D5A3AE]/60'}`}>
+                <input
+                  type="radio"
+                  name="clearMode"
+                  checked={clearMode === 'clear_learning_only'}
+                  onChange={() => setClearMode('clear_learning_only')}
+                  className="mt-0.5 accent-[#722F45]"
+                />
+                <div>
+                  <span className="font-bold text-[#722F45] block">Clear Learning History &amp; Notes Only</span>
+                  <span className="text-[11px] text-[#5A454C]">Keep your profile and age, but clear tests, study plans, chat history, and notes.</span>
+                </div>
+              </label>
+
+              <label className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer ${clearMode === 'keep_progress' ? 'bg-[#F9ECE0] border-[#722F45]' : 'bg-white border-[#D5A3AE]/60'}`}>
+                <input
+                  type="radio"
+                  name="clearMode"
+                  checked={clearMode === 'keep_progress'}
+                  onChange={() => setClearMode('keep_progress')}
+                  className="mt-0.5 accent-[#722F45]"
+                />
+                <div>
+                  <span className="font-bold text-[#722F45] block">Delete Personal Profile Only (Anonymize)</span>
+                  <span className="text-[11px] text-[#5A454C]">Remove your name, email, age, and CV filename while keeping anonymized test records.</span>
+                </div>
+              </label>
+
+              <label className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer ${clearMode === 'all' ? 'bg-rose-50 border-rose-500' : 'bg-white border-[#D5A3AE]/60'}`}>
+                <input
+                  type="radio"
+                  name="clearMode"
+                  checked={clearMode === 'all'}
+                  onChange={() => setClearMode('all')}
+                  className="mt-0.5 accent-rose-700"
+                />
+                <div>
+                  <span className="font-bold text-rose-800 block">Delete This Student Profile &amp; All Local Data</span>
+                  <span className="text-[11px] text-[#5A454C]">Permanently removes this student&apos;s profile and saved progress from this browser.</span>
+                </div>
+              </label>
+
+              {(clearMode === 'all' || clearMode === 'clear_learning_only') && (
+                <label className="flex items-center gap-2 pt-1 text-[11px] font-semibold text-[#4A383E] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={alsoDeleteServerData}
+                    onChange={(e) => setAlsoDeleteServerData(e.target.checked)}
+                    className="accent-[#722F45]"
+                  />
+                  <span>Also delete server-saved Aptitude, Weekly Quiz, and Project Submission records for this student ID</span>
+                </label>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowClearModal(false)}
+                className="px-4 py-2 rounded-xl border border-[#D5A3AE] bg-white hover:bg-[#F9ECE0] text-[#722F45] text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isClearing}
+                onClick={handleConfirmClearData}
+                className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+              >
+                {isClearing ? 'Clearing...' : 'Confirm & Clear'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Import Confirmation Modal */}
       {pendingImport && (
         <div
@@ -929,13 +1423,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div className="p-4 rounded-xl bg-[#F9ECE0] border border-[#D5A3AE]/60 space-y-2 text-xs">
               <div>
                 <span className="text-[#5A454C] block text-[10px] uppercase font-bold">Student</span>
-                <span className="font-bold text-[#722F45] text-sm">{pendingImport.summary.studentName}</span>
+                <span className="font-bold text-[#722F45] text-sm">
+                  {pendingImport.summary.studentName}
+                  {typeof pendingImport.summary.age === 'number' ? ` (Age ${pendingImport.summary.age})` : ''}
+                </span>
               </div>
               <div>
                 <span className="text-[#5A454C] block text-[10px] uppercase font-bold">Academic Track</span>
                 <span className="font-semibold text-[#2D2226]">{pendingImport.summary.courseOrStream}</span>
               </div>
-              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#D5A3AE]/40 text-center">
+              <div className="grid grid-cols-4 gap-2 pt-2 border-t border-[#D5A3AE]/40 text-center">
                 <div className="p-2 rounded-lg bg-white border border-[#D5A3AE]/40">
                   <span className="block font-extrabold text-[#722F45]">{pendingImport.summary.assessmentCount}</span>
                   <span className="text-[10px] text-[#5A454C]">Tests</span>
@@ -948,12 +1445,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <span className="block font-extrabold text-[#722F45]">{pendingImport.summary.reflectionCount}</span>
                   <span className="text-[10px] text-[#5A454C]">Journal</span>
                 </div>
+                <div className="p-2 rounded-lg bg-white border border-[#D5A3AE]/40">
+                  <span className="block font-extrabold text-[#722F45]">{pendingImport.summary.extendedItemsCount}</span>
+                  <span className="text-[10px] text-[#5A454C]">Extended</span>
+                </div>
               </div>
             </div>
 
             {profile && pendingImport.summary.hasProfile && (
               <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-3">
-                Importing this file will replace your current saved profile ({profile.name}) and matching progress records on this device.
+                Restoring this portfolio will load it into <strong>{pendingImport.summary.studentName}</strong>&apos;s scoped profile (preserving other saved profiles). A pre-import snapshot is automatically restored if any storage error occurs.
               </p>
             )}
 

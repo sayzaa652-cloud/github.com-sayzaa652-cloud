@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   BookOpen, Calendar, CheckSquare, Clock, FileText, Award, Target,
   Plus, Edit2, Trash2, CheckCircle2, AlertCircle, Play, Pause, RotateCcw,
@@ -13,6 +13,7 @@ import {
   computeExamCountdownAndGaps,
   createEmptyExamCountdownState
 } from '../utils/examCountdownPlanner';
+import { storageService } from '../services/storageService';
 
 // --- Data Types ---
 export interface PlannerCourse {
@@ -152,7 +153,57 @@ const computeHabitStreak = (completedDates: string[] = []): number => {
   return streak;
 };
 
-export const StudyPlanetPlanner: React.FC = () => {
+const DEFAULT_STUDY_GOALS: StudyGoalHabit[] = [
+  {
+    id: 'gh1',
+    title: 'Complete 15 hours of focused study this week',
+    type: 'Goal',
+    targetValue: '15 hours',
+    targetCount: 15,
+    currentProgress: 0,
+    completedToday: false,
+    category: 'Study Hours'
+  },
+  {
+    id: 'gh2',
+    title: 'Daily Review of Subject Notes',
+    type: 'Habit',
+    targetValue: '20 mins',
+    frequency: 'Daily',
+    completedDates: [],
+    currentStreak: 0,
+    completedToday: false,
+    category: 'Revision'
+  }
+];
+
+function normalizeGoalsList(rawGoals: any[] | null | undefined): StudyGoalHabit[] {
+  if (!Array.isArray(rawGoals) || rawGoals.length === 0) {
+    return DEFAULT_STUDY_GOALS;
+  }
+  return rawGoals.map((item) => {
+    const dates = Array.isArray(item.completedDates)
+      ? item.completedDates
+      : item.completedToday
+      ? [getLocalDateKey()]
+      : [];
+    return {
+      ...item,
+      frequency: item.frequency || 'Daily',
+      targetCount: item.targetCount ?? 1,
+      currentProgress: item.currentProgress ?? (item.completedToday ? 1 : 0),
+      completedDates: dates,
+      completedToday: dates.includes(getLocalDateKey()),
+      currentStreak: item.type === 'Habit' ? computeHabitStreak(dates) : item.currentStreak
+    };
+  });
+}
+
+export const StudyPlanetPlanner: React.FC<{ studentId?: string }> = ({ studentId }) => {
+  const activeStudentId = studentId || storageService.getActiveStudentId();
+  const loadedStudentRef = useRef<string>(activeStudentId);
+  const initialStored = storageService.getStudyPlanetState(activeStudentId);
+
   // Navigation inside Study Planet
   const [activeSubTab, setActiveSubTab] = useState<
     | 'dashboard'
@@ -174,115 +225,42 @@ export const StudyPlanetPlanner: React.FC = () => {
   const [isEditingHeader, setIsEditingHeader] = useState(false);
 
   // Persistent State (Starts empty with NO hardcoded sample data as requested)
-  const [courses, setCourses] = useState<PlannerCourse[]>(() => {
-    const saved = localStorage.getItem('study_planet_courses_v2');
-    return saved ? JSON.parse(saved) : [];
-  });
-
-  const [assignments, setAssignments] = useState<AssignmentExam[]>(() => {
-    const saved = localStorage.getItem('study_planet_assignments_v2');
-    return saved ? JSON.parse(saved) : [];
-  });
-
-  const [tasks, setTasks] = useState<StudyTask[]>(() => {
-    const saved = localStorage.getItem('study_planet_tasks_v2');
-    return saved ? JSON.parse(saved) : [];
-  });
-
-  const [schedule, setSchedule] = useState<WeeklyScheduleItem[]>(() => {
-    const saved = localStorage.getItem('study_planet_schedule_v2');
-    return saved ? JSON.parse(saved) : [];
-  });
-
-  const [sessions, setSessions] = useState<StudySessionLog[]>(() => {
-    const saved = localStorage.getItem('study_planet_sessions_v2');
-    return saved ? JSON.parse(saved) : [];
-  });
-
-  const [notes, setNotes] = useState<CourseNote[]>(() => {
-    const saved = localStorage.getItem('study_planet_notes_v2');
-    return saved ? JSON.parse(saved) : [];
-  });
-
-  const [grades, setGrades] = useState<GradeEntry[]>(() => {
-    const saved = localStorage.getItem('study_planet_grades_v2');
-    return saved ? JSON.parse(saved) : [];
-  });
-
-  const [skillsInProgress, setSkillsInProgress] = useState<TrackedSkillItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('study_planet_skills_in_progress_v1');
-      if (!saved) return [];
-      const parsed = JSON.parse(saved);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  });
-
-  const [examCountdownPlan, setExamCountdownPlan] = useState<ExamCountdownPlanState>(() => {
-    try {
-      const saved = localStorage.getItem('study_planet_exam_countdown_v1');
-      if (!saved) return createEmptyExamCountdownState();
-      const parsed = JSON.parse(saved);
-      return parsed && Array.isArray(parsed.subjects) ? parsed : createEmptyExamCountdownState();
-    } catch {
-      return createEmptyExamCountdownState();
-    }
-  });
+  const [courses, setCourses] = useState<PlannerCourse[]>(() =>
+    Array.isArray(initialStored?.courses) ? initialStored!.courses : []
+  );
+  const [assignments, setAssignments] = useState<AssignmentExam[]>(() =>
+    Array.isArray(initialStored?.assignments) ? initialStored!.assignments : []
+  );
+  const [tasks, setTasks] = useState<StudyTask[]>(() =>
+    Array.isArray(initialStored?.tasks) ? initialStored!.tasks : []
+  );
+  const [schedule, setSchedule] = useState<WeeklyScheduleItem[]>(() =>
+    Array.isArray(initialStored?.schedule) ? initialStored!.schedule : []
+  );
+  const [sessions, setSessions] = useState<StudySessionLog[]>(() =>
+    Array.isArray(initialStored?.sessions) ? initialStored!.sessions : []
+  );
+  const [notes, setNotes] = useState<CourseNote[]>(() =>
+    Array.isArray(initialStored?.notes) ? initialStored!.notes : []
+  );
+  const [grades, setGrades] = useState<GradeEntry[]>(() =>
+    Array.isArray(initialStored?.grades) ? initialStored!.grades : []
+  );
+  const [skillsInProgress, setSkillsInProgress] = useState<TrackedSkillItem[]>(() =>
+    Array.isArray(initialStored?.skillsInProgress) ? initialStored!.skillsInProgress : []
+  );
+  const [examCountdownPlan, setExamCountdownPlan] = useState<ExamCountdownPlanState>(() =>
+    initialStored?.examCountdownPlan && Array.isArray(initialStored.examCountdownPlan.subjects)
+      ? initialStored.examCountdownPlan
+      : createEmptyExamCountdownState()
+  );
 
   const todayDateKey = getLocalDateKey();
   const last7Days = getLast7Days();
 
-  const [goals, setGoals] = useState<StudyGoalHabit[]>(() => {
-    const saved = localStorage.getItem('study_planet_goals_v2');
-    if (saved) {
-      try {
-        const parsed: StudyGoalHabit[] = JSON.parse(saved);
-        return parsed.map((item) => {
-          const dates = Array.isArray(item.completedDates)
-            ? item.completedDates
-            : item.completedToday
-            ? [getLocalDateKey()]
-            : [];
-          return {
-            ...item,
-            frequency: item.frequency || 'Daily',
-            targetCount: item.targetCount ?? 1,
-            currentProgress: item.currentProgress ?? (item.completedToday ? 1 : 0),
-            completedDates: dates,
-            completedToday: dates.includes(getLocalDateKey()),
-            currentStreak: item.type === 'Habit' ? computeHabitStreak(dates) : item.currentStreak
-          };
-        });
-      } catch {
-        return [];
-      }
-    }
-    return [
-      {
-        id: 'gh1',
-        title: 'Complete 15 hours of focused study this week',
-        type: 'Goal',
-        targetValue: '15 hours',
-        targetCount: 15,
-        currentProgress: 0,
-        completedToday: false,
-        category: 'Study Hours'
-      },
-      {
-        id: 'gh2',
-        title: 'Daily Review of Subject Notes',
-        type: 'Habit',
-        targetValue: '20 mins',
-        frequency: 'Daily',
-        completedDates: [],
-        currentStreak: 0,
-        completedToday: false,
-        category: 'Revision'
-      }
-    ];
-  });
+  const [goals, setGoals] = useState<StudyGoalHabit[]>(() =>
+    normalizeGoalsList(initialStored?.goals)
+  );
 
   // Pomodoro State
   const [pomoFocusMinutes, setPomoFocusMinutes] = useState<number>(25);
@@ -293,35 +271,59 @@ export const StudyPlanetPlanner: React.FC = () => {
   const [pomoSelectedCourse, setPomoSelectedCourse] = useState<string>('none');
   const [pomoNotice, setPomoNotice] = useState<string | null>(null);
   const [completedPomodoroCount, setCompletedPomodoroCount] = useState<number>(() => {
-    const saved = localStorage.getItem('study_planet_pomo_completed_v2');
-    if (saved) {
-      const parsed = Number(saved);
-      if (Number.isFinite(parsed)) return parsed;
+    if (typeof initialStored?.completedPomodoroCount === 'number' && Number.isFinite(initialStored.completedPomodoroCount)) {
+      return initialStored.completedPomodoroCount;
     }
-    try {
-      const savedSess = localStorage.getItem('study_planet_sessions_v2');
-      if (savedSess) {
-        const list: StudySessionLog[] = JSON.parse(savedSess);
-        return list.filter((s) => s.topic.toLowerCase().includes('pomodoro')).length;
-      }
-    } catch {}
+    if (Array.isArray(initialStored?.sessions)) {
+      return initialStored!.sessions.filter((s: any) => String(s?.topic || '').toLowerCase().includes('pomodoro')).length;
+    }
     return 0;
   });
 
-  // Save to localStorage whenever state changes
+  // Reload StudyPlanet state cleanly when switching student profiles
   useEffect(() => {
-    localStorage.setItem('study_planet_courses_v2', JSON.stringify(courses));
-    localStorage.setItem('study_planet_assignments_v2', JSON.stringify(assignments));
-    localStorage.setItem('study_planet_tasks_v2', JSON.stringify(tasks));
-    localStorage.setItem('study_planet_schedule_v2', JSON.stringify(schedule));
-    localStorage.setItem('study_planet_sessions_v2', JSON.stringify(sessions));
-    localStorage.setItem('study_planet_notes_v2', JSON.stringify(notes));
-    localStorage.setItem('study_planet_grades_v2', JSON.stringify(grades));
-    localStorage.setItem('study_planet_goals_v2', JSON.stringify(goals));
-    localStorage.setItem('study_planet_pomo_completed_v2', String(completedPomodoroCount));
-    localStorage.setItem('study_planet_skills_in_progress_v1', JSON.stringify(skillsInProgress));
-    localStorage.setItem('study_planet_exam_countdown_v1', JSON.stringify(examCountdownPlan));
-  }, [courses, assignments, tasks, schedule, sessions, notes, grades, goals, completedPomodoroCount, skillsInProgress, examCountdownPlan]);
+    if (loadedStudentRef.current === activeStudentId) return;
+    const saved = storageService.getStudyPlanetState(activeStudentId);
+    setCourses(Array.isArray(saved?.courses) ? saved!.courses : []);
+    setAssignments(Array.isArray(saved?.assignments) ? saved!.assignments : []);
+    setTasks(Array.isArray(saved?.tasks) ? saved!.tasks : []);
+    setSchedule(Array.isArray(saved?.schedule) ? saved!.schedule : []);
+    setSessions(Array.isArray(saved?.sessions) ? saved!.sessions : []);
+    setNotes(Array.isArray(saved?.notes) ? saved!.notes : []);
+    setGrades(Array.isArray(saved?.grades) ? saved!.grades : []);
+    setSkillsInProgress(Array.isArray(saved?.skillsInProgress) ? saved!.skillsInProgress : []);
+    setExamCountdownPlan(
+      saved?.examCountdownPlan && Array.isArray(saved.examCountdownPlan.subjects)
+        ? saved.examCountdownPlan
+        : createEmptyExamCountdownState()
+    );
+    setGoals(normalizeGoalsList(saved?.goals));
+    setCompletedPomodoroCount(
+      typeof saved?.completedPomodoroCount === 'number' ? saved.completedPomodoroCount : 0
+    );
+    loadedStudentRef.current = activeStudentId;
+  }, [activeStudentId]);
+
+  // Save to student-scoped storage whenever state changes
+  useEffect(() => {
+    if (loadedStudentRef.current !== activeStudentId) return;
+    storageService.saveStudyPlanetState(
+      {
+        courses,
+        assignments,
+        tasks,
+        schedule,
+        sessions,
+        notes,
+        grades,
+        goals,
+        completedPomodoroCount,
+        skillsInProgress,
+        examCountdownPlan
+      },
+      activeStudentId
+    );
+  }, [courses, assignments, tasks, schedule, sessions, notes, grades, goals, completedPomodoroCount, skillsInProgress, examCountdownPlan, activeStudentId]);
 
   useEffect(() => {
     if (pomoStatus !== 'running') return;

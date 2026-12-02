@@ -4,6 +4,8 @@
  * and Subject Progress Charts across all 5 educational games.
  */
 
+import { storageService } from './storageService';
+
 export interface StudentGameProgress {
   level: number;
   xp: number;
@@ -59,20 +61,18 @@ const DEFAULT_PROGRESS: StudentGameProgress = {
 };
 
 class GameProgressService {
-  private progressKey = 'pathfinder_student_game_progress';
-
   public getProgress(): StudentGameProgress {
     try {
-      const saved = localStorage.getItem(this.progressKey);
-      if (saved) return JSON.parse(saved);
-    } catch (e) {}
+      const saved = storageService.getGameProgress();
+      if (saved) return saved;
+    } catch {}
     return { ...DEFAULT_PROGRESS };
   }
 
   public saveProgress(progress: StudentGameProgress): void {
     try {
-      localStorage.setItem(this.progressKey, JSON.stringify(progress));
-    } catch (e) {}
+      storageService.saveGameProgress(progress);
+    } catch {}
   }
 
   public addXpAndCoins(xpAmount: number, coinsAmount: number, gameId?: string): StudentGameProgress {

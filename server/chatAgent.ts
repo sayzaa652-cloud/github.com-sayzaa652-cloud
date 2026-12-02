@@ -249,6 +249,69 @@ function cleanSnippetText(text: string, max = 350): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+function sanitizePromptField(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  const cleaned = value.replace(/[\r\n\t\0]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return redactPiiText(cleaned).slice(0, maxLen);
+}
+
+export interface SafeServerStudentContext {
+  name?: string;
+  educationLevel?: string;
+  classOrDegree?: string;
+  streamOrGroup?: string;
+  specialization?: string;
+  yearOfStudy?: string;
+  boardOrUniversity?: string;
+  careerGoals?: string;
+  interests?: string[];
+  assessmentSummary?: string;
+  isMinor?: boolean;
+}
+
+export function sanitizeStudentContext(raw: unknown): SafeServerStudentContext | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const numericAge = typeof src.age === 'number' && Number.isFinite(src.age) ? src.age : undefined;
+  const isMinor =
+    Boolean(src.isMinor) ||
+    Boolean(src.isMinorProtected) ||
+    (numericAge !== undefined && numericAge < 18);
+
+  const safeName = isMinor ? '' : sanitizePromptField(src.name, 60);
+  const educationLevel = sanitizePromptField(src.educationLevel, 80);
+  const classOrDegree = sanitizePromptField(src.classOrDegree, 100);
+  const streamOrGroup = sanitizePromptField(src.streamOrGroup, 100);
+  const specialization = sanitizePromptField(src.specialization, 100);
+  const yearOfStudy = sanitizePromptField(src.yearOfStudy, 40);
+  const boardOrUniversity = sanitizePromptField(src.boardOrUniversity, 120);
+  const careerGoals = sanitizePromptField(src.careerGoals, 240);
+  const assessmentSummary = sanitizePromptField(src.assessmentSummary, 300);
+  const interests = Array.isArray(src.interests)
+    ? src.interests
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => sanitizePromptField(item, 50))
+        .filter(Boolean)
+        .slice(0, 8)
+    : undefined;
+
+  const out: SafeServerStudentContext = {};
+  if (safeName) out.name = safeName;
+  if (educationLevel) out.educationLevel = educationLevel;
+  if (classOrDegree) out.classOrDegree = classOrDegree;
+  if (streamOrGroup) out.streamOrGroup = streamOrGroup;
+  if (specialization) out.specialization = specialization;
+  if (yearOfStudy) out.yearOfStudy = yearOfStudy;
+  if (boardOrUniversity) out.boardOrUniversity = boardOrUniversity;
+  if (careerGoals) out.careerGoals = careerGoals;
+  if (interests && interests.length > 0) out.interests = interests;
+  if (assessmentSummary) out.assessmentSummary = assessmentSummary;
+  if (isMinor) out.isMinor = true;
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 interface NormalizedAttachmentResult {
   fileHash: string;
   fileName: string;
@@ -824,32 +887,31 @@ function buildBaseSystemInstruction(
 ): string {
   const todayIso = new Date().toISOString().slice(0, 10);
 
+  const safeContext = sanitizeStudentContext(studentContext);
   let contextDetails = '';
-  if (studentContext && typeof studentContext === 'object') {
+  if (safeContext) {
     const parts: string[] = [];
-    if (studentContext.name) parts.push(`Student Name: ${studentContext.name}`);
-    if (studentContext.educationLevel) parts.push(`Education Level: ${studentContext.educationLevel}`);
-    if (studentContext.classOrDegree) parts.push(`Course / Degree: ${studentContext.classOrDegree}`);
-    if (studentContext.streamOrGroup) parts.push(`Stream / Group: ${studentContext.streamOrGroup}`);
-    if (studentContext.specialization) parts.push(`Specialization: ${studentContext.specialization}`);
-    if (studentContext.yearOfStudy) parts.push(`Year of Study: ${studentContext.yearOfStudy}`);
-    if (studentContext.boardOrUniversity) parts.push(`Board / University: ${studentContext.boardOrUniversity}`);
-    if (studentContext.careerGoals) parts.push(`Career Goals: ${studentContext.careerGoals}`);
-    if (Array.isArray(studentContext.interests) && studentContext.interests.length > 0) {
-      parts.push(`Interests: ${studentContext.interests.slice(0, 8).join(', ')}`);
+    if (safeContext.name) parts.push(`Student Name: ${safeContext.name}`);
+    if (safeContext.isMinor) parts.push(`Privacy Mode: Minor student (under 18) — keep responses age-appropriate and do not ask for personal contact details.`);
+    if (safeContext.educationLevel) parts.push(`Education Level: ${safeContext.educationLevel}`);
+    if (safeContext.classOrDegree) parts.push(`Course / Degree: ${safeContext.classOrDegree}`);
+    if (safeContext.streamOrGroup) parts.push(`Stream / Group: ${safeContext.streamOrGroup}`);
+    if (safeContext.specialization) parts.push(`Specialization: ${safeContext.specialization}`);
+    if (safeContext.yearOfStudy) parts.push(`Year of Study: ${safeContext.yearOfStudy}`);
+    if (safeContext.boardOrUniversity) parts.push(`Board / University: ${safeContext.boardOrUniversity}`);
+    if (safeContext.careerGoals) parts.push(`Career Goals: ${safeContext.careerGoals}`);
+    if (Array.isArray(safeContext.interests) && safeContext.interests.length > 0) {
+      parts.push(`Interests: ${safeContext.interests.join(', ')}`);
     }
-    if (studentContext.assessmentSummary) {
-      parts.push(`Recent Academic Assessment: ${studentContext.assessmentSummary}`);
+    if (safeContext.assessmentSummary) {
+      parts.push(`Recent Academic Assessment: ${safeContext.assessmentSummary}`);
     }
     if (parts.length > 0) {
       contextDetails = `\n\nSTUDENT ACADEMIC PROFILE:\n${parts.join('\n')}`;
     }
   }
 
-  const langChoice =
-    typeof preferredLanguage === 'string' && preferredLanguage.trim()
-      ? preferredLanguage.trim()
-      : 'auto';
+  const langChoice = sanitizePromptField(preferredLanguage, 40) || 'auto';
 
   const languageDirective =
     langChoice === 'auto'
@@ -928,10 +990,15 @@ export async function runChatAgent(options: {
     messages,
     studentContext,
     preferredLanguage = 'auto',
-    agentMode = 'student_mentor',
+    agentMode: rawAgentMode = 'student_mentor',
     emit,
     abortSignal,
   } = options;
+
+  const agentMode: AgentMode =
+    rawAgentMode === 'news_research' ? 'news_research' : 'student_mentor';
+  const safeStudentContext = sanitizeStudentContext(studentContext);
+  const safePreferredLanguage = sanitizePromptField(preferredLanguage, 40) || 'auto';
 
   const sendEvent = (evt: Record<string, any>) => {
     if (emit && !abortSignal?.aborted) {
@@ -939,10 +1006,12 @@ export async function runChatAgent(options: {
     }
   };
 
-  // Normalize & filter messages
-  const validRaw = messages.filter(
-    (m: any) => m && !m.isError && (m.role === 'user' || m.role === 'assistant' || m.role === 'model')
-  );
+  // Normalize, bound & filter messages
+  const validRaw = (Array.isArray(messages) ? messages : [])
+    .slice(-40)
+    .filter(
+      (m: any) => m && !m.isError && (m.role === 'user' || m.role === 'assistant' || m.role === 'model')
+    );
   const recentMessages = validRaw.slice(-14);
   const lastIndex = recentMessages.length - 1;
 
@@ -984,7 +1053,7 @@ export async function runChatAgent(options: {
 
   const latestUserMsg = [...recentMessages].reverse().find((m) => m.role === 'user');
   const latestUserText =
-    typeof latestUserMsg?.content === 'string' ? latestUserMsg.content.trim() : '';
+    typeof latestUserMsg?.content === 'string' ? latestUserMsg.content.trim().slice(0, 12000) : '';
 
   const classification = classifyUserPrompt(
     latestUserText,
@@ -1079,7 +1148,7 @@ export async function runChatAgent(options: {
     }
 
     if (msg.content && typeof msg.content === 'string' && msg.content.trim()) {
-      parts.push({ text: msg.content.trim() });
+      parts.push({ text: msg.content.trim().slice(0, 16000) });
     } else if (parts.length === 0) {
       parts.push({ text: 'Please help me analyze this attachment.' });
     }
@@ -1103,8 +1172,8 @@ export async function runChatAgent(options: {
       : '';
 
   const systemInstruction = buildBaseSystemInstruction(
-    studentContext,
-    preferredLanguage,
+    safeStudentContext,
+    safePreferredLanguage,
     classification.intent,
     activeDocSummaryNote,
     agentMode
@@ -1116,12 +1185,12 @@ export async function runChatAgent(options: {
       pushStep({
         id: 'tool_profile',
         label: 'Loaded student academic profile',
-        detail: studentContext?.specialization || studentContext?.streamOrGroup || studentContext?.educationLevel || 'General Student',
+        detail: safeStudentContext?.specialization || safeStudentContext?.streamOrGroup || safeStudentContext?.educationLevel || 'General Student',
         status: 'done',
       });
       return {
-        hasProfile: Boolean(studentContext),
-        profile: studentContext || { note: 'No saved profile details; keep guidance beginner-friendly.' },
+        hasProfile: Boolean(safeStudentContext),
+        profile: safeStudentContext || { note: 'No saved profile details; keep guidance beginner-friendly.' },
       };
     }
 
@@ -1620,10 +1689,16 @@ export async function handleChatStreamRequest(
   ai: GoogleGenAI,
   apiKey: string
 ): Promise<void> {
-  const { messages, studentContext, preferredLanguage = 'auto', agentMode = 'student_mentor' } = req.body || {};
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const { messages, studentContext, preferredLanguage = 'auto', agentMode = 'student_mentor' } = body;
 
   if (!messages || !Array.isArray(messages) || messages.length === 0) {
     res.status(400).json({ error: 'Messages array is required.' });
+    return;
+  }
+
+  if (messages.length > 60) {
+    res.status(400).json({ error: 'Conversation message payload exceeds allowed limit.' });
     return;
   }
 
@@ -1634,6 +1709,10 @@ export async function handleChatStreamRequest(
     });
     return;
   }
+
+  const safeAgentMode: AgentMode = agentMode === 'news_research' ? 'news_research' : 'student_mentor';
+  const safeLanguage = sanitizePromptField(preferredLanguage, 40) || 'auto';
+  const safeContext = sanitizeStudentContext(studentContext);
 
   // Configure Server-Sent Events (SSE) headers
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -1658,9 +1737,9 @@ export async function handleChatStreamRequest(
       ai,
       apiKey,
       messages,
-      studentContext,
-      preferredLanguage,
-      agentMode,
+      studentContext: safeContext,
+      preferredLanguage: safeLanguage,
+      agentMode: safeAgentMode,
       emit: writeSse,
       abortSignal: abortController.signal,
     });

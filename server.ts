@@ -8,7 +8,7 @@ import http from 'http';
 import zlib from 'zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, LiveServerMessage, Modality, ThinkingLevel, Type } from '@google/genai';
-import { handleChatStreamRequest, runChatAgent } from './server/chatAgent.ts';
+import { handleChatStreamRequest, runChatAgent, sanitizeStudentContext } from './server/chatAgent.ts';
 
 dotenv.config();
 
@@ -132,10 +132,15 @@ app.post('/api/chat/stream', (req, res) => {
 // Conversational Student AI Agent Endpoint (JSON, backwards-compatible)
 app.post('/api/chat', async (req, res) => {
   try {
-    const { messages, studentContext, preferredLanguage = 'auto', agentMode = 'student_mentor' } = req.body || {};
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const { messages, studentContext, preferredLanguage = 'auto', agentMode = 'student_mentor' } = body;
 
     if (!messages || !Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ error: 'Messages array is required.' });
+    }
+
+    if (messages.length > 60) {
+      return res.status(400).json({ error: 'Conversation message payload exceeds allowed limit.' });
     }
 
     if (!apiKey) {
@@ -145,13 +150,17 @@ app.post('/api/chat', async (req, res) => {
       });
     }
 
+    const safeAgentMode = agentMode === 'news_research' ? 'news_research' : 'student_mentor';
+    const safePreferredLanguage = sanitizeShortText(preferredLanguage, 40) || 'auto';
+    const safeStudentContext = sanitizeStudentContext(studentContext);
+
     const result = await runChatAgent({
       ai,
       apiKey,
       messages,
-      studentContext,
-      preferredLanguage,
-      agentMode,
+      studentContext: safeStudentContext,
+      preferredLanguage: safePreferredLanguage,
+      agentMode: safeAgentMode,
     });
 
     return res.json({
@@ -244,6 +253,7 @@ function resolveServerMentorMode(
 
 app.post('/api/mentor', async (req, res) => {
   try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
     const {
       topicName,
       subject,
@@ -252,7 +262,7 @@ app.post('/api/mentor', async (req, res) => {
       conversationHistory = [],
       studentName = 'Student',
       studentContext = {},
-    } = req.body || {};
+    } = body;
 
     if (!userQuestion || typeof userQuestion !== 'string' || !userQuestion.trim()) {
       return res.status(400).json({ error: 'User question is required.' });
@@ -268,12 +278,17 @@ app.post('/api/mentor', async (req, res) => {
     const cleanQuestion = userQuestion.trim().slice(0, 2000);
     const { resolvedMode, overrodeHints } = resolveServerMentorMode(cleanQuestion, selectedMode);
 
-    const cleanContextSubject = sanitizeShortText(
-      studentContext?.specialization || subject || topicName,
-      100
-    );
-    const cleanEducation = sanitizeShortText(studentContext?.educationLevel, 100);
-    const cleanName = sanitizeShortText(studentContext?.studentName || studentName, 60) || 'Student';
+    const safeContext = sanitizeStudentContext(studentContext);
+    const isMinor =
+      Boolean(safeContext?.isMinor) ||
+      Boolean((studentContext as any)?.isMinor || (studentContext as any)?.isMinorProtected);
+    const cleanContextSubject =
+      safeContext?.specialization ||
+      sanitizeShortText(subject || topicName, 100);
+    const cleanEducation = safeContext?.educationLevel || '';
+    const cleanName = isMinor
+      ? 'Student'
+      : safeContext?.name || sanitizeShortText((studentContext as any)?.studentName || studentName, 60) || 'Student';
 
     const modeDirectives: Record<'explain' | 'socratic_hint' | 'concept_explainer', string> = {
       explain: `ACTIVE MODE: EXPLAIN (Direct Teaching Mode)
@@ -1063,6 +1078,12 @@ app.post('/api/aptitude/attempts', (req, res) => {
     return res.status(400).json({ error: 'Valid studentId is required to save attempt history.' });
   }
 
+  const clampFinite = (val: unknown, min: number, max: number, fallback = 0): number => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  };
+
   // Strip any unexpected PII or raw CV fields — keep only test record fields
   const sanitizedAttempt = {
     id: sanitizeShortText(attempt.id, 80) || `att_${Date.now()}`,
@@ -1074,22 +1095,25 @@ app.post('/api/aptitude/attempts', (req, res) => {
     degree: sanitizeShortText(attempt.degree, 60),
     specialization: sanitizeShortText(attempt.specialization, 60),
     experienceLevel: attempt.experienceLevel === 'experienced' ? 'experienced' : 'fresher',
-    yearsOfExperience: typeof attempt.yearsOfExperience === 'number' ? attempt.yearsOfExperience : undefined,
+    yearsOfExperience:
+      typeof attempt.yearsOfExperience === 'number' && Number.isFinite(attempt.yearsOfExperience)
+        ? clampFinite(attempt.yearsOfExperience, 0, 50, 0)
+        : undefined,
     practiceMode: sanitizeShortText(attempt.practiceMode, 40) || 'company_based',
     timingMode: attempt.timingMode === 'timed' ? 'timed' : 'untimed',
     testTypeLabel: sanitizeShortText(attempt.testTypeLabel, 100),
-    score: Number(attempt.score) || 0,
-    correctCount: Number(attempt.correctCount) || 0,
-    totalQuestions: Number(attempt.totalQuestions) || 0,
-    percentage: Number(attempt.percentage) || 0,
-    timeSpentSeconds: Number(attempt.timeSpentSeconds) || 0,
+    score: clampFinite(attempt.score, 0, 200, 0),
+    correctCount: clampFinite(attempt.correctCount, 0, 200, 0),
+    totalQuestions: clampFinite(attempt.totalQuestions, 0, 200, 0),
+    percentage: clampFinite(attempt.percentage, 0, 100, 0),
+    timeSpentSeconds: clampFinite(attempt.timeSpentSeconds, 0, 86400, 0),
     topicPerformance: Array.isArray(attempt.topicPerformance) ? attempt.topicPerformance.slice(0, 30) : [],
     weakTopics: Array.isArray(attempt.weakTopics) ? attempt.weakTopics.slice(0, 20) : [],
     strengthTopics: Array.isArray(attempt.strengthTopics) ? attempt.strengthTopics.slice(0, 20) : [],
     recommendedTopics: Array.isArray(attempt.recommendedTopics) ? attempt.recommendedTopics.slice(0, 20) : [],
     extractedSkillsUsed: Array.isArray(attempt.extractedSkillsUsed) ? attempt.extractedSkillsUsed.slice(0, 20) : [],
     hasJobDescription: Boolean(attempt.hasJobDescription),
-    userAnswers: attempt.userAnswers && typeof attempt.userAnswers === 'object' ? attempt.userAnswers : {},
+    userAnswers: attempt.userAnswers && typeof attempt.userAnswers === 'object' && !Array.isArray(attempt.userAnswers) ? attempt.userAnswers : {},
     questions: Array.isArray(attempt.questions) ? attempt.questions.slice(0, 30) : [],
   };
 
@@ -1123,6 +1147,8 @@ function buildEnglishCoachInstruction(options: {
   experienceLevel?: string;
   interviewType?: string;
   selectedSkills?: string[];
+  cvFileName?: string;
+  cvSkills?: string[];
 }): string {
   const modeGuidance: Record<string, string> = {
     conversation:
@@ -1205,6 +1231,18 @@ ABSOLUTE SKILL RULES:
    - HR Operations / Recruitment / Customer Handling / Communication Skills: Active listening, empathy, de-escalating upset callers, onboarding/interview coordination, workplace ethics, clear polite English.`;
   }
 
+  let cvGuidance = '';
+  if (options.cvFileName || (options.cvSkills && options.cvSkills.length > 0)) {
+    cvGuidance = `
+CANDIDATE CV / RESUME CONTEXT & INTERVIEW GUIDELINES:
+- Uploaded CV File: "${options.cvFileName || 'Uploaded Resume'}"
+- Candidate Skills & Areas from CV: [${options.cvSkills?.join(', ') || 'General Qualifications'}]
+- CV INTERVIEW QUESTIONS MANDATE:
+  1. The candidate has submitted their CV. In addition to general role or tool questions, ask realistic questions referencing their CV background, coursework, projects, or listed tools (e.g. "On your resume you listed [Skill]. Could you describe how you applied it in a project or practical assignment?", "Walk me through the most interesting project or challenge on your CV.", "How did you acquire your skills in [Skill]?").
+  2. When the candidate asks for a "CV question", "Resume question", or when probing practical experience, anchor the discussion directly in their listed background.
+  3. Encourage them to explain their hands-on problem-solving, teamwork, and results with professional confidence and clear spoken English.`;
+  }
+
   // Interview-specific guidelines (IT, Non-IT, Commerce, Finance, Ops, HR, Support, Analytics):
   let interviewGuidance = '';
   if (options.mode === 'interview' || options.category === 'interview' || options.company || (options.selectedSkills && options.selectedSkills.length > 0)) {
@@ -1270,6 +1308,7 @@ PROFICIENCY LEVEL (${options.level.toUpperCase()}):
 ${levelGuidance[options.level] || levelGuidance.intermediate}
 ${categoryGuidance}
 ${skillsGuidance}
+${cvGuidance}
 ${interviewGuidance}
 
 ${topicLine}`;
@@ -1932,6 +1971,578 @@ ${avoidBlock}`;
   }
 });
 
+// -------------------------------------------------------------
+// DEGREE TEXTBOOK & SYLLABUS EXTRACTION + STUDY KIT GENERATION
+// -------------------------------------------------------------
+function extractChapterHintsFromText(rawText: string): Array<{ id: string; title: string; summaryHint: string }> {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 4 && l.length <= 140);
+
+  const chapters: Array<{ id: string; title: string; summaryHint: string }> = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^(unit|chapter|module|lesson|part)\s*[-:.]?\s*([ivxlcdm]+|\d+)\b/i.test(line)) {
+      const key = line.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        const nextLine = lines[i + 1] && !/^(unit|chapter|module)\b/i.test(lines[i + 1]) ? lines[i + 1] : '';
+        chapters.push({
+          id: `ch_${chapters.length + 1}`,
+          title: line.slice(0, 110),
+          summaryHint: nextLine.slice(0, 180),
+        });
+        if (chapters.length >= 16) break;
+      }
+    }
+  }
+
+  return chapters;
+}
+
+function mapGeminiErrorResponse(err: any): { status: number; error: string; isApiKeyMissing?: boolean } {
+  const msg = err?.message || String(err) || 'AI request failed.';
+  const rawStatus = Number(err?.status) || 0;
+  if (rawStatus === 403 || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID') || msg.includes('API key not valid')) {
+    return {
+      status: 403,
+      error: 'Gemini API key is invalid or unauthorized. Please check Settings > Secrets.',
+    };
+  }
+  if (rawStatus === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('Quota exceeded')) {
+    return {
+      status: 429,
+      error: 'Gemini API rate limit or quota reached. Please retry shortly or check your API key in Settings > Secrets.',
+    };
+  }
+  if (rawStatus === 400 || msg.includes('400')) {
+    return { status: 400, error: msg };
+  }
+  if (rawStatus === 404 || msg.includes('404') || msg.includes('NOT_FOUND')) {
+    return { status: 502, error: `Model error: ${msg}` };
+  }
+  return { status: 500, error: msg };
+}
+
+async function generateDegreeJsonWithRetry(contents: any, configBase: Record<string, any>): Promise<string> {
+  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  let lastError: any = null;
+
+  for (const model of models) {
+    try {
+      const config: Record<string, any> = { ...configBase };
+      if (model === 'gemini-4-hydrogen') {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+      }
+
+      const apiPromise = ai.models.generateContent({
+        model,
+        contents,
+        config,
+      });
+
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Request to ${model} timed out after 35s.`)), 35000)
+      );
+
+      const response = await Promise.race([apiPromise, timeoutPromise]);
+      if (response && response.text && response.text.trim()) {
+        return response.text.trim();
+      }
+      throw new Error('Empty JSON response received from model.');
+    } catch (err: any) {
+      lastError = err;
+      const errMsg = err?.message || String(err);
+      // Do not silently retry auth errors
+      if (errMsg.includes('API_KEY_INVALID') || errMsg.includes('PERMISSION_DENIED')) {
+        throw err;
+      }
+      console.warn(`Degree study kit model ${model} failed: ${errMsg}`);
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+  throw lastError || new Error('Failed to generate structured textbook study kit.');
+}
+
+app.post('/api/degree/extract-document-text', async (req, res) => {
+  try {
+    const { fileName, mimeType, fileDataBase64 } = req.body || {};
+    if (typeof fileDataBase64 !== 'string' || fileDataBase64.trim().length < 8) {
+      return res.status(400).json({ error: 'Valid fileDataBase64 payload is required.' });
+    }
+
+    const cleanFileName = sanitizeShortText(fileName, 140).toLowerCase();
+    const cleanMime = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : '';
+    const cleanBase64 = fileDataBase64.includes(';base64,') ? fileDataBase64.split(';base64,')[1] : fileDataBase64;
+
+    if (cleanBase64.length > 14 * 1024 * 1024) {
+      return res.status(400).json({ error: 'Uploaded document is too large (maximum 10 MB).' });
+    }
+
+    const isPlainText =
+      cleanMime.startsWith('text/') ||
+      cleanFileName.endsWith('.txt') ||
+      cleanFileName.endsWith('.md');
+
+    if (isPlainText) {
+      const decoded = Buffer.from(cleanBase64, 'base64').toString('utf8').replace(/\0/g, '').trim();
+      const chapters = extractChapterHintsFromText(decoded);
+      return res.json({
+        extractedText: decoded.slice(0, 30000),
+        chapters,
+        method: 'plain_text',
+      });
+    }
+
+    const isDocx =
+      cleanMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      cleanFileName.endsWith('.docx');
+
+    if (isDocx) {
+      const buf = Buffer.from(cleanBase64, 'base64');
+      const docxText = extractTextFromDocxBuffer(buf);
+      const chapters = extractChapterHintsFromText(docxText);
+      return res.json({
+        extractedText: docxText.slice(0, 30000),
+        chapters,
+        method: 'docx_parser',
+      });
+    }
+
+    const isPdfOrImage =
+      cleanMime === 'application/pdf' ||
+      cleanMime.startsWith('image/') ||
+      cleanFileName.endsWith('.pdf');
+
+    if (!isPdfOrImage) {
+      return res.status(400).json({
+        error: 'Unsupported document type. Please upload PDF, DOCX, TXT, MD, or an image.',
+      });
+    }
+
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'Gemini API key is not configured for PDF/image extraction. Please check Settings > Secrets or paste chapter text directly.',
+        isApiKeyMissing: true,
+      });
+    }
+
+    const inlinePart = {
+      inlineData: {
+        mimeType: cleanMime || (cleanFileName.endsWith('.pdf') ? 'application/pdf' : 'image/png'),
+        data: cleanBase64,
+      },
+    };
+
+    const jsonText = await generateDegreeJsonWithRetry(
+      [
+        inlinePart,
+        {
+          text: `Read this uploaded academic textbook or syllabus file (${sanitizeShortText(fileName, 100)}).
+1. Extract the readable educational text cleanly (up to 15,000 characters), preserving chapter/unit headings, definitions, and formulas.
+2. List the distinct chapters, units, or major sections visible in the document with a short 1-sentence summaryHint for each.`,
+        },
+      ],
+      {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            extractedText: { type: Type.STRING },
+            chapters: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  summaryHint: { type: Type.STRING },
+                },
+                required: ['title', 'summaryHint'],
+              },
+            },
+          },
+          required: ['extractedText', 'chapters'],
+        },
+      }
+    );
+
+    const parsed = JSON.parse(jsonText);
+    const extractedText = typeof parsed?.extractedText === 'string' ? parsed.extractedText.trim().slice(0, 30000) : '';
+    const rawChapters = Array.isArray(parsed?.chapters) ? parsed.chapters : [];
+    const chapters = rawChapters
+      .filter((c: any) => typeof c?.title === 'string' && c.title.trim().length > 0)
+      .slice(0, 20)
+      .map((c: any, idx: number) => ({
+        id: `ch_${idx + 1}`,
+        title: sanitizeShortText(c.title, 120),
+        summaryHint: sanitizeShortText(c.summaryHint, 200),
+      }));
+
+    return res.json({
+      extractedText,
+      chapters: chapters.length > 0 ? chapters : extractChapterHintsFromText(extractedText),
+      method: 'gemini_document',
+    });
+  } catch (err: any) {
+    console.error('Degree document extraction failed:', err);
+    const mapped = mapGeminiErrorResponse(err);
+    return res.status(mapped.status).json({ error: mapped.error });
+  }
+});
+
+app.post('/api/degree/generate-study-kit', async (req, res) => {
+  try {
+    const {
+      state,
+      university,
+      courseTitle,
+      branchTitle,
+      batch,
+      semester,
+      subjectName,
+      paperCode,
+      bookTitle,
+      bookAuthor,
+      bookEdition,
+      bookCategory,
+      chapterOrUnitTitle,
+      sourceContent,
+      fileDataBase64,
+      fileMimeType,
+      fileName,
+    } = req.body || {};
+
+    const cleanSubject = sanitizeShortText(subjectName, 160);
+    if (!cleanSubject) {
+      return res.status(400).json({ error: 'Selected subject name is required.' });
+    }
+
+    const cleanChapter = sanitizeShortText(chapterOrUnitTitle, 200);
+    const cleanBookTitle = sanitizeShortText(bookTitle, 180);
+    const cleanBookAuthor = sanitizeShortText(bookAuthor, 140);
+    const cleanBookEdition = sanitizeShortText(bookEdition, 80);
+    const cleanBookCategory = sanitizeShortText(bookCategory, 60);
+    let cleanSourceText = typeof sourceContent === 'string' ? sourceContent.trim().slice(0, 25000) : '';
+
+    if (!cleanChapter && !cleanSourceText && !cleanBookTitle && !fileDataBase64) {
+      return res.status(400).json({
+        error: 'Please select a chapter/unit, select a textbook, upload a PDF, or paste chapter content first.',
+      });
+    }
+
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'Gemini API key is not configured. Please check Settings > Secrets.',
+        isApiKeyMissing: true,
+      });
+    }
+
+    const extraParts: any[] = [];
+    if (typeof fileDataBase64 === 'string' && fileDataBase64.trim().length > 10) {
+      const cleanBase64 = fileDataBase64.includes(';base64,') ? fileDataBase64.split(';base64,')[1] : fileDataBase64;
+      if (cleanBase64.length <= 14 * 1024 * 1024) {
+        const cleanFName = sanitizeShortText(fileName, 120).toLowerCase();
+        const cleanMime = typeof fileMimeType === 'string' ? fileMimeType.trim().toLowerCase() : '';
+        if (cleanMime.startsWith('text/') || cleanFName.endsWith('.txt') || cleanFName.endsWith('.md')) {
+          const decoded = Buffer.from(cleanBase64, 'base64').toString('utf8').replace(/\0/g, '').trim();
+          cleanSourceText = `${cleanSourceText}\n\n${decoded}`.trim().slice(0, 25000);
+        } else if (cleanMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || cleanFName.endsWith('.docx')) {
+          try {
+            const docxText = extractTextFromDocxBuffer(Buffer.from(cleanBase64, 'base64'));
+            cleanSourceText = `${cleanSourceText}\n\n${docxText}`.trim().slice(0, 25000);
+          } catch {
+            // Ignore malformed docx if text source exists
+          }
+        } else if (cleanMime === 'application/pdf' || cleanMime.startsWith('image/') || cleanFName.endsWith('.pdf')) {
+          extraParts.push({
+            inlineData: {
+              mimeType: cleanMime || (cleanFName.endsWith('.pdf') ? 'application/pdf' : 'image/png'),
+              data: cleanBase64,
+            },
+          });
+        }
+      }
+    }
+
+    const contextHeader = [
+      `State: ${sanitizeShortText(state, 80) || 'India'}`,
+      `University: ${sanitizeShortText(university, 140) || 'Selected University'}`,
+      `Course & Branch: ${sanitizeShortText(courseTitle, 100)} (${sanitizeShortText(branchTitle, 100) || 'General'})`,
+      `Syllabus Batch & Semester: ${sanitizeShortText(batch, 80) || 'Standard'} — ${sanitizeShortText(semester, 40) || 'Sem 1'}`,
+      `EXACT SUBJECT: ${cleanSubject}${paperCode ? ` (${sanitizeShortText(paperCode, 40)})` : ''}`,
+      cleanBookTitle
+        ? `SELECTED TEXTBOOK: "${cleanBookTitle}"${cleanBookAuthor ? ` by ${cleanBookAuthor}` : ''}${cleanBookEdition ? ` (${cleanBookEdition})` : ''} [${cleanBookCategory || 'Textbook'}]`
+        : 'SELECTED SOURCE: University Syllabus Unit Outline',
+      `TARGET CHAPTER / UNIT: ${cleanChapter || 'Core Chapter Overview'}`,
+    ].join('\n');
+
+    const promptText = `You are a strict university subject tutor generating study material EXCLUSIVELY for the student's selected subject, selected textbook, and selected chapter/unit.
+
+STRICT ISOLATION RULES:
+1. Generate content ONLY for the exact subject "${cleanSubject}" and the selected textbook/chapter below. NEVER pull topics from any other subject or textbook.
+2. If textbook/chapter text or a file is provided below, ground every definition, concept, example, summary, and MCQ in that exact textbook content. If only syllabus unit topics and textbook title/author are provided, teach those exact chapter/unit topics accurately as treated in that standard textbook—never invent quotes or page citations.
+3. Use clear, simple English that an undergraduate beginner can easily understand, while preserving accurate university exam terminology.
+
+ACADEMIC CONTEXT:
+${contextHeader}
+
+${cleanSourceText ? `PROVIDED TEXTBOOK / CHAPTER / UNIT CONTENT:\n"""\n${cleanSourceText}\n"""\n` : ''}
+Generate a complete, well-structured Chapter Study Kit containing:
+- chapterSummary: A clear 1-paragraph summary of the selected chapter/unit.
+- introduction: How this chapter fits into "${cleanSubject}".
+- beginnerExplanation: Simple-English intuitive explanation with everyday clarity.
+- importantConcepts: 5 to 7 essential terms/concepts & crisp definitions (term + meaning).
+- mainConcepts: 3 core conceptual pillars (title, summary, and 3-4 keyPoints each) suitable for both Concept Notes and Mind Map branches.
+- stepByStep: 4 to 6 step-by-step points explaining how to apply or study this chapter.
+- formulas: 0 to 4 key formulas, accounting rules, laws, or syntax patterns (label, expression, explanation). Leave empty array if purely theoretical.
+- solvedExamples: 1 to 2 clear worked examples or case applications (title, problemOrScenario, steps, solution).
+- realLifeApplications: 3 practical real-world or industry applications.
+- keyTakeaways: 4 to 5 exam-ready revision bullet points.
+- quiz: 5 to 6 chapter-wise Multiple Choice Questions (question, 4 options, correctIndex 0-3, explanation) strictly testing "${cleanChapter || cleanSubject}".`;
+
+    const contents = extraParts.length > 0 ? [...extraParts, { text: promptText }] : promptText;
+
+    const jsonText = await generateDegreeJsonWithRetry(contents, {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          chapterSummary: { type: Type.STRING },
+          introduction: { type: Type.STRING },
+          beginnerExplanation: { type: Type.STRING },
+          importantConcepts: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                term: { type: Type.STRING },
+                meaning: { type: Type.STRING },
+              },
+              required: ['term', 'meaning'],
+            },
+          },
+          mainConcepts: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                summary: { type: Type.STRING },
+                keyPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ['title', 'summary', 'keyPoints'],
+            },
+          },
+          stepByStep: { type: Type.ARRAY, items: { type: Type.STRING } },
+          formulas: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                label: { type: Type.STRING },
+                expression: { type: Type.STRING },
+                explanation: { type: Type.STRING },
+              },
+              required: ['label', 'expression', 'explanation'],
+            },
+          },
+          solvedExamples: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                problemOrScenario: { type: Type.STRING },
+                steps: { type: Type.ARRAY, items: { type: Type.STRING } },
+                solution: { type: Type.STRING },
+              },
+              required: ['title', 'problemOrScenario', 'steps', 'solution'],
+            },
+          },
+          realLifeApplications: { type: Type.ARRAY, items: { type: Type.STRING } },
+          keyTakeaways: { type: Type.ARRAY, items: { type: Type.STRING } },
+          quiz: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                question: { type: Type.STRING },
+                options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                correctIndex: { type: Type.INTEGER },
+                explanation: { type: Type.STRING },
+              },
+              required: ['question', 'options', 'correctIndex', 'explanation'],
+            },
+          },
+        },
+        required: [
+          'chapterSummary',
+          'introduction',
+          'beginnerExplanation',
+          'importantConcepts',
+          'mainConcepts',
+          'stepByStep',
+          'formulas',
+          'solvedExamples',
+          'realLifeApplications',
+          'keyTakeaways',
+          'quiz',
+        ],
+      },
+    });
+
+    const parsed = JSON.parse(jsonText);
+
+    const importantConcepts = (Array.isArray(parsed?.importantConcepts) ? parsed.importantConcepts : [])
+      .filter((c: any) => typeof c?.term === 'string' && typeof c?.meaning === 'string')
+      .slice(0, 10)
+      .map((c: any) => ({
+        term: sanitizeShortText(c.term, 120),
+        meaning: sanitizeShortText(c.meaning, 500),
+      }));
+
+    const mainConcepts = (Array.isArray(parsed?.mainConcepts) ? parsed.mainConcepts : [])
+      .filter((m: any) => typeof m?.title === 'string')
+      .slice(0, 4)
+      .map((m: any) => ({
+        title: sanitizeShortText(m.title, 120),
+        summary: sanitizeShortText(m.summary, 400),
+        keyPoints: (Array.isArray(m.keyPoints) ? m.keyPoints : [])
+          .filter((p: any) => typeof p === 'string' && p.trim())
+          .slice(0, 5)
+          .map((p: string) => sanitizeShortText(p, 240)),
+      }));
+
+    const quiz = (Array.isArray(parsed?.quiz) ? parsed.quiz : [])
+      .filter((q: any) => typeof q?.question === 'string' && Array.isArray(q?.options) && q.options.length >= 2)
+      .slice(0, 8)
+      .map((q: any, idx: number) => {
+        const opts = q.options.slice(0, 4).map((o: any) => sanitizeShortText(String(o || ''), 200));
+        while (opts.length < 4) opts.push('None of the above');
+        const rawIdx = Number(q.correctIndex);
+        const safeIdx = Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < opts.length ? rawIdx : 0;
+        return {
+          id: `tb_q_${Date.now()}_${idx + 1}`,
+          question: sanitizeShortText(q.question, 360),
+          options: opts,
+          correctIndex: safeIdx,
+          explanation: sanitizeShortText(q.explanation || 'Review the chapter concepts above.', 450),
+        };
+      });
+
+    return res.json({
+      studyKit: {
+        chapterSummary: sanitizeShortText(parsed?.chapterSummary, 1400),
+        introduction: sanitizeShortText(parsed?.introduction, 1200),
+        beginnerExplanation: sanitizeShortText(parsed?.beginnerExplanation, 1600),
+        importantConcepts,
+        mainConcepts,
+        stepByStep: (Array.isArray(parsed?.stepByStep) ? parsed.stepByStep : [])
+          .filter((s: any) => typeof s === 'string' && s.trim())
+          .slice(0, 7)
+          .map((s: string) => sanitizeShortText(s, 300)),
+        formulas: (Array.isArray(parsed?.formulas) ? parsed.formulas : [])
+          .filter((f: any) => typeof f?.label === 'string' && typeof f?.expression === 'string')
+          .slice(0, 5)
+          .map((f: any) => ({
+            label: sanitizeShortText(f.label, 120),
+            expression: sanitizeShortText(f.expression, 240),
+            explanation: sanitizeShortText(f.explanation, 320),
+          })),
+        solvedExamples: (Array.isArray(parsed?.solvedExamples) ? parsed.solvedExamples : [])
+          .filter((ex: any) => typeof ex?.title === 'string')
+          .slice(0, 3)
+          .map((ex: any) => ({
+            title: sanitizeShortText(ex.title, 140),
+            problemOrScenario: sanitizeShortText(ex.problemOrScenario, 600),
+            steps: (Array.isArray(ex.steps) ? ex.steps : [])
+              .filter((st: any) => typeof st === 'string' && st.trim())
+              .slice(0, 6)
+              .map((st: string) => sanitizeShortText(st, 300)),
+            solution: sanitizeShortText(ex.solution, 500),
+          })),
+        realLifeApplications: (Array.isArray(parsed?.realLifeApplications) ? parsed.realLifeApplications : [])
+          .filter((a: any) => typeof a === 'string' && a.trim())
+          .slice(0, 5)
+          .map((a: string) => sanitizeShortText(a, 280)),
+        keyTakeaways: (Array.isArray(parsed?.keyTakeaways) ? parsed.keyTakeaways : [])
+          .filter((k: any) => typeof k === 'string' && k.trim())
+          .slice(0, 6)
+          .map((k: string) => sanitizeShortText(k, 280)),
+        quiz,
+      },
+    });
+  } catch (err: any) {
+    console.error('Degree study kit generation failed:', err);
+    const mapped = mapGeminiErrorResponse(err);
+    return res.status(mapped.status).json({ error: mapped.error, isApiKeyMissing: mapped.isApiKeyMissing });
+  }
+});
+
+// -------------------------------------------------------------
+// SCOPED STUDENT SERVER DATA INVENTORY & DELETION ENDPOINTS
+// -------------------------------------------------------------
+app.get('/api/student-data/summary', (req, res) => {
+  const studentId = sanitizeStudentId(req.query.studentId);
+  if (!studentId) {
+    return res.status(400).json({ error: 'Valid studentId query parameter is required.' });
+  }
+
+  const aptitudeStore = readAptitudeStore();
+  const projectStore = readProjectSubmissionsStore();
+  const weeklyStore = readWeeklyQuizStore();
+
+  return res.json({
+    studentId,
+    aptitudeAttemptsCount: Array.isArray(aptitudeStore[studentId]) ? aptitudeStore[studentId].length : 0,
+    weeklyQuizAttemptsCount: Array.isArray(weeklyStore.attemptsByStudent[studentId])
+      ? weeklyStore.attemptsByStudent[studentId].length
+      : 0,
+    projectSubmissionsCount: Array.isArray(projectStore[studentId]) ? projectStore[studentId].length : 0,
+  });
+});
+
+app.delete('/api/student-data', (req, res) => {
+  const studentId = sanitizeStudentId(req.query.studentId || req.body?.studentId);
+  if (!studentId) {
+    return res.status(400).json({ error: 'Valid studentId is required to delete student server data.' });
+  }
+
+  let deletedRecords = 0;
+
+  const aptitudeStore = readAptitudeStore();
+  if (Object.prototype.hasOwnProperty.call(aptitudeStore, studentId)) {
+    deletedRecords += Array.isArray(aptitudeStore[studentId]) ? aptitudeStore[studentId].length : 1;
+    delete aptitudeStore[studentId];
+    writeAptitudeStore(aptitudeStore);
+  }
+
+  const projectStore = readProjectSubmissionsStore();
+  if (Object.prototype.hasOwnProperty.call(projectStore, studentId)) {
+    deletedRecords += Array.isArray(projectStore[studentId]) ? projectStore[studentId].length : 1;
+    delete projectStore[studentId];
+    writeProjectSubmissionsStore(projectStore);
+  }
+
+  const weeklyStore = readWeeklyQuizStore();
+  if (Object.prototype.hasOwnProperty.call(weeklyStore.attemptsByStudent, studentId)) {
+    deletedRecords += Array.isArray(weeklyStore.attemptsByStudent[studentId])
+      ? weeklyStore.attemptsByStudent[studentId].length
+      : 1;
+    delete weeklyStore.attemptsByStudent[studentId];
+    writeWeeklyQuizStore(weeklyStore);
+  }
+
+  return res.json({
+    deleted: true,
+    studentId,
+    deletedRecords,
+  });
+});
+
 // Mount Vite middleware in development or static files in production, and attach Gemini Live WebSocket bridge
 async function startServer() {
   if (!isProd) {
@@ -2019,7 +2630,8 @@ async function startServer() {
         const level = ALLOWED_LEVELS.has(msg.level) ? msg.level : 'intermediate';
         const voiceName = ALLOWED_VOICES.has(msg.voiceName) ? msg.voiceName : 'Zephyr';
         const topic = sanitizeShortText(msg.topic, 150);
-        const studentName = sanitizeShortText(msg.studentName, 60);
+        const isMinor = Boolean(msg.isMinor);
+        const studentName = isMinor ? '' : sanitizeShortText(msg.studentName, 60);
         const category = sanitizeShortText(msg.category, 60);
         const company = sanitizeShortText(msg.company, 80);
         const jobRole = sanitizeShortText(msg.jobRole, 80);
@@ -2058,6 +2670,10 @@ async function startServer() {
                 experienceLevel,
                 interviewType,
                 selectedSkills,
+                cvFileName: sanitizeShortText(msg.cvFileName, 100),
+                cvSkills: Array.isArray(msg.cvSkills)
+                  ? msg.cvSkills.filter((s: unknown) => typeof s === 'string').map((s: string) => sanitizeShortText(s, 60)).slice(0, 20)
+                  : [],
               }),
             },
             callbacks: {

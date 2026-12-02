@@ -13,6 +13,7 @@ import {
   parseDateKey
 } from '../utils/examCountdownPlanner';
 import {
+  DegreeCatalogKey,
   DiplomaBranchInfo,
   DiplomaBranchKey,
   resolveDegreeCatalogKey,
@@ -770,12 +771,12 @@ function getDegreeSubjectPools(
     const semSkills = extractDegreeSemesterSkillQuestions(BTECH_CATALOG.semesters, semNum, 'Subject Knowledge');
     const topicsPool = extractDegreeTopicsPool('btech', semNum, 'Subject Knowledge');
     const btechBanks = [
-      ...TECH_CORE_ENGG_BRANCH_BANK,
-      ...TECH_PROGRAMMING_DSA_BANK,
-      ...MCA_MTECH_ADVANCED_BANK,
+      ...TECH_CORE_ENGG_BRANCH_BANK.map((q) => fromRawMCQ(q, 'Subject Knowledge')),
+      ...TECH_PROGRAMMING_DSA_BANK.map((q) => fromRawMCQ(q, 'Subject Knowledge')),
+      ...MCA_MTECH_ADVANCED_BANK.map((q) => fromRawMCQ(q, 'Subject Knowledge')),
       ...FOUNDATION_MATH_BANK.map((q) => fromRawMCQ(q, 'Subject Knowledge', 1)),
       ...FOUNDATION_PHYSICS_BANK.map((q) => fromRawMCQ(q, 'Subject Knowledge', 1))
-    ].map((q) => (typeof q.minYear !== 'undefined' ? q : fromRawMCQ(q as unknown as RawMCQ, 'Subject Knowledge')));
+    ];
 
     return [...semSkills, ...topicsPool, ...btechBanks];
   }

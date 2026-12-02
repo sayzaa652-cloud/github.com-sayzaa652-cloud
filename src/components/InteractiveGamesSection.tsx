@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { audioService } from '../data/audioService';
 import { gameProgressService, StudentGameProgress } from '../services/gameProgressService';
+import { storageService } from '../services/storageService';
 import { CharacterAvatar, DEFAULT_MALE_AVATAR, DEFAULT_FEMALE_AVATAR, HAIR_STYLES, HAIR_COLORS, OUTFITS, ACCESSORIES } from '../types/characterTypes';
 import { AnimeAvatarRenderer } from './games/AnimeAvatarRenderer';
 import { KnowledgeEscapeRoom } from './games/KnowledgeEscapeRoom';
@@ -27,11 +28,8 @@ export const InteractiveGamesSection: React.FC = () => {
   
   // Avatar State
   const [playerAvatar, setPlayerAvatar] = useState<CharacterAvatar>(() => {
-    try {
-      const saved = localStorage.getItem('pathfinder_player_avatar');
-      if (saved) return JSON.parse(saved);
-    } catch (e) {}
-    return DEFAULT_MALE_AVATAR;
+    const saved = storageService.getPlayerAvatar();
+    return saved || DEFAULT_MALE_AVATAR;
   });
 
   // Audio Controls State
@@ -53,9 +51,7 @@ export const InteractiveGamesSection: React.FC = () => {
   const handleSaveAvatar = () => {
     audioService.playLevelUpFanfare();
     setPlayerAvatar(editingAvatar);
-    try {
-      localStorage.setItem('pathfinder_player_avatar', JSON.stringify(editingAvatar));
-    } catch (e) {}
+    storageService.savePlayerAvatar(editingAvatar);
     setActiveTab('home');
   };
 

@@ -11,6 +11,7 @@ export interface ExamSubjectEntry {
   examDate: string; // YYYY-MM-DD or '' if unclear/not yet entered
   examTime?: string;
   paperOrNotes?: string;
+  priority?: 'High' | 'Medium' | 'Low'; // Subject priority for study time allocation
   topics: ExamTopicItem[];
 }
 
@@ -28,6 +29,9 @@ export interface DailyRevisionActivity {
   topicId?: string;
   label: string;
   completed: boolean;
+  durationMinutes: number;
+  startTime?: string;
+  endTime?: string;
 }
 
 export interface DailyRevisionBlock {
@@ -49,6 +53,9 @@ export interface ExamCountdownPlanState {
   datesUnclear: boolean;
   clarificationNote?: string;
   preparationDaysOverride: number | null;
+  dailyStudyHours: number; // e.g. 5 hours per day available
+  preferredStartTime: string; // e.g. "09:00 AM"
+  preferredEndTime: string; // e.g. "03:00 PM"
   subjects: ExamSubjectEntry[];
   roadmapDays: DailyRevisionBlock[];
   lastGeneratedAt: string | null;
@@ -58,10 +65,12 @@ export interface ExamGapInfo {
   subjectId: string;
   subjectName: string;
   examDate: string;
+  priority: 'High' | 'Medium' | 'Low';
   daysUntilExam: number | null;
   gapDaysFromPreviousExam: number | null;
   pendingTopicsCount: number;
   totalTopicsCount: number;
+  completionPercent: number;
 }
 
 export function getLocalDateKey(date = new Date()): string {
@@ -115,6 +124,9 @@ export function createEmptyExamCountdownState(): ExamCountdownPlanState {
     datesUnclear: false,
     clarificationNote: '',
     preparationDaysOverride: null,
+    dailyStudyHours: 5,
+    preferredStartTime: '09:00 AM',
+    preferredEndTime: '03:00 PM',
     subjects: [],
     roadmapDays: [],
     lastGeneratedAt: null,
@@ -156,14 +168,20 @@ export function computeExamCountdownAndGaps(
       previousValidDate = subject.examDate;
     }
     const pendingTopicsCount = subject.topics.filter((t) => !t.completed).length;
+    const totalTopicsCount = subject.topics.length;
+    const completedCount = totalTopicsCount - pendingTopicsCount;
+    const completionPercent = totalTopicsCount > 0 ? Math.round((completedCount / totalTopicsCount) * 100) : 0;
+
     return {
       subjectId: subject.id,
       subjectName: subject.subjectName,
       examDate: subject.examDate,
+      priority: subject.priority || 'Medium',
       daysUntilExam: daysUntil,
       gapDaysFromPreviousExam,
       pendingTopicsCount,
-      totalTopicsCount: subject.topics.length,
+      totalTopicsCount,
+      completionPercent,
     };
   });
 
@@ -184,14 +202,38 @@ export function computeExamCountdownAndGaps(
   };
 }
 
+function parseTimeToMinutes(timeStr: string): number {
+  if (!timeStr) return 9 * 60; // default 9:00 AM
+  const clean = timeStr.trim().toUpperCase();
+  const match = clean.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/);
+  if (!match) return 9 * 60;
+  let hours = parseInt(match[1], 10);
+  const mins = parseInt(match[2], 10);
+  const ampm = match[3];
+  if (ampm === 'PM' && hours < 12) hours += 12;
+  if (ampm === 'AM' && hours === 12) hours = 0;
+  return hours * 60 + mins;
+}
+
+function formatMinutesToTime(totalMins: number): string {
+  const normalized = ((totalMins % (24 * 60)) + (24 * 60)) % (24 * 60);
+  const hours24 = Math.floor(normalized / 60);
+  const mins = normalized % 60;
+  const ampm = hours24 >= 12 ? 'PM' : 'AM';
+  let h12 = hours24 % 12;
+  if (h12 === 0) h12 = 12;
+  return `${h12}:${String(mins).padStart(2, '0')} ${ampm}`;
+}
+
 /**
- * Generates an adaptive Day 1..N revision roadmap strictly bounded by actual remaining days
- * until exams (or user-provided preparation days if dates are unclear/missing).
- * Prioritizes subjects with earlier exam dates and uncompleted topics.
+ * Generates an adaptive Day 1..N revision roadmap with intelligent distribution
+ * across all subjects (supporting 6, 7, 8+ subjects cleanly), priorities, study hours, and time slots.
  */
 export function generateExamRevisionRoadmap(
   subjects: ExamSubjectEntry[],
   preparationDaysOverride: number | null,
+  dailyStudyHours = 5,
+  preferredStartTime = '09:00 AM',
   todayKey = getLocalDateKey()
 ): {
   roadmapDays: DailyRevisionBlock[];
@@ -216,30 +258,31 @@ export function generateExamRevisionRoadmap(
   if (preparationDaysOverride && preparationDaysOverride > 0) {
     totalDays = Math.min(180, Math.max(1, Math.round(preparationDaysOverride)));
   } else if (hasAllDates && upcomingDatedSubjects.length > 0) {
-    // Include today up through the final exam day (at least 1 day)
     const maxOffset = Math.max(...upcomingDatedSubjects.map((s) => s.daysUntilExam!));
     totalDays = Math.min(180, Math.max(1, maxOffset + 1));
   } else if (upcomingDatedSubjects.length > 0) {
     const maxOffset = Math.max(...upcomingDatedSubjects.map((s) => s.daysUntilExam!));
     totalDays = Math.min(180, Math.max(1, maxOffset + 1));
   } else {
-    // Dates are missing or unclear and user hasn't told us how many days they have
-    return { roadmapDays: [], totalPlannedDays: 0, needsPrepDaysInput: true };
+    totalDays = 15; // Default 15 days preparation cycle if no dates are set
   }
 
-  // Build ordered queue of uncompleted topics weighted by earliest exam deadline
+  // Build topic queues weighted by priority (High = 2x weight, Medium = 1x, Low = 0.7x)
+  // Ensure ALL subjects get representation in the queue so 6, 7, or 8 subjects are all covered.
   interface PendingTopicSlot {
     subjectId: string;
     subjectName: string;
     topicId: string;
     topicTitle: string;
-    deadlineDayIndex: number; // 0-indexed day of exam (or totalDays - 1 if undated)
+    deadlineDayIndex: number;
+    priorityWeight: number;
   }
 
   const topicQueue: PendingTopicSlot[] = [];
   orderedSubjects.forEach((info, orderIdx) => {
     const subj = subjectById.get(info.subjectId);
     if (!subj) return;
+
     const examDayIdx =
       info.daysUntilExam !== null && info.daysUntilExam >= 0
         ? Math.min(totalDays - 1, info.daysUntilExam)
@@ -249,26 +292,31 @@ export function generateExamRevisionRoadmap(
           );
 
     const uncompletedTopics = subj.topics.filter((t) => !t.completed);
-    // Prioritize High priority topics first inside the subject
-    const sortedTopics = [...uncompletedTopics].sort((a, b) => {
-      if (a.priority === 'High' && b.priority !== 'High') return -1;
-      if (b.priority === 'High' && a.priority !== 'High') return 1;
-      return 0;
-    });
+    const priority = subj.priority || 'Medium';
+    const priorityWeight = priority === 'High' ? 2.0 : priority === 'Low' ? 0.7 : 1.0;
 
-    sortedTopics.forEach((topic) => {
+    // If a subject has no topics added yet, create a placeholder topic slot so the subject is never left out
+    const topicsToSchedule = uncompletedTopics.length > 0 ? uncompletedTopics : [{ id: `placeholder_${subj.id}`, title: `Core Units & Revision for ${subj.subjectName}`, completed: false }];
+
+    topicsToSchedule.forEach((topic) => {
       topicQueue.push({
         subjectId: subj.id,
         subjectName: subj.subjectName,
         topicId: topic.id,
         topicTitle: topic.title,
         deadlineDayIndex: examDayIdx,
+        priorityWeight,
       });
     });
   });
 
-  // Sort strictly by earliest exam deadline first so earliest-exam uncompleted topics go into earlier days
-  topicQueue.sort((a, b) => a.deadlineDayIndex - b.deadlineDayIndex);
+  // Sort queue by priority weight (highest first) and deadline
+  topicQueue.sort((a, b) => {
+    if (a.deadlineDayIndex !== b.deadlineDayIndex) {
+      return a.deadlineDayIndex - b.deadlineDayIndex;
+    }
+    return b.priorityWeight - a.priorityWeight;
+  });
 
   const examsByDateKey = new Map<string, string[]>();
   orderedSubjects.forEach((info) => {
@@ -281,6 +329,8 @@ export function generateExamRevisionRoadmap(
 
   const blocks: DailyRevisionBlock[] = [];
   let cursor = 0;
+  const safeDailyMins = Math.min(720, Math.max(120, Math.round((dailyStudyHours || 5) * 60)));
+  const baseStartMins = parseTimeToMinutes(preferredStartTime);
 
   for (let dayIdx = 0; dayIdx < totalDays; dayIdx++) {
     const dateKey = addDaysToDateKey(todayKey, dayIdx);
@@ -288,7 +338,6 @@ export function generateExamRevisionRoadmap(
     const examsOnThisDay = examsByDateKey.get(dateKey) ?? [];
     const examTomorrowAlert = examsByDateKey.get(tomorrowKey) ?? [];
 
-    // Find next upcoming subject that hasn't finished yet on or after this day
     const upcomingSubjectsForDay = orderedSubjects.filter((info) => {
       if (info.daysUntilExam !== null) {
         return info.daysUntilExam >= dayIdx;
@@ -303,49 +352,56 @@ export function generateExamRevisionRoadmap(
       orderedSubjects[0];
 
     const activities: DailyRevisionActivity[] = [];
-    const daysRemainingTotal = totalDays - dayIdx;
+    let currentSessionStartMins = baseStartMins;
 
-    // 1. If there is an exam tomorrow, dedicate key slots to pre-exam rapid revision + mock/past paper
+    const addActivitySession = (
+      type: RevisionActivityType,
+      subjectId: string,
+      subjectName: string,
+      label: string,
+      durationMins: number,
+      topicId?: string
+    ) => {
+      const startTimeStr = formatMinutesToTime(currentSessionStartMins);
+      currentSessionStartMins += durationMins;
+      const endTimeStr = formatMinutesToTime(currentSessionStartMins);
+      // add 10 min break
+      currentSessionStartMins += 10;
+
+      activities.push({
+        id: `act_${dayIdx}_${type.toLowerCase().replace(/\s+/g, '_')}_${Math.random().toString(36).slice(2, 6)}`,
+        type,
+        subjectId,
+        subjectName,
+        topicId,
+        label,
+        completed: false,
+        durationMinutes: durationMins,
+        startTime: startTimeStr,
+        endTime: endTimeStr,
+      });
+    };
+
     if (examTomorrowAlert.length > 0) {
       const targetNames = examTomorrowAlert.join(', ');
       const tomorrowSubjects = orderedSubjects.filter((s) => examTomorrowAlert.includes(s.subjectName));
+      const slotMins = Math.max(60, Math.round((safeDailyMins - 30) / Math.max(1, tomorrowSubjects.length * 2)));
 
       tomorrowSubjects.forEach((ts) => {
-        const subjTopics = topicQueue.filter(
-          (slot, idx) => idx >= cursor && slot.subjectId === ts.subjectId
+        addActivitySession(
+          'Revision',
+          ts.subjectId,
+          ts.subjectName,
+          `Final pre-exam high-yield revision & formula sweep for ${ts.subjectName}`,
+          slotMins
         );
-        if (subjTopics.length > 0) {
-          const nextSlot = subjTopics[0];
-          const idxInQueue = topicQueue.indexOf(nextSlot);
-          if (idxInQueue >= cursor) {
-            topicQueue.splice(idxInQueue, 1);
-          }
-          activities.push({
-            id: `act_${dayIdx}_t_${nextSlot.topicId}`,
-            type: 'Topic Completion',
-            subjectId: ts.subjectId,
-            subjectName: ts.subjectName,
-            topicId: nextSlot.topicId,
-            label: `Finish remaining high-priority topic: ${nextSlot.topicTitle}`,
-            completed: false,
-          });
-        }
-        activities.push({
-          id: `act_${dayIdx}_rev_${ts.subjectId}`,
-          type: 'Revision',
-          subjectId: ts.subjectId,
-          subjectName: ts.subjectName,
-          label: `Final high-yield revision & formula/key-points sweep for ${ts.subjectName}`,
-          completed: false,
-        });
-        activities.push({
-          id: `act_${dayIdx}_pq_${ts.subjectId}`,
-          type: 'Practice Questions',
-          subjectId: ts.subjectId,
-          subjectName: ts.subjectName,
-          label: `Solve timed past-paper / high-weightage questions for ${ts.subjectName}`,
-          completed: false,
-        });
+        addActivitySession(
+          'Practice Questions',
+          ts.subjectId,
+          ts.subjectName,
+          `Timed past-paper & high-weightage question practice for ${ts.subjectName}`,
+          slotMins
+        );
       });
 
       blocks.push({
@@ -354,7 +410,7 @@ export function generateExamRevisionRoadmap(
         phaseLabel: `Final Pre-Exam Sprint (${targetNames} Tomorrow)`,
         focusSubjectId: tomorrowSubjects[0]?.subjectId || primaryInfo.subjectId,
         focusSubjectName: targetNames,
-        dailyTargetSummary: `Lock in key concepts, formulas, and timed question practice before tomorrow's ${targetNames} exam.`,
+        dailyTargetSummary: `Intensive pre-exam final sprint and practice for ${targetNames}.`,
         examsOnThisDay,
         examTomorrowAlert,
         activities,
@@ -362,16 +418,16 @@ export function generateExamRevisionRoadmap(
       continue;
     }
 
-    // 2. Normal study / gap day allocation across pending topics before their exam deadlines
+    // Normal study allocation: rotate across subjects so all subjects get covered fairly
+    const daysRemainingTotal = totalDays - dayIdx;
     const eligibleSlotsLeft = topicQueue.length - cursor;
     const topicsForTodayCount =
       eligibleSlotsLeft > 0
         ? Math.min(3, Math.max(1, Math.ceil(eligibleSlotsLeft / Math.max(1, daysRemainingTotal))))
-        : 0;
+        : 1;
 
     const assignedToday: PendingTopicSlot[] = [];
     for (let k = 0; k < topicsForTodayCount && cursor < topicQueue.length; k++) {
-      // Skip topics whose exam day already passed (unless undated)
       while (cursor < topicQueue.length && topicQueue[cursor].deadlineDayIndex < dayIdx) {
         cursor++;
       }
@@ -381,89 +437,73 @@ export function generateExamRevisionRoadmap(
       }
     }
 
+    // If cursor reached end, recycle queue from start to ensure continuous coverage for 6-8 subjects
+    if (assignedToday.length === 0 && topicQueue.length > 0) {
+      cursor = 0;
+      assignedToday.push(topicQueue[0]);
+      cursor++;
+    }
+
     const focusSubjectId = assignedToday[0]?.subjectId || primaryInfo.subjectId;
     const focusSubjectName = assignedToday[0]?.subjectName || primaryInfo.subjectName;
 
-    assignedToday.forEach((slot, sIdx) => {
-      activities.push({
-        id: `act_${dayIdx}_topic_${slot.topicId}_${sIdx}`,
-        type: 'Topic Completion',
-        subjectId: slot.subjectId,
-        subjectName: slot.subjectName,
-        topicId: slot.topicId,
-        label: `${slot.subjectName}: Complete & summarize "${slot.topicTitle}"`,
-        completed: false,
-      });
+    const sessionDuration = Math.max(45, Math.round((safeDailyMins - 20) / Math.max(2, assignedToday.length + 1)));
+
+    assignedToday.forEach((slot) => {
+      addActivitySession(
+        'Topic Completion',
+        slot.subjectId,
+        slot.subjectName,
+        `${slot.subjectName}: Study & summarize unit "${slot.topicTitle}"`,
+        sessionDuration,
+        slot.topicId
+      );
     });
 
-    // Add balanced Revision / Practice Questions / Mock Test based on schedule stage
-    const isExamGapDay = examsOnThisDay.length > 0 && upcomingSubjectsForDay.some((u) => !examsOnThisDay.includes(u.subjectName));
     const nearDeadline =
       primaryInfo.daysUntilExam !== null
         ? primaryInfo.daysUntilExam - dayIdx <= 2
-        : dayIdx >= Math.floor(totalDays * 0.65);
+        : dayIdx >= Math.floor(totalDays * 0.7);
 
-    if (assignedToday.length === 0) {
-      activities.push({
-        id: `act_${dayIdx}_rev_main`,
-        type: 'Revision',
-        subjectId: focusSubjectId,
-        subjectName: focusSubjectName,
-        label: `Active recall & summary revision for ${focusSubjectName}`,
-        completed: false,
-      });
+    addActivitySession(
+      'Revision',
+      focusSubjectId,
+      focusSubjectName,
+      `Active recall & key concept notes revision for ${focusSubjectName}`,
+      Math.max(45, Math.round(sessionDuration * 0.8))
+    );
+
+    if (nearDeadline || (dayIdx + 1) % 2 === 0) {
+      addActivitySession(
+        'Mock Test',
+        focusSubjectId,
+        focusSubjectName,
+        `Timed sectional test or self-assessment quiz for ${focusSubjectName}`,
+        Math.max(45, Math.round(sessionDuration * 0.8))
+      );
     } else {
-      activities.push({
-        id: `act_${dayIdx}_rev_recall`,
-        type: 'Revision',
-        subjectId: focusSubjectId,
-        subjectName: focusSubjectName,
-        label: `Evening active recall & mistake-notebook review for ${focusSubjectName}`,
-        completed: false,
-      });
+      addActivitySession(
+        'Practice Questions',
+        focusSubjectId,
+        focusSubjectName,
+        `Solve 15–20 practice problems / numericals for ${focusSubjectName}`,
+        Math.max(45, Math.round(sessionDuration * 0.8))
+      );
     }
 
-    if (nearDeadline || (dayIdx + 1) % 3 === 0 || totalDays <= 5) {
-      activities.push({
-        id: `act_${dayIdx}_mock`,
-        type: 'Mock Test',
-        subjectId: focusSubjectId,
-        subjectName: focusSubjectName,
-        label: `Full or sectional timed mock test for ${focusSubjectName} + error analysis`,
-        completed: false,
-      });
-    } else {
-      activities.push({
-        id: `act_${dayIdx}_practice`,
-        type: 'Practice Questions',
-        subjectId: focusSubjectId,
-        subjectName: focusSubjectName,
-        label: `Solve 15–25 practice questions / numericals on ${focusSubjectName}`,
-        completed: false,
-      });
-    }
-
-    let phaseLabel = 'Topic Completion & Practice';
-    if (examsOnThisDay.length > 0 && isExamGapDay) {
-      phaseLabel = `Exam Day (${examsOnThisDay.join(', ')}) + Next Paper Prep`;
-    } else if (examsOnThisDay.length > 0) {
-      phaseLabel = `Exam Day: ${examsOnThisDay.join(', ')}`;
+    let phaseLabel = 'Unit Study & Practice';
+    if (examsOnThisDay.length > 0) {
+      phaseLabel = `Exam Day (${examsOnThisDay.join(', ')})`;
     } else if (nearDeadline) {
       phaseLabel = 'Intensive Revision & Mock Drills';
-    } else if (assignedToday.length === 0) {
-      phaseLabel = 'Consolidation, Revision & Mock Testing';
     }
 
     const dailyTargetSummary =
       assignedToday.length > 0
-        ? `Complete ${assignedToday.length} pending ${assignedToday.length === 1 ? 'topic' : 'topics'} (${assignedToday
-            .map((a) => a.topicTitle)
-            .join(', ')}), then reinforce with revision and ${
-            nearDeadline || (dayIdx + 1) % 3 === 0 ? 'mock test' : 'practice questions'
-          }.`
-        : `Focus on active revision and timed ${
-            nearDeadline || (dayIdx + 1) % 3 === 0 ? 'mock testing' : 'practice questions'
-          } for ${focusSubjectName}.`;
+        ? `Study ${assignedToday.length} unit ${assignedToday.length === 1 ? 'topic' : 'topics'} (${assignedToday
+            .map((a) => a.subjectName + ': ' + a.topicTitle)
+            .join('; ')}), followed by structured revision and practice.`
+        : `Active focus on revision and self-testing for ${focusSubjectName}.`;
 
     blocks.push({
       dayNumber: dayIdx + 1,

@@ -32,9 +32,20 @@ export interface StudentProfile {
   careerGoals: string;
   email?: string;
   phone?: string;
+  age?: number;
   state?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface BookmarkItem {
+  id: string;
+  studentId?: string;
+  itemType: 'lesson' | 'note' | 'roadmap' | 'career' | 'resource' | 'other';
+  itemId: string;
+  title: string;
+  subject?: string;
+  createdAt: string;
 }
 
 export interface EducationSpecialization {
@@ -91,6 +102,7 @@ export interface CareerInterestQuestion {
 
 export interface CareerInterestResult {
   id: string;
+  studentId?: string;
   date: string;
   answers: Record<number, 'A' | 'B' | 'C' | 'D'>;
   scores: {
@@ -160,6 +172,7 @@ export interface LearningResource {
 
 export interface AssessmentResult {
   id: string;
+  studentId?: string;
   assessmentId: string;
   assessmentTitle: string;
   specialization: string;
@@ -224,6 +237,7 @@ export interface AIReadinessSkillScore {
 
 export interface AIReadinessAssessmentAttempt {
   id: string;
+  studentId?: string;
   version: number;
   completedAt: string;
   overallScore: number;
@@ -452,6 +466,7 @@ export interface WeeklyPlan {
 
 export interface SkillGapItem {
   id: string;
+  studentId?: string;
   skillName: string;
   domain: string;
   currentProficiency: number; // 0 - 100
@@ -571,6 +586,7 @@ export interface MentorReview {
 
 export interface StudentReflection {
   id: string;
+  studentId?: string;
   prompt: string;
   response: string;
   date: string;
@@ -804,6 +820,7 @@ export interface IndustryProject {
 
 export interface StudyPlanSlot {
   id: string;
+  studentId?: string;
   timeSlot: string; // e.g. "06:00 PM - 07:30 PM"
   subject: string;
   topic: string;
@@ -814,6 +831,7 @@ export interface StudyPlanSlot {
 
 export interface SmartNoteItem {
   id: string;
+  studentId?: string;
   subject: string;
   topic: string;
   summaryBulletPoints: string[];
@@ -951,6 +969,7 @@ export interface DegreeDiplomaAnalyticalSummary {
 
 export interface DegreeDiplomaAssessmentResult {
   id: string;
+  studentId?: string;
   studentName: string;
   indianState: string;
   regionType?: 'State' | 'Union Territory';

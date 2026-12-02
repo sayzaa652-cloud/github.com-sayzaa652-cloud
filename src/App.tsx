@@ -57,6 +57,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [profile, setProfile] = useState<StudentProfile | null>(() => storageService.getProfile());
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [creatingNewProfile, setCreatingNewProfile] = useState(false);
+  const activeStudentId = storageService.getOrCreateStudentId(profile);
   
   // Current active assessment
   const [activeAssessment, setActiveAssessment] = useState<Assessment | null>(null);
@@ -118,8 +120,16 @@ export default function App() {
   const activeInterStateBoard = getIntermediateStateBoardConfig(selectedInterStateBoardId);
 
   const handleSaveProfile = (newProfile: StudentProfile) => {
-    setProfile(newProfile);
-    storageService.saveProfile(newProfile);
+    let profileToSave = newProfile;
+    if (creatingNewProfile) {
+      const freshId = storageService.createFreshStudentWorkspaceId();
+      profileToSave = { ...newProfile, id: freshId };
+      setCreatingNewProfile(false);
+    }
+    storageService.saveProfile(profileToSave);
+    setProfile(storageService.getProfile());
+    setAssessmentResults(storageService.getAssessmentResults());
+    setCareerInterest(storageService.getCareerInterestResult());
   };
 
   const handleRefreshFromStorage = () => {
@@ -155,8 +165,9 @@ export default function App() {
       level.toLowerCase().includes('polytechnic');
 
     const updated: StudentProfile = {
-      id: profile?.id || `student-${Date.now()}`,
+      id: profile?.id || activeStudentId,
       name: extra?.studentName?.trim() || profile?.name || 'Student',
+      age: profile?.age,
       educationLevel: level,
       boardOrUniversity: extra?.boardOrUniversity?.trim() || profile?.boardOrUniversity || 'Telangana Intermediate (TSBIE)',
       state: extra?.state?.trim() || profile?.state,
@@ -237,7 +248,10 @@ export default function App() {
         activeTab={activeAssessment ? 'assessments' : activeTab}
         setActiveTab={(tab) => navigateToTab(tab)}
         profile={profile}
-        onOpenProfileModal={() => setIsProfileModalOpen(true)}
+        onOpenProfileModal={() => {
+          setCreatingNewProfile(false);
+          setIsProfileModalOpen(true);
+        }}
       />
 
       {/* Main Content Area */}
@@ -392,7 +406,10 @@ export default function App() {
                   onStartAssessment={handleLaunchAssessment}
                   profile={profile}
                   onSetAsProfile={handleSetAsProfile}
-                  onOpenOnboarding={() => setIsProfileModalOpen(true)}
+                  onOpenOnboarding={() => {
+                    setCreatingNewProfile(false);
+                    setIsProfileModalOpen(true);
+                  }}
                   careerInterest={careerInterest}
                 />
               </div>
@@ -400,6 +417,7 @@ export default function App() {
 
             {activeTab === 'quiz' && (
               <CareerInterestQuiz
+                key={activeStudentId}
                 onSelectCourse={(courseTitle, recommendation) => {
                   setSelectedExplorerCourse(courseTitle);
                   setSelectedExplorerRec(recommendation || null);
@@ -414,7 +432,10 @@ export default function App() {
                 onStartAssessment={handleLaunchAssessment}
                 profile={profile}
                 onSetAsProfile={handleSetAsProfile}
-                onOpenOnboarding={() => setIsProfileModalOpen(true)}
+                onOpenOnboarding={() => {
+                  setCreatingNewProfile(false);
+                  setIsProfileModalOpen(true);
+                }}
                 initialSelectedCourse={selectedExplorerCourse}
                 initialRecommendation={selectedExplorerRec}
                 careerInterest={careerInterest}
@@ -423,13 +444,17 @@ export default function App() {
             )}
 
             {activeTab === 'games' && (
-              <InteractiveGamesSection />
+              <InteractiveGamesSection key={activeStudentId} />
             )}
 
             {activeTab === 'weekly-quiz' && (
               <WeeklyQuizView
+                key={activeStudentId}
                 profile={profile}
-                onOpenProfileModal={() => setIsProfileModalOpen(true)}
+                onOpenProfileModal={() => {
+                  setCreatingNewProfile(false);
+                  setIsProfileModalOpen(true);
+                }}
               />
             )}
 
@@ -491,7 +516,7 @@ export default function App() {
                     </div>
 
                     {assessmentTabMode === 'degree_diploma' ? (
-                      <DegreeDiplomaAssessmentSection profile={profile} />
+                      <DegreeDiplomaAssessmentSection key={activeStudentId} profile={profile} />
                     ) : (
                       <>
                         {/* Hero Banner for Degree & Diploma Assessment System */}
@@ -754,6 +779,7 @@ export default function App() {
             {/* Core Feature 2: Personalized Learning Roadmap */}
             {activeTab === 'roadmap' && (
               <PersonalizedLearningRoadmap
+                key={activeStudentId}
                 profile={profile}
                 assessmentResults={assessmentResults}
                 onExploreCourses={() => navigateToTab('explorer')}
@@ -764,9 +790,13 @@ export default function App() {
             {/* Core Feature 3: Skill Gap Tracker */}
             {activeTab === 'skill-gaps' && (
               <SkillGapTracker
+                key={activeStudentId}
                 profile={profile}
                 assessmentResults={assessmentResults}
-                onOpenProfileModal={() => setIsProfileModalOpen(true)}
+                onOpenProfileModal={() => {
+                  setCreatingNewProfile(false);
+                  setIsProfileModalOpen(true);
+                }}
                 onTakeAssessment={(spec) =>
                   handleLaunchAssessment(
                     profile?.educationLevel?.trim() || 'General Diagnostic',
@@ -783,6 +813,7 @@ export default function App() {
             {/* Conversational AI Chatbot (ChatGPT-style) */}
             {activeTab === 'chat' && (
               <AIChatView
+                key={activeStudentId}
                 profile={profile}
                 assessmentResults={assessmentResults}
               />
@@ -790,12 +821,13 @@ export default function App() {
 
             {/* Real-Time English Voice Chatbot (Gemini Live API) */}
             {activeTab === 'voice-coach' && (
-              <EnglishVoiceChatbot profile={profile} />
+              <EnglishVoiceChatbot key={activeStudentId} profile={profile} />
             )}
 
             {/* Core Feature 4: AI Socratic Mentor & Mentor-in-the-Loop */}
             {activeTab === 'mentor' && (
               <MentorPortal
+                key={activeStudentId}
                 profile={profile}
                 assessmentResults={assessmentResults}
                 onExploreCourses={() => navigateToTab('explorer')}
@@ -813,11 +845,12 @@ export default function App() {
             )}
 
             {activeTab === 'study-planet' && (
-              <StudyPlanetPlanner />
+              <StudyPlanetPlanner key={activeStudentId} studentId={activeStudentId} />
             )}
 
             {activeTab === 'ai-readiness' && (
               <AIReadinessSection
+                key={activeStudentId}
                 profile={profile}
                 onExploreCourses={() => navigateToTab('explorer')}
               />
@@ -826,7 +859,10 @@ export default function App() {
             {activeTab === 'profile' && (
               <ProfileView
                 profile={profile}
-                onEditProfile={() => setIsProfileModalOpen(true)}
+                onEditProfile={() => {
+                  setCreatingNewProfile(false);
+                  setIsProfileModalOpen(true);
+                }}
                 assessmentResults={assessmentResults}
                 careerInterest={careerInterest}
                 onRetakeAssessment={(spec) => {
@@ -845,6 +881,10 @@ export default function App() {
                 }}
                 onRetakeQuiz={() => navigateToTab('quiz')}
                 onPortfolioImported={handleRefreshFromStorage}
+                onStartNewProfile={() => {
+                  setCreatingNewProfile(true);
+                  setIsProfileModalOpen(true);
+                }}
               />
             )}
           </>
@@ -855,8 +895,11 @@ export default function App() {
       {/* Student Onboarding & Profile Modal */}
       <StudentOnboardingModal
         isOpen={isProfileModalOpen}
-        onClose={() => setIsProfileModalOpen(false)}
-        initialProfile={profile}
+        onClose={() => {
+          setIsProfileModalOpen(false);
+          setCreatingNewProfile(false);
+        }}
+        initialProfile={creatingNewProfile ? null : profile}
         onSaveProfile={handleSaveProfile}
       />
 
