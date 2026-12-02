@@ -725,6 +725,9 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
     setStudyType(val);
   };
 
+  const parsedAgeCheck = useMemo(() => validateStudentAge(ageInput), [ageInput]);
+  const isEnteredMinor = Boolean(parsedAgeCheck.valid && typeof parsedAgeCheck.age === 'number' && parsedAgeCheck.age < 18);
+
   if (!isOpen) return null;
 
   const toggleInterest = (interest: string) => {
@@ -742,9 +745,6 @@ export const StudentOnboardingModal: React.FC<StudentOnboardingModalProps> = ({
       setCustomInterest('');
     }
   };
-
-  const parsedAgeCheck = useMemo(() => validateStudentAge(ageInput), [ageInput]);
-  const isEnteredMinor = Boolean(parsedAgeCheck.valid && typeof parsedAgeCheck.age === 'number' && parsedAgeCheck.age < 18);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
