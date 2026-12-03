@@ -60,6 +60,7 @@ interface EducationHierarchySelectorProps {
     extra?: ProfilePathwayExtra
   ) => void;
   onOpenOnboarding?: () => void;
+  onOpenApiSettings?: () => void;
   profile?: StudentProfile | null;
   initialSelectedCourse?: string | null;
   initialRecommendation?: CareerInterestResult['recommendations'][number] | null;
@@ -71,6 +72,7 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
   onStartAssessment,
   onSetAsProfile,
   onOpenOnboarding,
+  onOpenApiSettings,
   profile,
   initialSelectedCourse,
   initialRecommendation,
@@ -792,6 +794,7 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
           syncedYear={selectedLevelId === 'undergraduate' ? selectedYear : undefined}
           syncedSemester={selectedLevelId === 'undergraduate' ? selectedSemester : undefined}
           onStartAssessment={onStartAssessment}
+          onOpenApiSettings={onOpenApiSettings}
         />
       ) : (
         <>

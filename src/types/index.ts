@@ -34,6 +34,9 @@ export interface StudentProfile {
   phone?: string;
   age?: number;
   state?: string;
+  collegeName?: string;
+  secondLanguage?: string;
+  selectedElectives?: string[];
   createdAt: string;
   updatedAt: string;
 }

@@ -34,12 +34,12 @@ import { StudyPlanetPlanner } from './components/StudyPlanetPlanner';
 import { ComprehensiveSkillAssessment } from './components/ComprehensiveSkillAssessment';
 import { AIChatView } from './components/AIChatView';
 import { EnglishVoiceChatbot } from './components/EnglishVoiceChatbot';
-import { InteractiveGamesSection } from './components/InteractiveGamesSection';
 import { DegreeDiplomaAssessmentSection } from './components/DegreeDiplomaAssessmentSection';
 import { WeeklyQuizView } from './components/WeeklyQuizView';
 
 import { Assessment, StudentProfile, AssessmentResult, CareerInterestResult } from './types';
 import { storageService } from './services/storageService';
+import { authService } from './services/authService';
 import { getOrGenerateAssessment } from './services/assessmentGenerator';
 import { CURATED_ASSESSMENTS } from './data/curatedAssessments';
 import { buildIntermediateStreamAssessment } from './data/intermediateStreamAssessments';
@@ -96,6 +96,31 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleOpenApiSettings = () => {
+    navigateToTab('profile');
+    setTimeout(() => {
+      document.getElementById('api-configuration-section')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    }, 150);
+  };
+
+  // Sync authenticated server student session on app boot
+  useEffect(() => {
+    let mounted = true;
+    authService.refreshSessionAndByok().then(({ session }) => {
+      if (!mounted) return;
+      if (session.authenticated && session.student?.studentId) {
+        storageService.syncAuthenticatedWorkspace(session.student.studentId);
+        handleRefreshFromStorage();
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   // Refresh records on change
   useEffect(() => {
     setAssessmentResults(storageService.getAssessmentResults());
@@ -125,6 +150,10 @@ export default function App() {
       const freshId = storageService.createFreshStudentWorkspaceId();
       profileToSave = { ...newProfile, id: freshId };
       setCreatingNewProfile(false);
+    } else if (!profile?.id) {
+      // Connect existing pre-onboarding student ID if registering initial profile
+      const currentActiveId = activeStudentId || storageService.getActiveStudentId();
+      profileToSave = { ...newProfile, id: currentActiveId };
     }
     storageService.saveProfile(profileToSave);
     setProfile(storageService.getProfile());
@@ -410,6 +439,7 @@ export default function App() {
                     setCreatingNewProfile(false);
                     setIsProfileModalOpen(true);
                   }}
+                  onOpenApiSettings={handleOpenApiSettings}
                   careerInterest={careerInterest}
                 />
               </div>
@@ -436,15 +466,12 @@ export default function App() {
                   setCreatingNewProfile(false);
                   setIsProfileModalOpen(true);
                 }}
+                onOpenApiSettings={handleOpenApiSettings}
                 initialSelectedCourse={selectedExplorerCourse}
                 initialRecommendation={selectedExplorerRec}
                 careerInterest={careerInterest}
                 fromQuiz={explorerFromQuiz}
               />
-            )}
-
-            {activeTab === 'games' && (
-              <InteractiveGamesSection key={activeStudentId} />
             )}
 
             {activeTab === 'weekly-quiz' && (
@@ -816,12 +843,17 @@ export default function App() {
                 key={activeStudentId}
                 profile={profile}
                 assessmentResults={assessmentResults}
+                onOpenApiSettings={handleOpenApiSettings}
               />
             )}
 
             {/* Real-Time English Voice Chatbot (Gemini Live API) */}
             {activeTab === 'voice-coach' && (
-              <EnglishVoiceChatbot key={activeStudentId} profile={profile} />
+              <EnglishVoiceChatbot
+                key={activeStudentId}
+                profile={profile}
+                onOpenApiSettings={handleOpenApiSettings}
+              />
             )}
 
             {/* Core Feature 4: AI Socratic Mentor & Mentor-in-the-Loop */}
@@ -832,6 +864,7 @@ export default function App() {
                 assessmentResults={assessmentResults}
                 onExploreCourses={() => navigateToTab('explorer')}
                 onOpenRoadmap={() => navigateToTab('roadmap')}
+                onOpenApiSettings={handleOpenApiSettings}
               />
             )}
 
@@ -845,7 +878,12 @@ export default function App() {
             )}
 
             {activeTab === 'study-planet' && (
-              <StudyPlanetPlanner key={activeStudentId} studentId={activeStudentId} />
+              <StudyPlanetPlanner
+                key={activeStudentId}
+                studentId={activeStudentId}
+                onProfileUpdated={handleRefreshFromStorage}
+                onOpenApiSettings={handleOpenApiSettings}
+              />
             )}
 
             {activeTab === 'ai-readiness' && (

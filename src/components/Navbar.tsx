@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   Compass, GraduationCap, Sparkles, User, BrainCircuit,
   FileCheck, Map, Target, Bot, Briefcase, MessageSquare,
-  Gamepad2, Menu, X, ChevronDown, Home, Mic, Bookmark, CheckSquare
+  Menu, X, ChevronDown, Home, Mic, Bookmark, CheckSquare
 } from 'lucide-react';
 import { StudentProfile } from '../types';
 
@@ -20,7 +20,6 @@ export type NavTab =
   | 'mentor'
   | 'careers'
   | 'ai-readiness'
-  | 'games'
   | 'profile';
 
 interface NavbarProps {
@@ -52,7 +51,6 @@ const NAV_ITEMS: NavItemConfig[] = [
   { id: 'mentor', label: 'Mentorship', icon: Bot, group: 'more' },
   { id: 'careers', label: 'Careers', icon: Briefcase, group: 'more' },
   { id: 'ai-readiness', label: 'AI Readiness', icon: BrainCircuit, group: 'more' },
-  { id: 'games', label: 'Games', icon: Gamepad2, group: 'more' },
 ];
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -91,7 +89,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     setMoreMenuOpen(false);
   };
 
-  const isMoreActive = ['voice-coach', 'study-planet', 'mentor', 'careers', 'ai-readiness', 'games'].includes(activeTab);
+  const isMoreActive = ['voice-coach', 'study-planet', 'mentor', 'careers', 'ai-readiness'].includes(activeTab);
   const isXlOnlyActiveInLg = ['quiz', 'skill-gaps'].includes(activeTab);
 
   return (

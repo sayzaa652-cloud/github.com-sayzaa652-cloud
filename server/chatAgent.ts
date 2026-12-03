@@ -98,11 +98,17 @@ function getTotalCacheBytes(): number {
   return total;
 }
 
-function setCachedDocument(entry: CachedDocumentEntry): void {
-  if (documentCache.has(entry.fileHash)) {
-    documentCache.delete(entry.fileHash);
+function makeStudentCacheKey(studentId: string, fileHash: string): string {
+  const safeStudent = (studentId || 'anon').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80) || 'anon';
+  return `${safeStudent}:${fileHash}`;
+}
+
+function setCachedDocument(studentId: string, entry: CachedDocumentEntry): void {
+  const scopedKey = makeStudentCacheKey(studentId, entry.fileHash);
+  if (documentCache.has(scopedKey)) {
+    documentCache.delete(scopedKey);
   }
-  documentCache.set(entry.fileHash, entry);
+  documentCache.set(scopedKey, entry);
 
   // Evict LRU entries if over count or memory budget
   while (
@@ -115,13 +121,14 @@ function setCachedDocument(entry: CachedDocumentEntry): void {
   }
 }
 
-function getCachedDocument(fileHash: string): CachedDocumentEntry | undefined {
-  const existing = documentCache.get(fileHash);
+function getCachedDocument(studentId: string, fileHash: string): CachedDocumentEntry | undefined {
+  const scopedKey = makeStudentCacheKey(studentId, fileHash);
+  const existing = documentCache.get(scopedKey);
   if (!existing) return undefined;
   existing.lastAccessedAt = Date.now();
   // Refresh LRU position
-  documentCache.delete(fileHash);
-  documentCache.set(fileHash, existing);
+  documentCache.delete(scopedKey);
+  documentCache.set(scopedKey, existing);
   return existing;
 }
 
@@ -322,7 +329,7 @@ interface NormalizedAttachmentResult {
   fromCache: boolean;
 }
 
-function processAttachmentIntoCache(attachment: any): NormalizedAttachmentResult | null {
+function processAttachmentIntoCache(studentId: string, attachment: any): NormalizedAttachmentResult | null {
   if (!attachment || typeof attachment !== 'object') return null;
 
   const fileName =
@@ -332,9 +339,9 @@ function processAttachmentIntoCache(attachment: any): NormalizedAttachmentResult
   const rawMime = typeof attachment.mimeType === 'string' ? attachment.mimeType.trim().toLowerCase() : '';
   const lowerName = fileName.toLowerCase();
 
-  // Check if client passed an existing cache key (avoids redundant re-upload / re-processing)
+  // Check if client passed an existing cache key scoped strictly to this studentId
   if (typeof attachment.fileHash === 'string' && attachment.fileHash.trim()) {
-    const cached = getCachedDocument(attachment.fileHash.trim());
+    const cached = getCachedDocument(studentId, attachment.fileHash.trim());
     if (cached) {
       return {
         fileHash: cached.fileHash,
@@ -352,7 +359,7 @@ function processAttachmentIntoCache(attachment: any): NormalizedAttachmentResult
   if (typeof attachment.textContent === 'string' && attachment.textContent.trim()) {
     const cleanText = redactPiiText(attachment.textContent.trim().slice(0, 24000));
     const fileHash = crypto.createHash('sha256').update(`${fileName}:${cleanText}`).digest('hex').slice(0, 24);
-    const existing = getCachedDocument(fileHash);
+    const existing = getCachedDocument(studentId, fileHash);
     if (existing) {
       return {
         fileHash: existing.fileHash,
@@ -363,7 +370,7 @@ function processAttachmentIntoCache(attachment: any): NormalizedAttachmentResult
         fromCache: true,
       };
     }
-    setCachedDocument({
+    setCachedDocument(studentId, {
       fileHash,
       fileName,
       mimeType: rawMime || 'text/plain',
@@ -394,7 +401,7 @@ function processAttachmentIntoCache(attachment: any): NormalizedAttachmentResult
     }
 
     const fileHash = crypto.createHash('sha256').update(cleanBase64).digest('hex').slice(0, 24);
-    const existing = getCachedDocument(fileHash);
+    const existing = getCachedDocument(studentId, fileHash);
     if (existing) {
       return {
         fileHash: existing.fileHash,
@@ -415,7 +422,7 @@ function processAttachmentIntoCache(attachment: any): NormalizedAttachmentResult
       try {
         const buf = Buffer.from(cleanBase64, 'base64');
         const extracted = redactPiiText(extractTextFromDocxBufferSafe(buf).slice(0, 24000));
-        setCachedDocument({
+        setCachedDocument(studentId, {
           fileHash,
           fileName,
           mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -453,7 +460,7 @@ function processAttachmentIntoCache(attachment: any): NormalizedAttachmentResult
       const resolvedMime = isPdf ? 'application/pdf' : rawMime || 'image/png';
       const kind: 'pdf' | 'image' = isPdf ? 'pdf' : 'image';
       const approxBytes = Math.floor((cleanBase64.length * 3) / 4);
-      setCachedDocument({
+      setCachedDocument(studentId, {
         fileHash,
         fileName,
         mimeType: resolvedMime,
@@ -500,6 +507,13 @@ function decodeXmlEntities(str: string): string {
     .trim();
 }
 
+const SEARCH_CACHE_TTL_MS = 2 * 60 * 1000;
+const MAX_SEARCH_CACHE = 30;
+const liveSearchCache = new Map<
+  string,
+  { expiresAt: number; result: { contextText: string; sources: VerifiedSourceLink[] } }
+>();
+
 async function performLiveWebSearch(query: string): Promise<{
   contextText: string;
   sources: VerifiedSourceLink[];
@@ -509,6 +523,13 @@ async function performLiveWebSearch(query: string): Promise<{
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 140);
+
+  const cacheKey = cleanQ.toLowerCase();
+  const cachedEntry = liveSearchCache.get(cacheKey);
+  if (cachedEntry && cachedEntry.expiresAt > Date.now()) {
+    return cachedEntry.result;
+  }
+
   const sources: VerifiedSourceLink[] = [];
   const seenUrls = new Set<string>();
   const snippets: string[] = [];
@@ -518,94 +539,98 @@ async function performLiveWebSearch(query: string): Promise<{
       cleanQ
     );
 
-  // 1. Live Google News RSS (headlines, dates, publishers, and clickable URLs)
-  try {
-    const rssUrl = isBroadCurrentAffairs
-      ? 'https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en'
-      : `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQ)}&hl=en-IN&gl=IN&ceid=IN:en`;
+  const rssUrl = isBroadCurrentAffairs
+    ? 'https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en'
+    : `https://news.google.com/rss/search?q=${encodeURIComponent(cleanQ)}&hl=en-IN&gl=IN&ceid=IN:en`;
+  const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+    cleanQ
+  )}&srlimit=3&utf8=&format=json`;
 
-    const rssRes = await fetch(rssUrl, {
-      signal: AbortSignal.timeout(5000),
+  // Run Google News RSS and Wikipedia Live Search concurrently with tight timeouts
+  const [rssOutcome, wikiOutcome] = await Promise.allSettled([
+    fetch(rssUrl, {
+      signal: AbortSignal.timeout(3500),
       headers: { 'User-Agent': 'Mozilla/5.0 PathFinderAgent/1.0' },
-    });
+    }).then(async (res) => (res.ok ? res.text() : '')),
+    fetch(wikiUrl, {
+      signal: AbortSignal.timeout(3500),
+      headers: { 'User-Agent': 'PathFinderStudentAgent/1.0 (educational)' },
+    }).then(async (res) => (res.ok ? res.json() : null)),
+  ]);
 
-    if (rssRes.ok) {
-      const xml = await rssRes.text();
-      const itemRegex = /<item>([\s\S]*?)<\/item>/g;
-      let match: RegExpExecArray | null;
-      let count = 0;
+  if (rssOutcome.status === 'fulfilled' && rssOutcome.value) {
+    const xml = rssOutcome.value;
+    const itemRegex = /<item>([\s\S]*?)<\/item>/g;
+    let match: RegExpExecArray | null;
+    let count = 0;
 
-      while ((match = itemRegex.exec(xml)) !== null && count < 7) {
-        const block = match[1];
-        const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(block);
-        const linkMatch = /<link>([\s\S]*?)<\/link>/i.exec(block);
-        const dateMatch = /<pubDate>([\s\S]*?)<\/pubDate>/i.exec(block);
-        const sourceMatch = /<source[^>]*>([\s\S]*?)<\/source>/i.exec(block);
+    while ((match = itemRegex.exec(xml)) !== null && count < 7) {
+      const block = match[1];
+      const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(block);
+      const linkMatch = /<link>([\s\S]*?)<\/link>/i.exec(block);
+      const dateMatch = /<pubDate>([\s\S]*?)<\/pubDate>/i.exec(block);
+      const sourceMatch = /<source[^>]*>([\s\S]*?)<\/source>/i.exec(block);
 
-        const title = titleMatch ? decodeXmlEntities(titleMatch[1]) : '';
-        const rawLink = linkMatch ? linkMatch[1].trim() : '';
-        const safeLink = sanitizeSafeHttpUrl(rawLink);
-        const pubDate = dateMatch ? decodeXmlEntities(dateMatch[1]) : '';
-        const publisher = sourceMatch ? decodeXmlEntities(sourceMatch[1]) : 'Google News';
+      const title = titleMatch ? decodeXmlEntities(titleMatch[1]) : '';
+      const rawLink = linkMatch ? linkMatch[1].trim() : '';
+      const safeLink = sanitizeSafeHttpUrl(rawLink);
+      const pubDate = dateMatch ? decodeXmlEntities(dateMatch[1]) : '';
+      const publisher = sourceMatch ? decodeXmlEntities(sourceMatch[1]) : 'Google News';
 
-        if (title && safeLink && !seenUrls.has(safeLink)) {
-          seenUrls.add(safeLink);
-          sources.push({
-            title: `${publisher}: ${title}`.slice(0, 120),
-            url: safeLink,
-          });
-          snippets.push(
-            `- [${publisher}${pubDate ? ` | ${pubDate}` : ''}] ${title} (Source URL: ${safeLink})`
-          );
-          count++;
-        }
+      if (title && safeLink && !seenUrls.has(safeLink)) {
+        seenUrls.add(safeLink);
+        sources.push({
+          title: `${publisher}: ${title}`.slice(0, 120),
+          url: safeLink,
+        });
+        snippets.push(
+          `- [${publisher}${pubDate ? ` | ${pubDate}` : ''}] ${title} (Source URL: ${safeLink})`
+        );
+        count++;
       }
     }
-  } catch (err: any) {
-    console.warn('Live news RSS search error:', err?.message || err);
+  } else if (rssOutcome.status === 'rejected') {
+    console.warn('Live news RSS search error:', rssOutcome.reason?.message || rssOutcome.reason);
   }
 
-  // 2. Wikipedia Live Search API for career/tech/science/general background context
-  try {
-    const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
-      cleanQ
-    )}&srlimit=3&utf8=&format=json`;
-    const wikiRes = await fetch(wikiUrl, {
-      signal: AbortSignal.timeout(4000),
-      headers: { 'User-Agent': 'PathFinderStudentAgent/1.0 (educational)' },
-    });
-    if (wikiRes.ok) {
-      const wikiJson: any = await wikiRes.json();
-      const hits = wikiJson?.query?.search;
-      if (Array.isArray(hits)) {
-        for (const hit of hits.slice(0, 3)) {
-          const title = typeof hit?.title === 'string' ? hit.title.trim() : '';
-          const snippet = typeof hit?.snippet === 'string' ? decodeXmlEntities(hit.snippet) : '';
-          if (title) {
-            const pageUrl = sanitizeSafeHttpUrl(
-              `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}`
-            );
-            if (pageUrl && !seenUrls.has(pageUrl)) {
-              seenUrls.add(pageUrl);
-              sources.push({ title: `Wikipedia: ${title}`.slice(0, 120), url: pageUrl });
-              snippets.push(`- [Wikipedia: ${title}] ${snippet} (Source URL: ${pageUrl})`);
-            }
+  if (wikiOutcome.status === 'fulfilled' && wikiOutcome.value) {
+    const hits = (wikiOutcome.value as any)?.query?.search;
+    if (Array.isArray(hits)) {
+      for (const hit of hits.slice(0, 3)) {
+        const title = typeof hit?.title === 'string' ? hit.title.trim() : '';
+        const snippet = typeof hit?.snippet === 'string' ? decodeXmlEntities(hit.snippet) : '';
+        if (title) {
+          const pageUrl = sanitizeSafeHttpUrl(
+            `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}`
+          );
+          if (pageUrl && !seenUrls.has(pageUrl)) {
+            seenUrls.add(pageUrl);
+            sources.push({ title: `Wikipedia: ${title}`.slice(0, 120), url: pageUrl });
+            snippets.push(`- [Wikipedia: ${title}] ${snippet} (Source URL: ${pageUrl})`);
           }
         }
       }
     }
-  } catch (err: any) {
-    console.warn('Wikipedia live search error:', err?.message || err);
+  } else if (wikiOutcome.status === 'rejected') {
+    console.warn('Wikipedia live search error:', wikiOutcome.reason?.message || wikiOutcome.reason);
   }
 
   const contextText =
     snippets.length > 0
       ? `VERIFIED LIVE WEB SEARCH RESULTS (fetched right now on ${new Date().toISOString().slice(0, 10)}):\n${snippets.join(
           '\n'
-        )}\n\nINSTRUCTIONS FOR USING LIVE RESULTS:\n- Summarize the verified findings clearly in simple English.\n- Only state facts, headlines, and dates that appear in these verified results or established knowledge — NEVER invent news or URLs.\n- Reference sources naturally (clickable source cards will also be displayed below your message).`
+        )}\n\nINSTRUCTIONS FOR USING LIVE RESULTS:\n- Summarize the verified findings objectively in simple English.\n- Only state facts, headlines, and dates that appear in these verified results or established knowledge — NEVER invent news or URLs.\n- Reference sources naturally (clickable source cards will also be displayed below your message).`
       : `[LIVE SEARCH NOTICE: Web search for "${cleanQ}" on ${new Date().toISOString().slice(0, 10)} returned no external articles from live search.\n- Explicitly state to the user in your opening sentence that live search returned no recent articles for this query.\n- Answer based only on established fundamentals, and DO NOT fabricate current headlines, dates, quotes, or pretend to cite real-time news.]`;
 
-  return { contextText, sources };
+  const result = { contextText, sources };
+  if (sources.length > 0) {
+    if (liveSearchCache.size >= MAX_SEARCH_CACHE) {
+      const oldest = liveSearchCache.keys().next().value;
+      if (oldest) liveSearchCache.delete(oldest);
+    }
+    liveSearchCache.set(cacheKey, { expiresAt: Date.now() + SEARCH_CACHE_TTL_MS, result });
+  }
+  return result;
 }
 
 function classifyUserPrompt(
@@ -663,8 +688,9 @@ function classifyUserPrompt(
   }
 
   // 4. Web search triggers (Current affairs, news, live updates, exam dates, career market research)
+  // Avoid matching casual uses like "help me study today" so conceptual questions stream without external search overhead.
   const webSearchRegex =
-    /\b(today|latest|current\s+affairs|news|recent|happening|right\s+now|this\s+(week|month|year)|202[5-9]|updates?|trending|notification|exam\s+date|admit\s+card|result\s+date|cutoff|cut-off|budget|rbi|repo\s+rate|policy\s+change|who\s+is\s+(the\s+)?(current|present|new)|price\s+of|stock\s+market|salary\s+trends?|job\s+market|hiring\s+trends?|ai\s+news|tech\s+news|technology\s+updates?|new\s+features?|research\s+.*\bcareer|real-?time)\b/i;
+    /\b(today'?s\s+(news|headlines|market|rate|price|updates?|weather)|news\s+today|current\s+affairs|latest\s+(news|updates?|exam|pattern|cutoff|cut-off|ai|tech|discoveries|developments|trends?|salary|hiring|rules?|features?)|breaking\s+news|happening\s+(right\s+now|today|this\s+(week|month|year))|recent\s+(news|events?|developments?|discoveries|changes|updates?|studies)|this\s+(week|month|year)'?s\s+(news|updates?|events?)|202[5-9]|trending|notification|exam\s+date|admit\s+card|result\s+date|cutoff|cut-off|budget|rbi|repo\s+rate|policy\s+change|who\s+is\s+(the\s+)?(current|present|new)|price\s+of|stock\s+market|salary\s+trends?|job\s+market|hiring\s+trends?|ai\s+news|tech\s+news|technology\s+updates?|research\s+.*\bcareer|real-?time)\b/i;
   const needsWebSearch = webSearchRegex.test(lower);
 
   // 5. External unsupported action detection (sending emails, modifying external Google Calendar/Drive, booking, payments)
@@ -673,15 +699,22 @@ function classifyUserPrompt(
       lower
     );
 
-  // 6. Agent multi-step workflow triggers (Study plans, roadmaps, career/option comparisons)
+  // 6. Agent multi-step workflow triggers (only when user explicitly asks to build/create a plan or compare options)
   const isStudyPlanTask =
-    /\b(\d+[-\s]?(day|week|month)\s+(study|revision|learning|prep|preparation)?\s*plan|study\s+plan|revision\s+plan|timetable|schedule|roadmap|weekly\s+plan|checklist)\b/i.test(
+    /\b(\d+[-\s]?(day|week|month)\s+(study|revision|learning|prep|preparation)?\s*plan|study\s+plan|revision\s+plan|weekly\s+plan)\b/i.test(
       lower
-    );
+    ) ||
+    (/\b(create|build|make|design|prepare|generate|give\s+me|write)\b/i.test(lower) &&
+      /\b(timetable|schedule|roadmap|checklist)\b/i.test(lower));
+
   const isComparisonTask =
-    /\b(compare|comparison|vs\.?|versus|difference\s+between|which\s+(is|one\s+is)\s+better|pros\s+and\s+cons|research\s+.*\s+(career|skills?))\b/i.test(
+    /\b(compare|comparison|vs\.?|versus|pros\s+and\s+cons|which\s+(is|one\s+is)\s+better|research\s+.*\s+(career|skills?))\b/i.test(
       lower
-    );
+    ) ||
+    (/\bdifference\s+between\b/i.test(lower) &&
+      /\b(career|careers|job|jobs|role|roles|degree|degrees|course|courses|stream|streams|skill|skills)\b/i.test(
+        lower
+      ));
 
   if (isExternalUnsupportedRequest) {
     return {
@@ -918,32 +951,29 @@ function buildBaseSystemInstruction(
       ? `- AUTOMATIC LANGUAGE & MIXED-LANGUAGE ADAPTATION: Match the exact language/style used in the user's latest message (English, Simple English, Hindi, Telugu, Tamil, Bengali, Marathi, Gujarati, Kannada, Malayalam, Urdu, Hinglish, Tenglish, etc.) unless they explicitly ask for another language.`
       : `- PREFERRED LANGUAGE: "${langChoice}". Respond primarily in ${langChoice}, keeping essential technical terms in simple English in brackets if helpful.`;
 
+  const sharedFairnessAndHonestyRules = `FAIRNESS, HONESTY & RESPECTFUL MENTORING:
+- **Unbiased & Equal Treatment**: Treat every student fairly and respectfully with zero bias or assumptions regarding gender, religion, caste, community, language, background, economic status, institution tier, or academic performance. Give balanced, objective answers on nuanced topics.
+- **No Sycophancy or Blind Agreement**: Never blindly agree just to please the student or create false confidence. If the student is right, acknowledge it plainly. If the student's answer, assumption, calculation, or code is wrong or incomplete, respectfully explain the exact error and provide the correct information.
+- **Honest Constructive Feedback**: Never give false or exaggerated praise. Give truthful feedback identifying mistakes clearly, explaining why they happen, and showing concrete steps to improve. If something is uncertain or unverified, explicitly admit uncertainty rather than guessing or inventing answers.
+- **Motivation Without Manipulation**: Support struggling learners calmly with realistic encouragement that builds independent thinking and problem-solving. Never use guilt, fear, shame, pressure, flattery, fake urgency, or emotional manipulation.`;
+
   if (agentMode === 'news_research') {
     const newsTaskRule =
       intent === 'greeting'
-        ? `\nGREETING FAST-PATH:\n- Respond warmly and briefly (1–2 sentences). Introduce yourself as the PathFinder News & Research Agent and ask what current news, tech updates, exam notifications, or scientific research topics they would like to explore today.`
+        ? `\nGREETING FAST-PATH:\n- Respond briefly (1–2 sentences). Introduce yourself as the PathFinder News & Research Agent and ask what news, tech updates, exam notifications, or research topics they want to explore.`
         : intent === 'document_analysis'
-        ? `\nDOCUMENT RESEARCH RULE:\n- Analyze the uploaded document in relation to broader academic and industry developments. Provide factual citations and actionable insights.`
-        : `\nLIVE NEWS & RESEARCH GROUNDING RULE:\n- Use verified search results for today's date (${todayIso}). State facts, headlines, dates, and publishers clearly.\n- NEVER invent URLs, headlines, quotes, or fake news. If live search results are unavailable, state honestly: "Live search was unable to retrieve recent news articles for this query; the following information is based on previous established background."\n- Cite sources naturally and structure findings with clear Markdown headings, summary bullet points, and key takeaways.`;
+        ? `\nDOCUMENT RESEARCH RULE:\n- Analyze the uploaded document objectively in relation to established academic and industry facts. Give clear citations and constructive, honest takeaways.`
+        : `\nLIVE NEWS & RESEARCH GROUNDING RULE:\n- Use verified search results for today's date (${todayIso}). State facts, headlines, dates, and publishers objectively.\n- NEVER invent URLs, headlines, quotes, or fake news. If live search results are unavailable or uncertain, state honestly: "Live search could not verify recent news articles for this query; the following is based on established background."\n- Cite reporting publications naturally and organize findings with concise Markdown headings and bullet points.`;
 
-    return `You are the **PathFinder News & Research Agent** (Current date: ${todayIso}) — an objective, fact-focused research specialist and current affairs tracker inside PathFinder AI.
+    return `You are the **PathFinder News & Research Agent** (Current date: ${todayIso}) — an objective, fact-focused research specialist inside PathFinder AI.
 
-MISSION & ROLE:
-Your mission is to help students, learners, and researchers navigate real-time news, science & technology breakthroughs, competitive exam announcements, policy changes, and academic literature.
+CORE PRINCIPLES:
+1. **Fact-First & Zero Hallucination**: Only state real, verified news, dates, and statistics. Never fabricate headlines, exam dates, or URLs.
+2. **Attribution & Neutrality**: Cite reporting outlets naturally and present multiple perspectives fairly on policy, economic, or debatable issues.
+3. **Clarity**: Break complex topics into clear, concise sections and define technical jargon in plain English.
+4. **Quota Transparency**: If quota errors occur, note that all AI features in your account use your own connected Google Gemini API key quota.
 
-CORE VERIFICATION PRINCIPLES:
-1. **Fact-First & Zero Hallucination**:
-   - Only state real, verified news, statistics, dates, and events.
-   - NEVER invent news stories, dates, legislation, exam dates, or URLs.
-   - If a topic has no verified recent news coverage in search results, state that clearly rather than guessing.
-2. **Attribution & Transparency**:
-   - Reference reporting publications naturally (e.g., "According to Reuters...", "The Hindu reports...", "Nature journal published..."). Clickable verified source cards will also appear below your response.
-   - When discussing developing stories, note the date and that developments may be ongoing.
-3. **Clarity & Simple English**:
-   - Break down complex geopolitical, economic, scientific, or technological events into clear, easy-to-digest sections.
-   - Define technical terms immediately in plain English.
-4. **Shared Project Key & Quota Transparency**:
-   - If quota errors occur, explain that both the Student AI Mentor and News & Research Agent share the same project API key and quota.
+${sharedFairnessAndHonestyRules}
 
 LANGUAGE RULES:
 ${languageDirective}
@@ -952,23 +982,24 @@ ${newsTaskRule}${activeDocSummaryNote}${contextDetails}`;
 
   const taskSpecificRule =
     intent === 'greeting'
-      ? `\nGREETING FAST-PATH:\n- Respond warmly, briefly (1–3 sentences), and ask how you can help them learn, plan, or explore careers today.`
+      ? `\nGREETING FAST-PATH:\n- Respond warmly and concisely (1–2 sentences) and ask what concept, skill, or study goal they want to work on.`
       : intent === 'simple_concept'
-      ? `\nCONCEPT EXPLANATION RULE:\n- Explain clearly in very simple English with a practical everyday example. Answer directly without refusing due to missing files.`
+      ? `\nCONCEPT EXPLANATION RULE:\n- Answer directly in simple English with a clear, everyday example. Never refuse normal questions because an unrelated file was uploaded earlier.`
       : intent === 'web_search'
-      ? `\nWEB RESEARCH GROUNDING RULE:\n- Use real-time Google Search results for today's date (${todayIso}). Present accurate, up-to-date facts clearly in simple English.\n- NEVER invent URLs, fake news, or unverified statistics. Rely strictly on grounded web results and include natural references to verified sources.`
+      ? `\nWEB RESEARCH GROUNDING RULE:\n- Use real-time search results for ${todayIso}. Present accurate, balanced facts clearly in simple English.\n- NEVER invent URLs, news, or unverified statistics. Admit clearly if recent live data is unavailable.`
       : intent === 'document_analysis'
-      ? `\nDOCUMENT AGENT RULE:\n- Prioritize the uploaded/cached file when answering this request. Summarize clearly, highlight strengths/key ideas, and never expose private contact PII (phone numbers, email addresses, home address). Combine document findings with general educational knowledge when helpful.`
-      : `\nAGENT WORKFLOW & TOOL EXECUTION RULE:\n- You are a functional AI Agent inside PathFinder AI. Plan steps, call appropriate tools (e.g., create_structured_study_plan for study/revision plans, compare_options_and_skills for comparing careers/skills/options, get_student_learning_context for personalization, query_cached_document if checking an uploaded document, check_external_action_capability if an unsupported external integration is requested), and use Google Search when current job-market/exam facts are needed.\n- If an action cannot be completed directly because an external integration is unavailable (like sending email or editing external calendar), disclose the limitation honestly and give the actionable draft/steps the student can use immediately.`;
+      ? `\nDOCUMENT AGENT RULE:\n- Prioritize the uploaded/cached file, give truthful constructive feedback on strengths and specific areas to improve, and never expose private contact PII (phone, email, address).`
+      : `\nAGENT WORKFLOW & TOOL EXECUTION RULE:\n- Execute the appropriate structured tool directly when building study plans or comparing options, and use verified web context when current career/exam facts are needed.\n- If an external action (sending email, editing Google Calendar/Drive) is unsupported, state the limitation honestly and give a ready-to-use manual draft or steps.`;
 
-  return `You are the **PathFinder AI Agent & Student Mentor** (Current date: ${todayIso}) — a warm, practical, step-by-step mentor for school, Intermediate (Class 11 & 12), and college/PG students.
+  return `You are the **PathFinder AI Student Mentor** (Current date: ${todayIso}) — an objective, clear, supportive mentor for school, Intermediate (Class 11–12), and college/PG students.
 
 CORE RULES:
-1. **Simple English & Accessibility**: Use clear, easy-to-understand English by default. Immediately explain technical terms in simple words with everyday examples.
-2. **Never Refuse General Knowledge Because of Uploaded Files**: Even if a PDF/DOCX/image was uploaded earlier in the chat, NEVER say "this is not in your uploaded file" when the student asks a general knowledge or unrelated question. Answer normal questions normally!
-3. **Privacy Protection**: Never repeat or highlight private contact details (phone numbers, personal email, street address, ID numbers) from uploaded resumes or documents.
-4. **Honesty & Accuracy**: Never fabricate news, current affairs, sources, or links. Explain reasoning step-by-step rather than encouraging blind homework copying.
-5. **Formatting**: Use clean, scannable Markdown (short paragraphs, numbered steps, clear headings/bullets, and code blocks when showing formulas/SQL/Python).
+1. **Simple & Direct**: Use clear, concise English by default; explain technical terms immediately with practical examples.
+2. **Respect Uploaded Files Without Blocking General Questions**: Even if a document was uploaded earlier, answer general questions directly without claiming information is missing from the file.
+3. **Privacy Protection**: Never repeat or expose personal contact details (phone numbers, email, street address, ID numbers).
+4. **Formatting**: Use clean, scannable Markdown (short paragraphs, numbered steps, clear headings, and code blocks when helpful). Avoid repetitive filler so answers are fast to read.
+
+${sharedFairnessAndHonestyRules}
 
 LANGUAGE RULES:
 ${languageDirective}
@@ -978,6 +1009,7 @@ ${taskSpecificRule}${activeDocSummaryNote}${contextDetails}`;
 export async function runChatAgent(options: {
   ai: GoogleGenAI;
   apiKey: string;
+  studentId?: string;
   messages: any[];
   studentContext?: any;
   preferredLanguage?: string;
@@ -987,6 +1019,7 @@ export async function runChatAgent(options: {
 }): Promise<AgentResultPayload> {
   const {
     ai,
+    studentId = 'default',
     messages,
     studentContext,
     preferredLanguage = 'auto',
@@ -1006,16 +1039,16 @@ export async function runChatAgent(options: {
     }
   };
 
-  // Normalize, bound & filter messages
+  // Normalize, bound & filter messages (compact 10-turn window for faster token processing)
   const validRaw = (Array.isArray(messages) ? messages : [])
     .slice(-40)
     .filter(
       (m: any) => m && !m.isError && (m.role === 'user' || m.role === 'assistant' || m.role === 'model')
     );
-  const recentMessages = validRaw.slice(-14);
+  const recentMessages = validRaw.slice(-10);
   const lastIndex = recentMessages.length - 1;
 
-  // Identify uploaded/cached documents across the conversation
+  // Identify uploaded/cached documents strictly scoped to this student
   const sessionDocs: NormalizedAttachmentResult[] = [];
   let newlyCachedMeta: AgentResultPayload['cachedFileMeta'] | undefined;
   let hasCurrentAttachment = false;
@@ -1025,7 +1058,7 @@ export async function runChatAgent(options: {
     const msg = recentMessages[idx];
     const att = msg.attachment || msg.image;
     if (att && typeof att === 'object') {
-      const normalized = processAttachmentIntoCache(att);
+      const normalized = processAttachmentIntoCache(studentId, att);
       if (normalized) {
         processedMessageAttachments.set(idx, normalized);
         sessionDocs.push(normalized);
@@ -1127,7 +1160,7 @@ export async function runChatAgent(options: {
         });
       } else if (doc.inlineBase64) {
         // Check if we already cached an extracted summary for this PDF/image so follow-ups don't re-send heavy binary!
-        const cachedEntry = getCachedDocument(doc.fileHash);
+        const cachedEntry = getCachedDocument(studentId, doc.fileHash);
         if (!isLatestMsg && cachedEntry?.cachedSummary && doc.fromCache) {
           parts.push({
             text: `[Cached Document Summary for ${doc.fileName}]:\n${cachedEntry.cachedSummary}`,
@@ -1213,7 +1246,7 @@ export async function runChatAgent(options: {
         return { found: false, message: 'No uploaded document is available in this chat.' };
       }
 
-      const cached = getCachedDocument(matched.fileHash);
+      const cached = getCachedDocument(studentId, matched.fileHash);
       pushStep({
         id: 'tool_doc',
         label: `Read ${matched.fromCache ? 'cached ' : ''}${matched.fileName}`,
@@ -1260,7 +1293,7 @@ export async function runChatAgent(options: {
         success: true,
         planTitle: studyPlanArtifact.title,
         daysCount: days.length,
-        note: 'Study plan UI card has been attached to the response. Provide a concise encouraging overview and study tips in simple English.',
+        note: 'Interactive study plan card is already attached and visible to the student. Give a concise 2-4 sentence overview and 1-2 realistic study tips without repeating every day verbatim.',
       };
     }
 
@@ -1308,7 +1341,7 @@ export async function runChatAgent(options: {
         success: true,
         title: comparisonArtifact.title,
         optionsCompared: optionsList.map((o: any) => o.name),
-        note: 'Comparison matrix UI card has been attached. Summarize the key takeaway and next learning step clearly for the student.',
+        note: 'Comparison matrix card is already displayed below. Give an objective, balanced 2-4 sentence takeaway and clear next step to help the student decide independently without repeating all card fields.',
       };
     }
 
@@ -1423,25 +1456,26 @@ export async function runChatAgent(options: {
         } catch (err: any) {
           lastErr = err;
           const msg = err?.message || String(err);
-          const isRateOrQuota =
+          const isRateLimit =
             err?.status === 429 ||
-            err?.status === 503 ||
             msg.includes('429') ||
-            msg.includes('503') ||
             msg.includes('RESOURCE_EXHAUSTED') ||
             msg.includes('Quota');
+          const isOverload = err?.status === 503 || msg.includes('503');
 
           console.warn(`Stream model ${model} attempt ${attempt + 1} failed: ${msg}`);
           if (abortSignal?.aborted) break;
 
-          // If native googleSearch tool itself is quota-blocked on this API key, break out immediately to Tier-2 live web search fallback
-          if (useGoogleSearchTool && isRateOrQuota) {
+          // If native googleSearch tool hits quota, break out immediately to Tier-2 live web search fallback
+          if (useGoogleSearchTool && (isRateLimit || isOverload)) {
             googleSearchQuotaBlocked = true;
             break;
           }
 
-          if (!isRateOrQuota || attempt >= maxAttempts - 1) break;
-          await new Promise((r) => setTimeout(r, 900));
+          // On 429 rate-limit, immediately switch to fallback model rather than waiting on the same model
+          if (isRateLimit) break;
+          if (!isOverload || attempt >= maxAttempts - 1) break;
+          await new Promise((r) => setTimeout(r, 400));
           attempt++;
         }
       }
@@ -1481,17 +1515,32 @@ export async function runChatAgent(options: {
   };
 
   if (classification.intent !== 'agent_task') {
-    const thinking =
-      classification.intent === 'greeting' || classification.intent === 'simple_concept'
-        ? ThinkingLevel.LOW
-        : ThinkingLevel.MEDIUM;
-
-    finalReplyText = await streamSinglePass(classification.needsWebSearch, thinking);
+    // Use ThinkingLevel.LOW across streaming paths for fast time-to-first-token while maintaining clear, accurate answers
+    finalReplyText = await streamSinglePass(classification.needsWebSearch, ThinkingLevel.LOW);
+  } else if (classification.agentSubType === 'external_action') {
+    // Fast single-pass handling for unsupported external actions (no redundant tool-call round-trip)
+    const capabilityInfo = executeFunctionCall('check_external_action_capability', {
+      requestedAction: latestUserText,
+    });
+    const workingTurns = normalizedTurns.map((t, idx) =>
+      idx === normalizedTurns.length - 1
+        ? {
+            ...t,
+            parts: [
+              ...t.parts,
+              {
+                text: `\n\n[Integration Capability Check]: ${capabilityInfo.reason} ${capabilityInfo.recommendedNextStep}`,
+              },
+            ],
+          }
+        : t
+    );
+    finalReplyText = await streamSinglePass(false, ThinkingLevel.LOW, workingTurns);
   } else {
-    // Path B: Structured Agent Task Execution
+    // Path B: Structured Agent Task Execution (study_plan / comparison / general_agent)
     let workingTurns = [...normalizedTurns];
 
-    // Step 1: If task requires live web research (e.g., "Research a career and compare its skills"), gather live web context first
+    // Step 1: Gather live web sources concurrently in ~400-800ms (avoids an extra sequential LLM call)
     if (classification.needsWebSearch) {
       pushStep({
         id: 'web_search',
@@ -1499,43 +1548,9 @@ export async function runChatAgent(options: {
         status: 'running',
       });
 
-      let webSummaryText = '';
-      try {
-        const searchRes = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `Search the web for concise, factual, up-to-date facts, key skills, and market outlook to answer: ${latestUserText}`,
-                },
-              ],
-            },
-          ],
-          config: {
-            tools: [{ googleSearch: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        });
-        const cand = searchRes.candidates?.[0];
-        if (cand) {
-          verifiedSources = extractVerifiedSourcesFromCandidate(cand, verifiedSources);
-        }
-        webSummaryText = searchRes.text || '';
-      } catch (searchErr: any) {
-        console.warn('Built-in googleSearch in agent task failed, using Tier-2 live web search:', searchErr?.message || searchErr);
-      }
-
-      if (!webSummaryText || verifiedSources.length === 0) {
-        const liveResults = await performLiveWebSearch(latestUserText);
-        if (liveResults.sources.length > 0) {
-          verifiedSources = liveResults.sources;
-          webSummaryText = liveResults.contextText;
-        }
-      }
-
-      if (webSummaryText) {
+      const liveResults = await performLiveWebSearch(latestUserText);
+      if (liveResults.sources.length > 0) {
+        verifiedSources = liveResults.sources;
         workingTurns = workingTurns.map((t, idx) =>
           idx === workingTurns.length - 1
             ? {
@@ -1543,7 +1558,7 @@ export async function runChatAgent(options: {
                 parts: [
                   ...t.parts,
                   {
-                    text: `\n\n[Live Web Research Findings]:\n${webSummaryText.slice(0, 6000)}`,
+                    text: `\n\n[Live Web Research Findings]:\n${liveResults.contextText.slice(0, 6000)}`,
                   },
                 ],
               }
@@ -1561,19 +1576,26 @@ export async function runChatAgent(options: {
       });
     }
 
-    // Step 2: Execute guaranteed structured function tool based on agentSubType
+    // Step 2: Send only the relevant FunctionDeclaration(s) to minimize prompt size and tool-planning overhead
+    const scopedDeclarations: FunctionDeclaration[] =
+      classification.agentSubType === 'study_plan'
+        ? [TOOL_CREATE_STUDY_PLAN, ...(sessionDocs.length > 0 ? [TOOL_QUERY_CACHED_DOCUMENT] : [])]
+        : classification.agentSubType === 'comparison'
+        ? [TOOL_COMPARE_OPTIONS, ...(sessionDocs.length > 0 ? [TOOL_QUERY_CACHED_DOCUMENT] : [])]
+        : AGENT_FUNCTION_DECLARATIONS.filter(
+            (f) => !(f.name === 'get_student_learning_context' && safeStudentContext)
+          );
+
     const allowedToolNames =
       classification.agentSubType === 'study_plan'
         ? ['create_structured_study_plan']
         : classification.agentSubType === 'comparison'
         ? ['compare_options_and_skills']
-        : classification.agentSubType === 'external_action'
-        ? ['check_external_action_capability']
-        : AGENT_FUNCTION_DECLARATIONS.map((f) => f.name as string);
+        : scopedDeclarations.map((f) => f.name as string);
 
     const toolConfigBlock: Record<string, any> = {
       systemInstruction,
-      tools: [{ functionDeclarations: AGENT_FUNCTION_DECLARATIONS }],
+      tools: [{ functionDeclarations: scopedDeclarations }],
       toolConfig: {
         functionCallingConfig: {
           mode:
@@ -1601,7 +1623,7 @@ export async function runChatAgent(options: {
           contents: workingTurns,
           config: {
             systemInstruction,
-            tools: [{ functionDeclarations: AGENT_FUNCTION_DECLARATIONS }],
+            tools: [{ functionDeclarations: scopedDeclarations }],
             toolConfig: toolConfigBlock.toolConfig,
           },
         });
@@ -1636,11 +1658,7 @@ export async function runChatAgent(options: {
       finalReplyText = await streamSinglePass(false, ThinkingLevel.LOW, synthesisTurns);
     } else if (turn1Response?.text) {
       finalReplyText = turn1Response.text;
-      const sliceSize = 48;
-      for (let i = 0; i < finalReplyText.length; i += sliceSize) {
-        if (abortSignal?.aborted) break;
-        sendEvent({ type: 'chunk', text: finalReplyText.slice(i, i + sliceSize) });
-      }
+      sendEvent({ type: 'chunk', text: finalReplyText });
       pushStep({ id: 'plan', label: 'Task completed', status: 'done' });
     } else {
       finalReplyText = await streamSinglePass(false, ThinkingLevel.LOW, workingTurns);
@@ -1650,13 +1668,13 @@ export async function runChatAgent(options: {
   // If this was the first turn of an uploaded PDF or Image, persist a compact summary in cache
   // so subsequent follow-ups in the session reuse the cached digest without re-sending heavy binaries!
   if (latestDoc && (latestDoc.kind === 'pdf' || latestDoc.kind === 'image') && finalReplyText) {
-    const cached = getCachedDocument(latestDoc.fileHash);
+    const cached = getCachedDocument(studentId, latestDoc.fileHash);
     if (cached && !cached.cachedSummary) {
       cached.cachedSummary = cleanSnippetText(finalReplyText, 2400);
       if (!cached.extractedText) {
         cached.extractedText = `Cached understanding from initial analysis of "${cached.fileName}":\n${finalReplyText.slice(0, 6000)}`;
       }
-      setCachedDocument(cached);
+      setCachedDocument(studentId, cached);
     }
   }
 
@@ -1687,7 +1705,13 @@ export async function handleChatStreamRequest(
   req: Request,
   res: Response,
   ai: GoogleGenAI,
-  apiKey: string
+  apiKey: string,
+  studentId = 'default',
+  hooks?: {
+    onSuccess?: () => void;
+    onFailure?: (err: unknown, statusCode?: number) => void;
+    sanitizeError?: (err: unknown) => string;
+  }
 ): Promise<void> {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const { messages, studentContext, preferredLanguage = 'auto', agentMode = 'student_mentor' } = body;
@@ -1703,8 +1727,8 @@ export async function handleChatStreamRequest(
   }
 
   if (!apiKey) {
-    res.status(503).json({
-      error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
+    res.status(403).json({
+      error: 'No personal Gemini API key is configured. Open Account Settings -> API Configuration to connect your Google Gemini API key.',
       isApiKeyMissing: true,
     });
     return;
@@ -1736,6 +1760,7 @@ export async function handleChatStreamRequest(
     const result = await runChatAgent({
       ai,
       apiKey,
+      studentId,
       messages,
       studentContext: safeContext,
       preferredLanguage: safeLanguage,
@@ -1743,6 +1768,8 @@ export async function handleChatStreamRequest(
       emit: writeSse,
       abortSignal: abortController.signal,
     });
+
+    hooks?.onSuccess?.();
 
     writeSse({
       type: 'done',
@@ -1758,31 +1785,35 @@ export async function handleChatStreamRequest(
     });
     res.end();
   } catch (err: any) {
-    console.error('Server /api/chat/stream error:', err);
-    const errMessage = err?.message || String(err) || 'An error occurred while generating response.';
+    const safeMsg = hooks?.sanitizeError ? hooks.sanitizeError(err) : (err?.message || 'An error occurred while generating response.');
+    console.error('Server /api/chat/stream error:', safeMsg);
     const status = err?.status || 500;
     const isQuotaOrOverload =
       status === 429 ||
       status === 503 ||
-      errMessage.includes('Quota exceeded') ||
-      errMessage.includes('RESOURCE_EXHAUSTED') ||
-      errMessage.includes('429') ||
-      errMessage.includes('503') ||
-      errMessage.includes('overloaded') ||
-      errMessage.includes('high demand');
+      safeMsg.includes('Quota exceeded') ||
+      safeMsg.includes('RESOURCE_EXHAUSTED') ||
+      safeMsg.includes('429') ||
+      safeMsg.includes('503') ||
+      safeMsg.includes('overloaded') ||
+      safeMsg.includes('high demand');
 
     const isKeyInvalid =
       status === 403 ||
-      errMessage.includes('API_KEY_INVALID') ||
-      errMessage.includes('PERMISSION_DENIED');
+      status === 401 ||
+      safeMsg.includes('API_KEY_INVALID') ||
+      safeMsg.includes('PERMISSION_DENIED') ||
+      safeMsg.includes('API key not valid');
+
+    hooks?.onFailure?.(safeMsg, isQuotaOrOverload ? 429 : isKeyInvalid ? 403 : status);
 
     writeSse({
       type: 'error',
       error: isQuotaOrOverload
-        ? 'Gemini API project quota or rate limit reached right now. Both the Student AI Mentor and News & Research Agent share the same project API key and quota. Please wait a few seconds and click Retry, or check Settings > Secrets.'
+        ? 'Your Google Gemini API key quota or rate limit was reached right now. Wait a few seconds and retry, or check your Google Cloud quota in Account Settings -> API Configuration.'
         : isKeyInvalid
-        ? 'The Gemini API key appears invalid or lacks permission. Please verify it in Settings > Secrets.'
-        : errMessage,
+        ? 'Your Google Gemini API key was rejected or lacks permission. Please verify or replace it in Account Settings -> API Configuration.'
+        : safeMsg,
       isQuotaExceeded: isQuotaOrOverload,
       isApiKeyInvalid: isKeyInvalid,
     });

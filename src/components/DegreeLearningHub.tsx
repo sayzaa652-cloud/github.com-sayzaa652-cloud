@@ -79,6 +79,7 @@ interface DegreeLearningHubProps {
     specialization: string,
     boardName?: string
   ) => void;
+  onOpenApiSettings?: () => void;
 }
 
 export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
@@ -90,7 +91,8 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
   syncedSpecId,
   syncedYear,
   syncedSemester,
-  onStartAssessment
+  onStartAssessment,
+  onOpenApiSettings
 }) => {
   const ugLevel = useMemo(
     () => EDUCATION_LEVELS.find((l) => l.id === 'undergraduate'),
@@ -555,6 +557,7 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
       try {
         const res = await fetch('/api/degree/extract-document-text', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             fileName: f.name,
@@ -563,7 +566,7 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
           })
         });
         const data = await res.json().catch(() => ({}));
-        if (res.ok && Array.isArray(data?.chapters) && data.chapters.length > 0) {
+        if (res.ok && typeof data?.extractedText === 'string' && Array.isArray(data?.chapters) && data.chapters.length > 0) {
           setSyllabusUnits(
             data.chapters.map((ch: any, idx: number) => ({
               unitNumber: idx + 1,
@@ -572,6 +575,8 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
             }))
           );
           setSyllabusSaveMsg(`Detected ${data.chapters.length} units/chapters from "${f.name}". Review and save below.`);
+        } else if (!res.ok && data?.error) {
+          setSyllabusSaveMsg(`${data.error} You can still edit syllabus units manually below.`);
         }
       } catch {
         // Non-blocking: student can still edit units manually
@@ -1263,6 +1268,7 @@ export const DegreeLearningHub: React.FC<DegreeLearningHubProps> = ({
               studentBooks={studentBooks}
               studyKitsMap={studyKitsMap}
               sessionFilesRef={sessionFilesRef}
+              onOpenApiSettings={onOpenApiSettings}
               onSaveBook={(book) => {
                 storageService.saveStudentBookMaterial(book);
                 handleRefreshVault();

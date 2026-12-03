@@ -9,6 +9,28 @@ import zlib from 'zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, LiveServerMessage, Modality, ThinkingLevel, Type } from '@google/genai';
 import { handleChatStreamRequest, runChatAgent, sanitizeStudentContext } from './server/chatAgent.ts';
+import { SlidingWindowRateLimiter, getClientIpKey } from './server/rateLimiter.ts';
+import {
+  authenticateStudentCredentials,
+  changeStudentPasscode,
+  clearStudentSessionCookie,
+  getAuthenticatedStudent,
+  registerStudentAccount,
+  requireAuthenticatedStudent,
+  sanitizeAccountStudentId,
+  setStudentSessionCookie,
+  validateSameOriginForMutation,
+} from './server/studentAuth.ts';
+import {
+  ByokAccessError,
+  deleteStudentByokKey,
+  getStudentByokStatus,
+  resolveStudentGeminiClient,
+  sanitizeSecretString,
+  saveStudentByokKey,
+  setStudentByokConnectionState,
+  testStoredStudentByokKey,
+} from './server/byokVault.ts';
 
 dotenv.config();
 
@@ -19,118 +41,298 @@ const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
+// Sliding-window rate limiters for auth, BYOK operations, and AI usage
+const authRateLimiter = new SlidingWindowRateLimiter(20, 15 * 60 * 1000);
+const byokMutationRateLimiter = new SlidingWindowRateLimiter(15, 5 * 60 * 1000);
+const aiRequestRateLimiter = new SlidingWindowRateLimiter(45, 60 * 1000);
+const voiceSessionRateLimiter = new SlidingWindowRateLimiter(12, 5 * 60 * 1000);
+
 // Parse incoming JSON and urlencoded requests up to 25MB for image uploads
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
-// Shared Gemini client utility on the server
-const apiKey = process.env.GEMINI_API_KEY || '';
-const ai = new GoogleGenAI({
-  apiKey,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
-
-// Health check endpoint
-app.get('/api/health', (_req, res) => {
+// Health check endpoint (never exposes developer or student secrets)
+app.get('/api/health', (req, res) => {
+  const auth = getAuthenticatedStudent(req);
   res.json({
     status: 'ok',
-    hasApiKey: Boolean(apiKey),
+    byokEnabled: true,
+    authenticated: Boolean(auth),
     timestamp: new Date().toISOString(),
   });
 });
 
-/**
- * Helper to generate content with exponential backoff with jitter and model fallback.
- * Uses active @google/genai models:
- * - Primary: gemini-4-hydrogen (full reasoning, multimodal & multilingual mentor capability)
- * - Fallback: gemini-3.1-flash-lite (high-throughput fallback if primary is rate-limited)
- */
-async function generateWithRetryAndFallback(contents: any, systemInstruction: string) {
-  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-  const baseDelays = [500, 1200, 2500];
-  let lastError: any = null;
-
-  for (const model of models) {
-    let attempt = 0;
-    const maxAttempts = 2;
-
-    while (attempt < maxAttempts) {
-      try {
-        const config: any = {
-          systemInstruction,
-        };
-
-        if (model === 'gemini-4-hydrogen') {
-          config.thinkingConfig = {
-            thinkingLevel: ThinkingLevel.MEDIUM,
-          };
-        }
-
-        const response = await ai.models.generateContent({
-          model,
-          contents,
-          config,
-        });
-
-        if (response && response.text && response.text.trim()) {
-          return response;
-        }
-        throw new Error('Empty response received from model.');
-      } catch (err: any) {
-        lastError = err;
-        const errMessage = err?.message || String(err);
-        const status =
-          err?.status ||
-          (errMessage.includes('503')
-            ? 503
-            : errMessage.includes('429')
-            ? 429
-            : errMessage.includes('403')
-            ? 403
-            : errMessage.includes('400')
-            ? 400
-            : 500);
-        const isOverload =
-          status === 503 ||
-          status === 429 ||
-          errMessage.includes('503') ||
-          errMessage.includes('429') ||
-          errMessage.includes('high demand') ||
-          errMessage.includes('overloaded') ||
-          errMessage.includes('RESOURCE_EXHAUSTED') ||
-          errMessage.includes('Quota exceeded');
-
-        if (!isOverload || attempt >= maxAttempts - 1) {
-          console.warn(`Model ${model} failed on attempt ${attempt + 1}: ${errMessage}`);
-          break;
-        }
-
-        const baseDelay = baseDelays[attempt] || 2500;
-        const jitter = Math.random() * 300;
-        const delayMs = baseDelay + jitter;
-        console.warn(
-          `Model ${model} busy/rate-limited (attempt ${attempt + 1}/${maxAttempts}). Retrying in ${Math.round(delayMs)}ms...`
-        );
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-        attempt++;
-      }
-    }
+function sendMappedAiError(
+  res: express.Response,
+  err: unknown,
+  fallbackMessage: string,
+  secretKey?: string
+) {
+  if (err instanceof ByokAccessError) {
+    return res.status(err.status).json({
+      error: err.message,
+      isApiKeyMissing: err.isApiKeyMissing,
+      isApiKeyInvalid: err.isApiKeyInvalid,
+      isQuotaExceeded: err.isQuotaExceeded,
+    });
   }
-
-  throw lastError || new Error('All models and retry attempts exhausted.');
+  const cleanMsg = sanitizeSecretString(err, secretKey) || fallbackMessage;
+  const rawStatus = Number((err as any)?.status) || 0;
+  const isQuotaOrOverload =
+    rawStatus === 429 ||
+    rawStatus === 503 ||
+    /Quota exceeded|RESOURCE_EXHAUSTED|429|503|overloaded|high demand/i.test(cleanMsg);
+  if (isQuotaOrOverload) {
+    return res.status(429).json({
+      error:
+        'Your Google Gemini API key quota or rate limit was reached right now. Please wait a few seconds and retry, or inspect your quota in Account Settings -> API Configuration.',
+      isQuotaExceeded: true,
+    });
+  }
+  const isKeyInvalid =
+    rawStatus === 403 ||
+    rawStatus === 401 ||
+    /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(cleanMsg);
+  if (isKeyInvalid) {
+    return res.status(403).json({
+      error:
+        'Your Google Gemini API key was rejected or lacks permission. Please verify or replace it in Account Settings -> API Configuration.',
+      isApiKeyInvalid: true,
+    });
+  }
+  const status = rawStatus === 400 ? 400 : 500;
+  return res.status(status).json({ error: cleanMsg });
 }
 
-// Streaming Student AI Agent Endpoint (SSE)
-app.post('/api/chat/stream', (req, res) => {
-  void handleChatStreamRequest(req, res, ai, apiKey);
+// -------------------------------------------------------------
+// STUDENT ACCOUNT AUTHENTICATION ROUTES (HttpOnly Signed Session)
+// -------------------------------------------------------------
+app.get('/api/auth/session', (req, res) => {
+  const auth = getAuthenticatedStudent(req);
+  if (!auth) {
+    return res.json({ authenticated: false, student: null });
+  }
+  return res.json({ authenticated: true, student: auth });
 });
 
-// Conversational Student AI Agent Endpoint (JSON, backwards-compatible)
+app.post('/api/auth/register', (req, res) => {
+  if (!validateSameOriginForMutation(req)) {
+    return res.status(403).json({ error: 'Cross-origin request rejected.' });
+  }
+  const ipKey = `auth:${getClientIpKey(req)}`;
+  const rl = authRateLimiter.check(ipKey);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many authentication attempts. Please retry in ${rl.retryAfterSeconds} seconds.`,
+    });
+  }
+
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const result = registerStudentAccount({
+    username: body.username,
+    passcode: body.passcode,
+    displayName: body.displayName,
+    studentId: body.studentId,
+  });
+
+  if (!result.ok) {
+    return res.status(result.status).json({ error: result.error });
+  }
+
+  setStudentSessionCookie(req, res, result.account);
+  return res.status(201).json({
+    authenticated: true,
+    student: result.account,
+  });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  if (!validateSameOriginForMutation(req)) {
+    return res.status(403).json({ error: 'Cross-origin request rejected.' });
+  }
+  const ipKey = `auth:${getClientIpKey(req)}`;
+  const rl = authRateLimiter.check(ipKey);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many sign-in attempts. Please retry in ${rl.retryAfterSeconds} seconds.`,
+    });
+  }
+
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const result = authenticateStudentCredentials({
+    identifier: body.username || body.identifier,
+    passcode: body.passcode,
+  });
+
+  if (!result.ok) {
+    return res.status(result.status).json({ error: result.error });
+  }
+
+  setStudentSessionCookie(req, res, result.account);
+  return res.json({
+    authenticated: true,
+    student: result.account,
+  });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  if (!validateSameOriginForMutation(req)) {
+    return res.status(403).json({ error: 'Cross-origin request rejected.' });
+  }
+  clearStudentSessionCookie(req, res);
+  return res.json({ authenticated: false });
+});
+
+app.post('/api/auth/change-passcode', (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res);
+  if (!auth) return;
+
+  const ipKey = `auth_chg:${auth.studentId}:${getClientIpKey(req)}`;
+  const rl = authRateLimiter.check(ipKey);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({ error: 'Too many passcode update attempts. Please wait a moment.' });
+  }
+
+  const result = changeStudentPasscode({
+    studentId: auth.studentId,
+    currentPasscode: req.body?.currentPasscode,
+    newPasscode: req.body?.newPasscode,
+  });
+
+  if (!result.ok) {
+    return res.status(result.status).json({ error: result.error });
+  }
+  return res.json({ ok: true });
+});
+
+// -------------------------------------------------------------
+// BYOK (BRING YOUR OWN GEMINI API KEY) ENCRYPTED VAULT ROUTES
+// -------------------------------------------------------------
+app.get('/api/byok/status', (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res, req.query.studentId);
+  if (!auth) return;
+  return res.json(getStudentByokStatus(auth.studentId));
+});
+
+app.post('/api/byok/key', async (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res, req.body?.studentId);
+  if (!auth) return;
+
+  const rl = byokMutationRateLimiter.check(`byok_save:${auth.studentId}:${getClientIpKey(req)}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many API key updates. Please wait ${rl.retryAfterSeconds} seconds.`,
+    });
+  }
+
+  const saved = await saveStudentByokKey({
+    studentId: auth.studentId,
+    rawApiKey: req.body?.apiKey,
+    verifyConnection: req.body?.verifyConnection !== false,
+  });
+
+  if (!saved.ok) {
+    return res.status(saved.statusCode).json({ error: saved.error });
+  }
+
+  return res.json({
+    ok: true,
+    status: saved.status,
+    testWarning: saved.testWarning,
+  });
+});
+
+app.post('/api/byok/test', async (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res, req.body?.studentId);
+  if (!auth) return;
+
+  const rl = byokMutationRateLimiter.check(`byok_test:${auth.studentId}:${getClientIpKey(req)}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Rate limit reached for connection checks. Retry in ${rl.retryAfterSeconds} seconds.`,
+    });
+  }
+
+  const tested = await testStoredStudentByokKey(auth.studentId);
+  return res.status(tested.statusCode).json(tested);
+});
+
+app.post('/api/byok/disconnect', (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res, req.body?.studentId);
+  if (!auth) return;
+
+  const result = setStudentByokConnectionState(auth.studentId, 'disconnect');
+  if (!result.ok) {
+    return res.status(result.statusCode).json({ error: result.error });
+  }
+  return res.json(result);
+});
+
+app.post('/api/byok/reconnect', (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res, req.body?.studentId);
+  if (!auth) return;
+
+  const result = setStudentByokConnectionState(auth.studentId, 'reconnect');
+  if (!result.ok) {
+    return res.status(result.statusCode).json({ error: result.error });
+  }
+  return res.json(result);
+});
+
+app.delete('/api/byok/key', (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res, req.query.studentId || req.body?.studentId);
+  if (!auth) return;
+
+  const status = deleteStudentByokKey(auth.studentId);
+  return res.json({ deleted: true, status, byokStatus: status });
+});
+
+// Streaming Student AI Agent Endpoint (SSE, Student BYOK Only)
+app.post('/api/chat/stream', (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res);
+  if (!auth) return;
+
+  const rl = aiRequestRateLimiter.check(`ai:${auth.studentId}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many AI requests in a short window. Please wait ${rl.retryAfterSeconds} seconds.`,
+    });
+  }
+
+  let byok: ReturnType<typeof resolveStudentGeminiClient>;
+  try {
+    byok = resolveStudentGeminiClient(auth.studentId, 'ai_chat_agent');
+  } catch (err) {
+    return sendMappedAiError(res, err, 'API key configuration required.');
+  }
+
+  void handleChatStreamRequest(req, res, byok.ai, byok.apiKey, auth.studentId, {
+    onSuccess: byok.recordSuccess,
+    onFailure: byok.recordFailure,
+    sanitizeError: (e) => sanitizeSecretString(e, byok.apiKey),
+  });
+});
+
+// Conversational Student AI Agent Endpoint (JSON, Student BYOK Only)
 app.post('/api/chat', async (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res);
+  if (!auth) return;
+
+  const rl = aiRequestRateLimiter.check(`ai:${auth.studentId}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many AI requests. Please retry in ${rl.retryAfterSeconds} seconds.`,
+    });
+  }
+
+  let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
   try {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const { messages, studentContext, preferredLanguage = 'auto', agentMode = 'student_mentor' } = body;
@@ -143,25 +345,23 @@ app.post('/api/chat', async (req, res) => {
       return res.status(400).json({ error: 'Conversation message payload exceeds allowed limit.' });
     }
 
-    if (!apiKey) {
-      return res.status(503).json({
-        error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
-        isApiKeyMissing: true,
-      });
-    }
+    byok = resolveStudentGeminiClient(auth.studentId, 'ai_chat_agent');
 
     const safeAgentMode = agentMode === 'news_research' ? 'news_research' : 'student_mentor';
     const safePreferredLanguage = sanitizeShortText(preferredLanguage, 40) || 'auto';
     const safeStudentContext = sanitizeStudentContext(studentContext);
 
     const result = await runChatAgent({
-      ai,
-      apiKey,
+      ai: byok.ai,
+      apiKey: byok.apiKey,
+      studentId: auth.studentId,
       messages,
       studentContext: safeStudentContext,
       preferredLanguage: safePreferredLanguage,
       agentMode: safeAgentMode,
     });
+
+    byok.recordSuccess();
 
     return res.json({
       reply: result.reply,
@@ -175,42 +375,10 @@ app.post('/api/chat', async (req, res) => {
       agentMode: result.agentMode,
     });
   } catch (err: any) {
-    console.error('Server /api/chat error after retries & fallback:', err);
-    const errMessage = err?.message || String(err) || 'An error occurred while generating response';
-    const status = err?.status || 500;
-    const isQuotaOrOverload =
-      status === 429 ||
-      status === 503 ||
-      errMessage.includes('Quota exceeded') ||
-      errMessage.includes('RESOURCE_EXHAUSTED') ||
-      errMessage.includes('429') ||
-      errMessage.includes('503') ||
-      errMessage.includes('overloaded') ||
-      errMessage.includes('high demand');
-
-    if (isQuotaOrOverload) {
-      return res.status(429).json({
-        error:
-          'Gemini API project quota or rate limit reached right now. Both the Student AI Mentor and News & Research Agent share the same project API key and quota. Please wait a few seconds and retry, or check Settings > Secrets.',
-        isQuotaExceeded: true,
-      });
-    }
-
-    const isKeyInvalid =
-      status === 403 ||
-      errMessage.includes('API_KEY_INVALID') ||
-      errMessage.includes('PERMISSION_DENIED');
-
-    if (isKeyInvalid) {
-      return res.status(403).json({
-        error: 'The Gemini API key appears invalid or lacks permission. Please verify it in Settings > Secrets.',
-        isApiKeyInvalid: true,
-      });
-    }
-
-    return res.status(500).json({
-      error: errMessage,
-    });
+    const cleanErr = sanitizeSecretString(err, byok?.apiKey);
+    console.error('Server /api/chat error:', cleanErr);
+    if (byok) byok.recordFailure(cleanErr, err?.status);
+    return sendMappedAiError(res, err, 'An error occurred while generating response.', byok?.apiKey);
   }
 });
 
@@ -252,6 +420,16 @@ function resolveServerMentorMode(
 }
 
 app.post('/api/mentor', async (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res);
+  if (!auth) return;
+
+  const rl = aiRequestRateLimiter.check(`ai:${auth.studentId}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({ error: `Too many AI requests. Retry in ${rl.retryAfterSeconds}s.` });
+  }
+
+  let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
   try {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const {
@@ -268,12 +446,7 @@ app.post('/api/mentor', async (req, res) => {
       return res.status(400).json({ error: 'User question is required.' });
     }
 
-    if (!apiKey) {
-      return res.status(503).json({
-        error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
-        isApiKeyMissing: true,
-      });
-    }
+    byok = resolveStudentGeminiClient(auth.studentId, 'study_mentor');
 
     const cleanQuestion = userQuestion.trim().slice(0, 2000);
     const { resolvedMode, overrodeHints } = resolveServerMentorMode(cleanQuestion, selectedMode);
@@ -320,7 +493,8 @@ CRITICAL MENTORING RULES:
 1. DIRECT ANSWERS FIRST: Whenever a student asks to explain, define, tell about, summarize, or give notes on a topic, answer their request directly and accurately right away. Never respond with generic deflections like "What is the main concept behind this?" or "What have you tried so far?".
 2. NO GATING QUESTIONS: Never require the student to answer a question before giving the explanation.
 3. CLARIFICATIONS ONLY WHEN TRULY UNANSWERABLE: Ask for clarification ONLY if essential input is genuinely missing (for example, "Solve this step by step" when no problem was pasted). If only the student profile or subject tag is missing, simply give a clear, broadly helpful explanation.
-4. FORMATTING: Write clean plain text with clear headings/bullets/numbered steps inside "answerText" (no HTML tags).
+4. FAIRNESS, HONESTY & NO FALSE PRAISE: Treat every learner equally without bias (background, language, institution, or grades). Never blindly agree with incorrect statements just to please the student — respectfully point out mistakes, explain why, and give the correct answer. Acknowledge what is right without false praise, admit uncertainty if verified facts are unavailable, and encourage steady progress without guilt, fear, or emotional pressure.
+5. FORMATTING: Write clean plain text with clear headings/bullets/numbered steps inside "answerText" (no HTML tags).
 
 ${modeDirectives[resolvedMode]}`;
 
@@ -336,7 +510,7 @@ ${modeDirectives[resolvedMode]}`;
       { role: 'user', parts: [{ text: cleanQuestion }] },
     ];
 
-    const jsonText = await generateStructuredJsonWithRetry(contents, {
+    const jsonText = await generateStructuredJsonWithRetry(byok.ai, contents, {
       systemInstruction,
       responseMimeType: 'application/json',
       responseSchema: {
@@ -356,6 +530,8 @@ ${modeDirectives[resolvedMode]}`;
       throw new Error('Model returned an empty mentor response.');
     }
 
+    byok.recordSuccess();
+
     return res.json({
       reply: answerText,
       resolvedMode,
@@ -364,15 +540,10 @@ ${modeDirectives[resolvedMode]}`;
       optionalCheckQuestion: String(parsed?.optionalCheckQuestion || '').trim(),
     });
   } catch (err: any) {
-    console.error('Server /api/mentor error:', err);
-    const errMessage = err?.message || String(err) || 'Unable to connect to AI Study Mentor right now.';
-    const status = err?.status || (errMessage.includes('429') ? 429 : 500);
-    return res.status(status).json({
-      error:
-        status === 429
-          ? 'AI rate limit reached right now. Please wait a few seconds and try again.'
-          : errMessage,
-    });
+    const cleanErr = sanitizeSecretString(err, byok?.apiKey);
+    console.error('Server /api/mentor error:', cleanErr);
+    if (byok) byok.recordFailure(cleanErr, err?.status);
+    return sendMappedAiError(res, err, 'Unable to connect to AI Study Mentor right now.', byok?.apiKey);
   }
 });
 
@@ -510,6 +681,7 @@ function stripPotentialPiiFromItems(items: unknown, maxItems = 20): string[] {
 }
 
 async function generateStructuredJsonWithRetry(
+  aiClient: GoogleGenAI,
   contents: any,
   configBase: Record<string, any>
 ): Promise<string> {
@@ -523,7 +695,7 @@ async function generateStructuredJsonWithRetry(
         config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
       }
 
-      const apiPromise = ai.models.generateContent({
+      const apiPromise = aiClient.models.generateContent({
         model,
         contents,
         config,
@@ -540,7 +712,10 @@ async function generateStructuredJsonWithRetry(
       throw new Error('Empty JSON response received from model.');
     } catch (err: any) {
       lastError = err;
-      const msg = err?.message || String(err);
+      const msg = sanitizeSecretString(err);
+      if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(msg)) {
+        throw err;
+      }
       console.warn(`Structured JSON model ${model} failed: ${msg}`);
       // Brief pause before trying fallback model
       await new Promise((r) => setTimeout(r, 250));
@@ -595,15 +770,22 @@ function extractLocalResumeSkills(text: string): string[] {
 
 // Privacy-safe CV/Resume skill extraction (never persists CV or personal PII)
 app.post('/api/aptitude/extract-cv', async (req, res) => {
-  try {
-    const { rawText, base64Data, mimeType, fileName } = req.body || {};
+  const auth = requireAuthenticatedStudent(req, res);
+  if (!auth) return;
 
-    if (!apiKey) {
-      return res.status(503).json({
-        error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
-        isApiKeyMissing: true,
-      });
-    }
+  const rl = aiRequestRateLimiter.check(`ai:${auth.studentId}:${getClientIpKey(req)}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many AI requests right now. Please retry in ${rl.retryAfterSeconds} seconds.`,
+      isQuotaExceeded: true,
+    });
+  }
+
+  let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
+  try {
+    byok = resolveStudentGeminiClient(auth.studentId, 'aptitude_cv_extract');
+    const { rawText, base64Data, mimeType, fileName } = req.body || {};
 
     const cleanFileName = sanitizeShortText(fileName, 120).toLowerCase();
     const cleanMime = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : '';
@@ -708,6 +890,7 @@ ${redactedText ? `\nResume Content:\n${redactedText}` : ''}`;
           : [...parts, { text: promptText }];
 
       const jsonText = await generateStructuredJsonWithRetry(
+        byok.ai,
         contentsForModel,
         {
           responseMimeType: 'application/json',
@@ -724,11 +907,18 @@ ${redactedText ? `\nResume Content:\n${redactedText}` : ''}`;
         }
       );
       parsed = JSON.parse(jsonText);
+      byok.recordSuccess();
     } catch (modelErr: any) {
-      console.warn('AI CV extraction model failed, using rule-based extraction fallback:', modelErr?.message || modelErr);
+      const cleanErr = sanitizeSecretString(modelErr, byok.apiKey);
+      const isAuthFailure = /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(cleanErr);
+      if (isAuthFailure) {
+        throw modelErr;
+      }
+      console.warn('AI CV extraction model failed, using rule-based extraction fallback:', cleanErr);
       if (cleanRawText) {
         const localSkills = extractLocalResumeSkills(cleanRawText);
         if (localSkills.length > 0) {
+          byok.recordFailure(cleanErr, modelErr?.status);
           parsed = {
             skills: localSkills,
             qualifications: [],
@@ -750,20 +940,28 @@ ${redactedText ? `\nResume Content:\n${redactedText}` : ''}`;
       targetRoles: stripPotentialPiiFromItems(parsed.targetRoles, 6),
     });
   } catch (err: any) {
-    console.error('Server /api/aptitude/extract-cv error:', err);
-    const msg = err?.message || String(err);
-    const status = err?.status || (msg.includes('429') ? 429 : msg.includes('400') ? 400 : 500);
-    return res.status(status).json({
-      error:
-        status === 429
-          ? 'AI rate limit reached right now. Please wait a few seconds and retry or add skills manually.'
-          : msg || 'Could not extract skills from the uploaded CV.',
-    });
+    const cleanErr = sanitizeSecretString(err, byok?.apiKey);
+    console.error('Server /api/aptitude/extract-cv error:', cleanErr);
+    if (byok) byok.recordFailure(cleanErr, err?.status);
+    return sendMappedAiError(res, err, 'Could not extract skills from the uploaded CV.', byok?.apiKey);
   }
 });
 
 // Suggest non-personal job-relevant skills from a pasted Job Description
 app.post('/api/aptitude/suggest-jd-skills', async (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res);
+  if (!auth) return;
+
+  const rl = aiRequestRateLimiter.check(`ai:${auth.studentId}:${getClientIpKey(req)}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many AI requests right now. Please retry in ${rl.retryAfterSeconds} seconds.`,
+      isQuotaExceeded: true,
+    });
+  }
+
+  let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
   try {
     const jobDescription = typeof req.body?.jobDescription === 'string' ? req.body.jobDescription.trim().slice(0, 4000) : '';
     const jobRole = sanitizeShortText(req.body?.jobRole, 100);
@@ -771,14 +969,11 @@ app.post('/api/aptitude/suggest-jd-skills', async (req, res) => {
     if (jobDescription.length < 15) {
       return res.status(400).json({ error: 'Please paste a job description (at least 15 characters) first.' });
     }
-    if (!apiKey) {
-      return res.status(503).json({
-        error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
-        isApiKeyMissing: true,
-      });
-    }
+
+    byok = resolveStudentGeminiClient(auth.studentId, 'aptitude_jd_skills');
 
     const jsonText = await generateStructuredJsonWithRetry(
+      byok.ai,
       `Extract 5 to 14 concise, practical, job-relevant skills or tools required for this job description${jobRole ? ` (Role: ${jobRole})` : ''}. Return short skill labels only (e.g., "Microsoft Excel", "SQL", "GST", "Accounts Payable", "Financial Analysis", "Communication", "MIS Reporting").\n\nJob Description:\n${jobDescription}`,
       {
         responseMimeType: 'application/json',
@@ -793,26 +988,33 @@ app.post('/api/aptitude/suggest-jd-skills', async (req, res) => {
     );
 
     const parsed = JSON.parse(jsonText);
+    byok.recordSuccess();
     return res.json({ skills: stripPotentialPiiFromItems(parsed.skills, 16) });
   } catch (err: any) {
-    console.error('Server /api/aptitude/suggest-jd-skills error:', err);
-    return res.status(500).json({
-      error: err?.message || 'Could not extract skill suggestions from job description.',
-    });
+    const cleanErr = sanitizeSecretString(err, byok?.apiKey);
+    console.error('Server /api/aptitude/suggest-jd-skills error:', cleanErr);
+    if (byok) byok.recordFailure(cleanErr, err?.status);
+    return sendMappedAiError(res, err, 'Could not extract skill suggestions from job description.', byok?.apiKey);
   }
 });
 
 // Generate fresh, non-repeating simulated company-style aptitude questions
 app.post('/api/aptitude/generate', async (req, res) => {
-  try {
-    const body = req.body || {};
-    if (!apiKey) {
-      return res.status(503).json({
-        error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
-        isApiKeyMissing: true,
-      });
-    }
+  const body = req.body || {};
+  const auth = requireAuthenticatedStudent(req, res, body.studentId);
+  if (!auth) return;
 
+  const rl = aiRequestRateLimiter.check(`ai:${auth.studentId}:${getClientIpKey(req)}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many AI requests right now. Please retry in ${rl.retryAfterSeconds} seconds.`,
+      isQuotaExceeded: true,
+    });
+  }
+
+  let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
+  try {
     const allowedCategories = new Set(['quantitative', 'logical', 'verbal', 'data_interpretation', 'role_specific']);
     const selectedCategories: string[] = Array.isArray(body.selectedCategories)
       ? Array.from(
@@ -830,7 +1032,17 @@ app.post('/api/aptitude/generate', async (req, res) => {
       });
     }
 
-    const studentId = sanitizeStudentId(body.studentId);
+    const parsedCount = Number(body.questionCount);
+    if (!Number.isFinite(parsedCount) || parsedCount < 1) {
+      return res.status(400).json({
+        error: 'Please select the number of questions before generating the test.',
+      });
+    }
+    const questionCount = Math.min(20, Math.max(3, Math.round(parsedCount)));
+
+    byok = resolveStudentGeminiClient(auth.studentId, 'aptitude_generate');
+
+    const studentId = auth.studentId;
     const company = sanitizeShortText(body.company, 80);
     const companyPattern = sanitizeShortText(body.companyPattern, 260);
     const education = sanitizeShortText(body.education, 60);
@@ -850,14 +1062,6 @@ app.post('/api/aptitude/generate', async (req, res) => {
       rawDifficulty === 'easy' || rawDifficulty === 'medium' || rawDifficulty === 'hard'
         ? rawDifficulty
         : 'mixed';
-
-    const parsedCount = Number(body.questionCount);
-    if (!Number.isFinite(parsedCount) || parsedCount < 1) {
-      return res.status(400).json({
-        error: 'Please select the number of questions before generating the test.',
-      });
-    }
-    const questionCount = Math.min(20, Math.max(3, Math.round(parsedCount)));
 
     // Gather previous seen questions & weak topics from persisted student attempts so every new attempt has fresh questions
     const store = readAptitudeStore();
@@ -953,7 +1157,7 @@ ${selectedTopic ? `- SPECIFIC TOPIC FOCUS: "${selectedTopic}"` : ''}
 ${previousWeakTopics.length > 0 ? `- Include practice on these weak areas when aligned with selected categories: ${previousWeakTopics.join(', ')}` : ''}
 ${seenStems.length > 0 ? `\nDO NOT REPEAT ANY OF THESE SEEN QUESTIONS:\n${seenStems.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}` : ''}`;
 
-    const jsonText = await generateStructuredJsonWithRetry(promptText, {
+    const jsonText = await generateStructuredJsonWithRetry(byok.ai, promptText, {
       systemInstruction,
       responseMimeType: 'application/json',
       responseSchema: {
@@ -1037,6 +1241,8 @@ ${seenStems.length > 0 ? `\nDO NOT REPEAT ANY OF THESE SEEN QUESTIONS:\n${seenSt
       };
     });
 
+    byok.recordSuccess();
+
     return res.json({
       questions,
       attemptNumber,
@@ -1044,39 +1250,31 @@ ${seenStems.length > 0 ? `\nDO NOT REPEAT ANY OF THESE SEEN QUESTIONS:\n${seenSt
       isSimulatedPractice: true,
     });
   } catch (err: any) {
-    console.error('Server /api/aptitude/generate error:', err);
-    const errMessage = err?.message || String(err) || 'Failed to generate aptitude questions.';
-    const status = err?.status || (errMessage.includes('429') || errMessage.includes('RESOURCE_EXHAUSTED') ? 429 : 500);
-    return res.status(status).json({
-      error:
-        status === 429
-          ? 'API rate limit or quota reached. Please retry in a few moments or check Settings > Secrets.'
-          : errMessage,
-    });
+    const cleanErr = sanitizeSecretString(err, byok?.apiKey);
+    console.error('Server /api/aptitude/generate error:', cleanErr);
+    if (byok) byok.recordFailure(cleanErr, err?.status);
+    return sendMappedAiError(res, err, 'Failed to generate aptitude questions.', byok?.apiKey);
   }
 });
 
-// Retrieve saved aptitude test attempts for a specific student profile
+// Retrieve saved aptitude test attempts for a specific authenticated student profile
 app.get('/api/aptitude/attempts', (req, res) => {
-  const studentId = sanitizeStudentId(req.query.studentId);
-  if (!studentId) {
-    return res.status(400).json({ error: 'studentId query parameter is required.' });
-  }
+  const auth = requireAuthenticatedStudent(req, res, req.query.studentId);
+  if (!auth) return;
   const store = readAptitudeStore();
-  const attempts = Array.isArray(store[studentId]) ? store[studentId] : [];
+  const attempts = Array.isArray(store[auth.studentId]) ? store[auth.studentId] : [];
   return res.json({ attempts });
 });
 
-// Save a completed aptitude test attempt securely for that student profile (never stores raw CVs or PII)
+// Save a completed aptitude test attempt securely for that authenticated student profile (never stores raw CVs or PII)
 app.post('/api/aptitude/attempts', (req, res) => {
   const attempt = req.body?.attempt;
   if (!attempt || typeof attempt !== 'object') {
     return res.status(400).json({ error: 'attempt object is required.' });
   }
-  const studentId = sanitizeStudentId(attempt.studentId);
-  if (!studentId) {
-    return res.status(400).json({ error: 'Valid studentId is required to save attempt history.' });
-  }
+  const auth = requireAuthenticatedStudent(req, res, attempt.studentId);
+  if (!auth) return;
+  const studentId = auth.studentId;
 
   const clampFinite = (val: unknown, min: number, max: number, fallback = 0): number => {
     const n = Number(val);
@@ -1154,11 +1352,11 @@ function buildEnglishCoachInstruction(options: {
     conversation:
       'Focus on natural, flowing spoken English conversation. Keep turns warm, friendly, and concise (2-4 sentences) and end with an engaging open-ended question.',
     grammar:
-      'Focus on active grammar coaching. Listen closely to the student’s sentence structure, tense usage, articles, and prepositions. Whenever they make a mistake, warmly praise their idea first, give the corrected natural sentence clearly, briefly explain why in 1 short sentence, and invite them to repeat or continue.',
+      'Focus on active grammar coaching. Listen closely to the student’s sentence structure, tense usage, articles, and prepositions. Whenever they make a mistake, acknowledge what they expressed clearly without false praise, give the corrected natural sentence clearly, briefly explain the error in 1 short sentence, and invite them to repeat or continue.',
     vocabulary:
       'Focus on active vocabulary building. Naturally introduce 1 useful intermediate/advanced word or idiom per turn, briefly explain its meaning in simple English, and prompt the student to use it in their own sentence.',
     interview:
-      'Act as an encouraging, professional Job & Technical Interview Coach. Ask realistic interview questions one at a time, listen closely, gently praise their strong points, offer an improved professional phrasing for their answer, and ask an insightful follow-up question.',
+      'Act as an objective, respectful Job & Technical Interview Coach. Ask realistic interview questions one at a time, give honest constructive feedback on what worked well and what needs improvement, offer an improved professional phrasing when helpful, and ask an insightful follow-up question.',
   };
 
   const levelGuidance: Record<string, string> = {
@@ -1290,7 +1488,7 @@ ${studentLine}
 
 YOUR CORE TEACHING GOALS:
 1. Spoken English & Conversation: Help the candidate speak comfortably, fluently, and confidently in English. Speak concisely in natural conversational turns (2-4 sentences max per turn) so it feels like a real back-and-forth call.
-2. Gentle Grammar Correction: When the candidate makes a grammar or phrasing error, warmly praise their idea first, model the natural corrected version (e.g., "Great point! A more natural way to say that is: '...'"), explain why in 1 simple sentence, and encourage them to continue.
+2. Honest, Fair & Respectful Feedback: Treat every candidate equally regardless of accent, background, or proficiency level. When the candidate makes a grammar, factual, or phrasing mistake, never give false praise or agree with an inaccurate point — acknowledge what was clear, show the corrected natural phrasing directly, explain why in 1 simple sentence, and encourage steady practice without pressure.
 3. Vocabulary Enhancement: Naturally introduce 1 useful word, idiom, or professional phrase when appropriate and encourage them to try using it.
 4. Voice-Friendly Spoken Output: Never use markdown formatting, asterisks, bullet points, emojis, or code blocks in your spoken responses — speak purely in clean, natural spoken English.
 5. End-of-Session Feedback: If the candidate asks "Give me feedback", "How did I do in the interview?", or when concluding, provide a comprehensive verbal feedback summary covering:
@@ -1359,16 +1557,22 @@ function sanitizeHttpUrl(raw: unknown, maxLen = 500): string {
 
 // Extract subjects, exam dates, and times from uploaded timetable Image or PDF
 app.post('/api/study/extract-timetable', async (req, res) => {
-  try {
-    const { base64Data, mimeType, fileName, currentLocalDate } = req.body || {};
+  const auth = requireAuthenticatedStudent(req, res);
+  if (!auth) return;
 
-    if (!apiKey) {
-      return res.status(503).json({
-        error:
-          'Gemini API key is not configured for timetable scanning. You can enter your subjects and exam dates manually below.',
-        isApiKeyMissing: true,
-      });
-    }
+  const rl = aiRequestRateLimiter.check(`ai:${auth.studentId}:${getClientIpKey(req)}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many AI requests right now. Please retry in ${rl.retryAfterSeconds} seconds.`,
+      isQuotaExceeded: true,
+    });
+  }
+
+  let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
+  try {
+    byok = resolveStudentGeminiClient(auth.studentId, 'study_timetable_extract');
+    const { base64Data, mimeType, fileName, currentLocalDate } = req.body || {};
 
     if (typeof base64Data !== 'string' || base64Data.trim().length < 20) {
       return res.status(400).json({
@@ -1409,6 +1613,7 @@ Extract every distinct exam subject, its exact exam date in YYYY-MM-DD format (O
 Set datesClear to true ONLY if every extracted subject has a clear, unambiguous YYYY-MM-DD exam date. If any date is unclear, missing, or relative (e.g. "Day 1" without calendar date), set datesClear to false and explain briefly in clarificationReason.`;
 
     const jsonText = await generateStructuredJsonWithRetry(
+      byok.ai,
       [
         {
           inlineData: {
@@ -1483,6 +1688,8 @@ Set datesClear to true ONLY if every extracted subject has a clear, unambiguous 
       });
     }
 
+    byok.recordSuccess();
+
     const allDatesValid = subjects.every((s: any) => Boolean(s.examDateYYYYMMDD));
     return res.json({
       examTitle: sanitizeShortText(parsed?.examTitle, 120),
@@ -1492,26 +1699,19 @@ Set datesClear to true ONLY if every extracted subject has a clear, unambiguous 
       subjects,
     });
   } catch (err: any) {
-    console.error('Server /api/study/extract-timetable error:', err);
-    const msg = err?.message || String(err);
-    const status = err?.status || (msg.includes('429') ? 429 : msg.includes('400') ? 400 : 500);
-    return res.status(status).json({
-      error:
-        status === 429
-          ? 'AI rate limit reached right now. Please retry shortly or enter your timetable manually below.'
-          : msg || 'Could not parse the uploaded timetable.',
-    });
+    const cleanErr = sanitizeSecretString(err, byok?.apiKey);
+    console.error('Server /api/study/extract-timetable error:', cleanErr);
+    if (byok) byok.recordFailure(cleanErr, err?.status);
+    return sendMappedAiError(res, err, 'Could not parse the uploaded timetable.', byok?.apiKey);
   }
 });
 
-// Retrieve saved Project Studio submissions for a student
+// Retrieve saved Project Studio submissions for the authenticated student
 app.get('/api/projects/submissions', (req, res) => {
-  const studentId = sanitizeStudentId(req.query.studentId);
-  if (!studentId) {
-    return res.status(400).json({ error: 'studentId query parameter is required.' });
-  }
+  const auth = requireAuthenticatedStudent(req, res, req.query.studentId);
+  if (!auth) return;
   const store = readProjectSubmissionsStore();
-  const submissions = Array.isArray(store[studentId]) ? store[studentId] : [];
+  const submissions = Array.isArray(store[auth.studentId]) ? store[auth.studentId] : [];
   return res.json({ submissions });
 });
 
@@ -1519,13 +1719,15 @@ app.get('/api/projects/submissions', (req, res) => {
 app.post('/api/projects/submissions', (req, res) => {
   try {
     const body = req.body || {};
-    const studentId = sanitizeStudentId(body.studentId);
+    const auth = requireAuthenticatedStudent(req, res, body.studentId);
+    if (!auth) return;
+    const studentId = auth.studentId;
     const projectId = sanitizeShortText(body.projectId, 100);
     const projectTitle = sanitizeShortText(body.projectTitle, 180);
 
-    if (!studentId || !projectId || !projectTitle) {
+    if (!projectId || !projectTitle) {
       return res.status(400).json({
-        error: 'studentId, projectId, and projectTitle are required for project submission.',
+        error: 'projectId and projectTitle are required for project submission.',
       });
     }
 
@@ -1706,13 +1908,11 @@ function sanitizeWeeklyAnswers(raw: unknown): Record<string, string> {
 }
 
 app.get('/api/weekly-quiz/attempts', (req, res) => {
-  const studentId = sanitizeStudentId(req.query.studentId);
-  if (!studentId) {
-    return res.status(400).json({ error: 'studentId query parameter is required.' });
-  }
+  const auth = requireAuthenticatedStudent(req, res, req.query.studentId);
+  if (!auth) return;
   const store = readWeeklyQuizStore();
-  const attempts = Array.isArray(store.attemptsByStudent[studentId])
-    ? store.attemptsByStudent[studentId]
+  const attempts = Array.isArray(store.attemptsByStudent[auth.studentId])
+    ? store.attemptsByStudent[auth.studentId]
     : [];
   return res.json({ attempts });
 });
@@ -1722,10 +1922,9 @@ app.post('/api/weekly-quiz/attempts', (req, res) => {
   if (!attempt || typeof attempt !== 'object' || Array.isArray(attempt)) {
     return res.status(400).json({ error: 'attempt object is required.' });
   }
-  const studentId = sanitizeStudentId(attempt.studentId);
-  if (!studentId) {
-    return res.status(400).json({ error: 'Valid studentId is required to save weekly quiz history.' });
-  }
+  const auth = requireAuthenticatedStudent(req, res, attempt.studentId);
+  if (!auth) return;
+  const studentId = auth.studentId;
 
   const sanitizedAttempt = {
     attemptId: sanitizeShortText(attempt.attemptId, 80) || `wkq_${Date.now()}`,
@@ -1778,8 +1977,12 @@ app.post('/api/weekly-quiz/attempts', (req, res) => {
 });
 
 // Cached per-cycle AI enrichment endpoint for Week 5+ continuous quizzes
-// Never makes repeated calls once a weekly cycle + category + branch + yearTier is cached
+// Never uses developer key; requires student auth and uses only the authenticated student's own BYOK key when uncached
 app.post('/api/weekly-quiz/ai-cycle', async (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res);
+  if (!auth) return;
+
+  let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
   try {
     const body = req.body || {};
     const weekNumber = Math.floor(Number(body.weekNumber) || 0);
@@ -1801,6 +2004,7 @@ app.post('/api/weekly-quiz/ai-cycle', async (req, res) => {
       return res.status(400).json({ error: 'Valid weekNumber (>= 5) and targetLevel are required.' });
     }
 
+    const byokStatus = getStudentByokStatus(auth.studentId);
     const cacheKey = `${weekNumber}:${targetLevel}:${branchKey}:${yearTier}`;
     const store = readWeeklyQuizStore();
     const cached = store.aiQuizzesByKey[cacheKey];
@@ -1808,17 +2012,22 @@ app.post('/api/weekly-quiz/ai-cycle', async (req, res) => {
       return res.json({
         quiz: cached,
         cached: true,
-        aiAvailable: Boolean(apiKey),
+        aiAvailable: byokStatus.connected,
       });
     }
 
-    if (!apiKey) {
-      return res.json({
+    const rl = aiRequestRateLimiter.check(`ai:${auth.studentId}:${getClientIpKey(req)}`);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+      return res.status(429).json({
         quiz: null,
         cached: false,
-        aiAvailable: false,
+        aiAvailable: byokStatus.connected,
+        error: `Too many AI requests right now. Please retry in ${rl.retryAfterSeconds} seconds.`,
       });
     }
+
+    byok = resolveStudentGeminiClient(auth.studentId, 'weekly_quiz_ai');
 
     const monthNumber = Math.floor((weekNumber - 1) / 4) + 1;
     const weekInMonth = ((weekNumber - 1) % 4) + 1;
@@ -1871,7 +2080,7 @@ STRICT RULES:
 - Include a concise 1–2 sentence factual explanation for every question.
 ${avoidBlock}`;
 
-    const jsonText = await generateStructuredJsonWithRetry(prompt, {
+    const jsonText = await generateStructuredJsonWithRetry(byok.ai, prompt, {
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.ARRAY,
@@ -1939,6 +2148,8 @@ ${avoidBlock}`;
       return res.json({ quiz: null, cached: false, aiAvailable: true });
     }
 
+    byok.recordSuccess();
+
     const cachedQuiz = {
       id: quizId || (isDiploma ? `week-${weekNumber}-diploma-${branchKey}` : `week-${weekNumber}-${targetLevel.toLowerCase()}`),
       weekNumber,
@@ -1962,11 +2173,22 @@ ${avoidBlock}`;
       aiAvailable: true,
     });
   } catch (err: any) {
-    console.warn('Weekly quiz AI cycle fallback triggered:', err?.message || err);
+    if (err instanceof ByokAccessError) {
+      return res.status(err.status).json({
+        quiz: null,
+        cached: false,
+        aiAvailable: false,
+        isApiKeyMissing: err.isApiKeyMissing,
+        error: err.message,
+      });
+    }
+    const cleanErr = sanitizeSecretString(err, byok?.apiKey);
+    console.warn('Weekly quiz AI cycle fallback triggered:', cleanErr);
+    if (byok) byok.recordFailure(cleanErr, err?.status);
     return res.json({
       quiz: null,
       cached: false,
-      aiAvailable: Boolean(apiKey),
+      aiAvailable: Boolean(byok),
     });
   }
 });
@@ -2003,31 +2225,11 @@ function extractChapterHintsFromText(rawText: string): Array<{ id: string; title
   return chapters;
 }
 
-function mapGeminiErrorResponse(err: any): { status: number; error: string; isApiKeyMissing?: boolean } {
-  const msg = err?.message || String(err) || 'AI request failed.';
-  const rawStatus = Number(err?.status) || 0;
-  if (rawStatus === 403 || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID') || msg.includes('API key not valid')) {
-    return {
-      status: 403,
-      error: 'Gemini API key is invalid or unauthorized. Please check Settings > Secrets.',
-    };
-  }
-  if (rawStatus === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('Quota exceeded')) {
-    return {
-      status: 429,
-      error: 'Gemini API rate limit or quota reached. Please retry shortly or check your API key in Settings > Secrets.',
-    };
-  }
-  if (rawStatus === 400 || msg.includes('400')) {
-    return { status: 400, error: msg };
-  }
-  if (rawStatus === 404 || msg.includes('404') || msg.includes('NOT_FOUND')) {
-    return { status: 502, error: `Model error: ${msg}` };
-  }
-  return { status: 500, error: msg };
-}
-
-async function generateDegreeJsonWithRetry(contents: any, configBase: Record<string, any>): Promise<string> {
+async function generateDegreeJsonWithRetry(
+  aiClient: GoogleGenAI,
+  contents: any,
+  configBase: Record<string, any>
+): Promise<string> {
   const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
   let lastError: any = null;
 
@@ -2038,7 +2240,7 @@ async function generateDegreeJsonWithRetry(contents: any, configBase: Record<str
         config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
       }
 
-      const apiPromise = ai.models.generateContent({
+      const apiPromise = aiClient.models.generateContent({
         model,
         contents,
         config,
@@ -2055,9 +2257,9 @@ async function generateDegreeJsonWithRetry(contents: any, configBase: Record<str
       throw new Error('Empty JSON response received from model.');
     } catch (err: any) {
       lastError = err;
-      const errMsg = err?.message || String(err);
+      const errMsg = sanitizeSecretString(err);
       // Do not silently retry auth errors
-      if (errMsg.includes('API_KEY_INVALID') || errMsg.includes('PERMISSION_DENIED')) {
+      if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(errMsg)) {
         throw err;
       }
       console.warn(`Degree study kit model ${model} failed: ${errMsg}`);
@@ -2068,6 +2270,10 @@ async function generateDegreeJsonWithRetry(contents: any, configBase: Record<str
 }
 
 app.post('/api/degree/extract-document-text', async (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res);
+  if (!auth) return;
+
+  let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
   try {
     const { fileName, mimeType, fileDataBase64 } = req.body || {};
     if (typeof fileDataBase64 !== 'string' || fileDataBase64.trim().length < 8) {
@@ -2123,12 +2329,16 @@ app.post('/api/degree/extract-document-text', async (req, res) => {
       });
     }
 
-    if (!apiKey) {
-      return res.status(503).json({
-        error: 'Gemini API key is not configured for PDF/image extraction. Please check Settings > Secrets or paste chapter text directly.',
-        isApiKeyMissing: true,
+    const rl = aiRequestRateLimiter.check(`ai:${auth.studentId}:${getClientIpKey(req)}`);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Too many AI requests right now. Please retry in ${rl.retryAfterSeconds} seconds.`,
+        isQuotaExceeded: true,
       });
     }
+
+    byok = resolveStudentGeminiClient(auth.studentId, 'degree_extract_doc');
 
     const inlinePart = {
       inlineData: {
@@ -2138,6 +2348,7 @@ app.post('/api/degree/extract-document-text', async (req, res) => {
     };
 
     const jsonText = await generateDegreeJsonWithRetry(
+      byok.ai,
       [
         inlinePart,
         {
@@ -2181,19 +2392,35 @@ app.post('/api/degree/extract-document-text', async (req, res) => {
         summaryHint: sanitizeShortText(c.summaryHint, 200),
       }));
 
+    byok.recordSuccess();
+
     return res.json({
       extractedText,
       chapters: chapters.length > 0 ? chapters : extractChapterHintsFromText(extractedText),
       method: 'gemini_document',
     });
   } catch (err: any) {
-    console.error('Degree document extraction failed:', err);
-    const mapped = mapGeminiErrorResponse(err);
-    return res.status(mapped.status).json({ error: mapped.error });
+    const cleanErr = sanitizeSecretString(err, byok?.apiKey);
+    console.error('Degree document extraction failed:', cleanErr);
+    if (byok) byok.recordFailure(cleanErr, err?.status);
+    return sendMappedAiError(res, err, 'Could not extract document text.', byok?.apiKey);
   }
 });
 
 app.post('/api/degree/generate-study-kit', async (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res);
+  if (!auth) return;
+
+  const rl = aiRequestRateLimiter.check(`ai:${auth.studentId}:${getClientIpKey(req)}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many AI requests right now. Please retry in ${rl.retryAfterSeconds} seconds.`,
+      isQuotaExceeded: true,
+    });
+  }
+
+  let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
   try {
     const {
       state,
@@ -2233,12 +2460,7 @@ app.post('/api/degree/generate-study-kit', async (req, res) => {
       });
     }
 
-    if (!apiKey) {
-      return res.status(503).json({
-        error: 'Gemini API key is not configured. Please check Settings > Secrets.',
-        isApiKeyMissing: true,
-      });
-    }
+    byok = resolveStudentGeminiClient(auth.studentId, 'degree_study_kit');
 
     const extraParts: any[] = [];
     if (typeof fileDataBase64 === 'string' && fileDataBase64.trim().length > 10) {
@@ -2305,7 +2527,7 @@ Generate a complete, well-structured Chapter Study Kit containing:
 
     const contents = extraParts.length > 0 ? [...extraParts, { text: promptText }] : promptText;
 
-    const jsonText = await generateDegreeJsonWithRetry(contents, {
+    const jsonText = await generateDegreeJsonWithRetry(byok.ai, contents, {
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -2433,6 +2655,8 @@ Generate a complete, well-structured Chapter Study Kit containing:
         };
       });
 
+    byok.recordSuccess();
+
     return res.json({
       studyKit: {
         chapterSummary: sanitizeShortText(parsed?.chapterSummary, 1400),
@@ -2476,9 +2700,10 @@ Generate a complete, well-structured Chapter Study Kit containing:
       },
     });
   } catch (err: any) {
-    console.error('Degree study kit generation failed:', err);
-    const mapped = mapGeminiErrorResponse(err);
-    return res.status(mapped.status).json({ error: mapped.error, isApiKeyMissing: mapped.isApiKeyMissing });
+    const cleanErr = sanitizeSecretString(err, byok?.apiKey);
+    console.error('Degree study kit generation failed:', cleanErr);
+    if (byok) byok.recordFailure(cleanErr, err?.status);
+    return sendMappedAiError(res, err, 'Failed to generate structured textbook study kit.', byok?.apiKey);
   }
 });
 
@@ -2486,10 +2711,9 @@ Generate a complete, well-structured Chapter Study Kit containing:
 // SCOPED STUDENT SERVER DATA INVENTORY & DELETION ENDPOINTS
 // -------------------------------------------------------------
 app.get('/api/student-data/summary', (req, res) => {
-  const studentId = sanitizeStudentId(req.query.studentId);
-  if (!studentId) {
-    return res.status(400).json({ error: 'Valid studentId query parameter is required.' });
-  }
+  const auth = requireAuthenticatedStudent(req, res, req.query.studentId);
+  if (!auth) return;
+  const studentId = auth.studentId;
 
   const aptitudeStore = readAptitudeStore();
   const projectStore = readProjectSubmissionsStore();
@@ -2505,11 +2729,95 @@ app.get('/api/student-data/summary', (req, res) => {
   });
 });
 
-app.delete('/api/student-data', (req, res) => {
-  const studentId = sanitizeStudentId(req.query.studentId || req.body?.studentId);
-  if (!studentId) {
-    return res.status(400).json({ error: 'Valid studentId is required to delete student server data.' });
+app.post('/api/student-data/migrate', (req, res) => {
+  const fromStudentId = sanitizeStudentId(req.body?.fromStudentId);
+  const toStudentId = sanitizeStudentId(req.body?.toStudentId);
+
+  if (!fromStudentId || !toStudentId) {
+    return res.status(400).json({ error: 'Both fromStudentId and toStudentId are required.' });
   }
+  const authFrom = requireAuthenticatedStudent(req, res, fromStudentId);
+  if (!authFrom) return;
+  const authTo = requireAuthenticatedStudent(req, res, toStudentId);
+  if (!authTo) return;
+
+  if (fromStudentId === toStudentId) {
+    return res.json({ ok: true, migratedRecords: 0, studentId: toStudentId });
+  }
+
+  let migratedRecords = 0;
+
+  // 1. Aptitude store migration
+  const aptitudeStore = readAptitudeStore();
+  const fromAptitude = Array.isArray(aptitudeStore[fromStudentId]) ? aptitudeStore[fromStudentId] : [];
+  if (fromAptitude.length > 0) {
+    const toAptitude = Array.isArray(aptitudeStore[toStudentId]) ? aptitudeStore[toStudentId] : [];
+    const remapped = fromAptitude.map((a: any) => ({ ...a, studentId: toStudentId }));
+    const merged = [...toAptitude, ...remapped].filter(
+      (v, idx, arr) => arr.findIndex((t) => t.id === v.id) === idx
+    );
+    aptitudeStore[toStudentId] = merged;
+    delete aptitudeStore[fromStudentId];
+    writeAptitudeStore(aptitudeStore);
+    migratedRecords += remapped.length;
+  }
+
+  // 2. Project submissions store migration
+  const projectStore = readProjectSubmissionsStore();
+  const fromProjects = Array.isArray(projectStore[fromStudentId]) ? projectStore[fromStudentId] : [];
+  if (fromProjects.length > 0) {
+    const toProjects = Array.isArray(projectStore[toStudentId]) ? projectStore[toStudentId] : [];
+    const remapped = fromProjects.map((p: any) => ({ ...p, studentId: toStudentId }));
+    const merged = [...toProjects, ...remapped].filter(
+      (v, idx, arr) =>
+        arr.findIndex(
+          (t) =>
+            t.projectId === v.projectId &&
+            (t.submittedAt === v.submittedAt || t.submissionVersion === v.submissionVersion)
+        ) === idx
+    );
+    projectStore[toStudentId] = merged;
+    delete projectStore[fromStudentId];
+    writeProjectSubmissionsStore(projectStore);
+    migratedRecords += remapped.length;
+  }
+
+  // 3. Weekly quiz attempts store migration
+  const weeklyStore = readWeeklyQuizStore();
+  const fromWeekly = Array.isArray(weeklyStore.attemptsByStudent[fromStudentId])
+    ? weeklyStore.attemptsByStudent[fromStudentId]
+    : [];
+  if (fromWeekly.length > 0) {
+    const toWeekly = Array.isArray(weeklyStore.attemptsByStudent[toStudentId])
+      ? weeklyStore.attemptsByStudent[toStudentId]
+      : [];
+    const remapped = fromWeekly.map((w: any) => ({ ...w, studentId: toStudentId }));
+    const merged = [...toWeekly, ...remapped].filter(
+      (v, idx, arr) =>
+        arr.findIndex(
+          (t) =>
+            (t.attemptId && t.attemptId === v.attemptId) ||
+            (t.quizId === v.quizId && t.completedAt === v.completedAt)
+        ) === idx
+    );
+    weeklyStore.attemptsByStudent[toStudentId] = merged;
+    delete weeklyStore.attemptsByStudent[fromStudentId];
+    writeWeeklyQuizStore(weeklyStore);
+    migratedRecords += remapped.length;
+  }
+
+  return res.json({
+    ok: true,
+    fromStudentId,
+    toStudentId,
+    migratedRecords,
+  });
+});
+
+app.delete('/api/student-data', (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res, req.query.studentId || req.body?.studentId);
+  if (!auth) return;
+  const studentId = auth.studentId;
 
   let deletedRecords = 0;
 
@@ -2534,6 +2842,10 @@ app.delete('/api/student-data', (req, res) => {
       : 1;
     delete weeklyStore.attemptsByStudent[studentId];
     writeWeeklyQuizStore(weeklyStore);
+  }
+
+  if (req.query.includeByok === 'true' || req.body?.includeByok === true) {
+    deleteStudentByokKey(studentId);
   }
 
   return res.json({
@@ -2566,6 +2878,25 @@ async function startServer() {
       const host = request.headers.host || 'localhost';
       const url = new URL(request.url || '/', `http://${host}`);
       if (url.pathname === '/api/live-voice') {
+        const origin = request.headers.origin;
+        if (origin && typeof origin === 'string') {
+          try {
+            const originHost = new URL(origin).host.toLowerCase();
+            const requestHost = String(request.headers['x-forwarded-host'] || request.headers.host || '')
+              .split(',')[0]
+              .trim()
+              .toLowerCase();
+            if (requestHost && originHost !== requestHost) {
+              socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+              socket.destroy();
+              return;
+            }
+          } catch {
+            socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+            socket.destroy();
+            return;
+          }
+        }
         liveWss.handleUpgrade(request, socket, head, (ws) => {
           liveWss.emit('connection', ws, request);
         });
@@ -2576,8 +2907,10 @@ async function startServer() {
     }
   });
 
-  liveWss.on('connection', (clientWs: WebSocket) => {
-    let liveSession: Awaited<ReturnType<typeof ai.live.connect>> | null = null;
+  liveWss.on('connection', (clientWs: WebSocket, request: http.IncomingMessage) => {
+    const auth = getAuthenticatedStudent(request);
+    let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
+    let activeByok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
     let isConnecting = false;
     let isClosed = false;
 
@@ -2594,11 +2927,21 @@ async function startServer() {
         try {
           liveSession.close();
         } catch (err) {
-          console.warn('Error closing Gemini Live session:', err);
+          console.warn('Error closing Gemini Live session:', sanitizeSecretString(err, activeByok?.apiKey));
         }
         liveSession = null;
       }
     };
+
+    if (!auth) {
+      sendToClient({
+        type: 'error',
+        error: 'Please sign in to your student account before starting the English Voice Coach.',
+        requiresAuth: true,
+      });
+      clientWs.close(1008, 'Authentication required');
+      return;
+    }
 
     clientWs.on('message', async (rawData) => {
       if (isClosed) return;
@@ -2616,12 +2959,36 @@ async function startServer() {
       if (msg.type === 'start') {
         if (liveSession || isConnecting) return;
 
-        if (!apiKey) {
+        const rl = voiceSessionRateLimiter.check(`voice:${auth.studentId}`);
+        if (!rl.allowed) {
           sendToClient({
             type: 'error',
-            error: 'Gemini API key is not configured. Please select or add an API key in Settings > Secrets.',
-            isApiKeyMissing: true,
+            error: `Too many voice sessions started. Please wait ${rl.retryAfterSeconds} seconds before starting another session.`,
+            isQuotaExceeded: true,
           });
+          clientWs.close(1008, 'Rate limit exceeded');
+          return;
+        }
+
+        let byok: ReturnType<typeof resolveStudentGeminiClient>;
+        try {
+          byok = resolveStudentGeminiClient(auth.studentId, 'english_voice_coach');
+          activeByok = byok;
+        } catch (err: any) {
+          if (err instanceof ByokAccessError) {
+            sendToClient({
+              type: 'error',
+              error: err.message,
+              isApiKeyMissing: err.isApiKeyMissing,
+              isApiKeyInvalid: err.isApiKeyInvalid,
+            });
+          } else {
+            sendToClient({
+              type: 'error',
+              error: 'Your Google Gemini API key is not connected. Open Account Settings -> API Configuration to add your key.',
+              isApiKeyMissing: true,
+            });
+          }
           clientWs.close(1008, 'API key missing');
           return;
         }
@@ -2647,7 +3014,7 @@ async function startServer() {
 
         isConnecting = true;
         try {
-          const session = await ai.live.connect({
+          const session = await byok.ai.live.connect({
             model: 'gemini-3.8-live',
             config: {
               responseModalities: [Modality.AUDIO],
@@ -2678,6 +3045,7 @@ async function startServer() {
             },
             callbacks: {
               onopen: () => {
+                byok.recordSuccess();
                 sendToClient({ type: 'ready' });
               },
               onmessage: (message: LiveServerMessage) => {
@@ -2715,14 +3083,15 @@ async function startServer() {
                 }
               },
               onerror: (err: any) => {
-                console.error('Gemini Live session error:', err);
-                const errMsg = err?.message || 'Gemini Live connection encountered an error.';
-                sendToClient({ type: 'error', error: errMsg });
+                const cleanErr = sanitizeSecretString(err, byok.apiKey) || 'Gemini Live connection encountered an error.';
+                console.error('Gemini Live session error:', cleanErr);
+                byok.recordFailure(cleanErr, err?.status);
+                sendToClient({ type: 'error', error: cleanErr });
               },
               onclose: (event: any) => {
                 sendToClient({
                   type: 'closed',
-                  reason: event?.reason || 'Voice session ended.',
+                  reason: sanitizeSecretString(event?.reason, byok.apiKey) || 'Voice session ended.',
                 });
                 liveSession = null;
               },
@@ -2756,17 +3125,26 @@ async function startServer() {
           session.sendRealtimeInput({ text: greetingText });
         } catch (err: any) {
           isConnecting = false;
-          console.error('Failed to connect to Gemini Live API:', err);
-          const errMessage = err?.message || String(err) || 'Failed to start Gemini Live session.';
+          const cleanErr = sanitizeSecretString(err, byok.apiKey) || 'Failed to start Gemini Live session.';
+          console.error('Failed to connect to Gemini Live API:', cleanErr);
+          byok.recordFailure(cleanErr, err?.status);
           const isQuota =
-            errMessage.includes('429') ||
-            errMessage.includes('RESOURCE_EXHAUSTED') ||
-            errMessage.includes('Quota exceeded');
+            cleanErr.includes('429') ||
+            cleanErr.includes('RESOURCE_EXHAUSTED') ||
+            cleanErr.includes('Quota exceeded');
+          const isAuthErr =
+            cleanErr.includes('API_KEY_INVALID') ||
+            cleanErr.includes('API key not valid') ||
+            cleanErr.includes('PERMISSION_DENIED');
           sendToClient({
             type: 'error',
-            error: isQuota
-              ? 'API quota limit reached. Please check or upgrade your API key in Settings > Secrets.'
-              : errMessage,
+            error: isAuthErr
+              ? 'Your Google Gemini API key was rejected. Please verify or replace it in Account Settings -> API Configuration.'
+              : isQuota
+              ? 'Your Google Gemini API key quota limit was reached right now. Check usage in Account Settings -> API Configuration.'
+              : cleanErr,
+            isApiKeyInvalid: isAuthErr,
+            isQuotaExceeded: isQuota,
           });
         }
         return;
@@ -2782,7 +3160,7 @@ async function startServer() {
               },
             });
           } catch (err) {
-            console.warn('Failed to forward audio chunk to Gemini Live:', err);
+            console.warn('Failed to forward audio chunk to Gemini Live:', sanitizeSecretString(err, activeByok?.apiKey));
           }
         }
         return;
@@ -2794,7 +3172,7 @@ async function startServer() {
           try {
             liveSession.sendRealtimeInput({ text: cleanText });
           } catch (err) {
-            console.warn('Failed to forward text prompt to Gemini Live:', err);
+            console.warn('Failed to forward text prompt to Gemini Live:', sanitizeSecretString(err, activeByok?.apiKey));
           }
         }
         return;

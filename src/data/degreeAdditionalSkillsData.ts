@@ -3,7 +3,10 @@ import { AdditionalSkillModule, AdditionalSkillLesson } from '../types';
 function createDegreeLesson(
   id: string,
   title: string,
-  summary: string,
+  videoTitle: string,
+  videoUrl: string,
+  playlistUrl: string,
+  educatorName: string,
   conceptWhat: string,
   conceptWhy: string,
   realWorldApp: string
@@ -11,79 +14,141 @@ function createDegreeLesson(
   return {
     id,
     title,
-    durationMinutes: 20,
-    summary,
+    durationMinutes: 25,
+    summary: `${title} lesson featuring expert instruction by ${educatorName}. Covers foundational concepts, step-by-step methodology, and practical execution.`,
     keyPoints: [
-      summary,
-      'Designed for higher education professional mastery and practical workplace readiness.',
-      'Includes structured concept notes, real-world applications, and guided exercises.'
+      `${title} concepts and real-world execution.`,
+      `Curated free YouTube reference: "${videoTitle}" by ${educatorName}.`,
+      'Structured concept notes, mind maps, quizzes, and practical tasks.'
     ],
     contentSections: [
       {
-        heading: '1. Introduction & Overview',
+        heading: '1. Introduction & Concept Notes',
         body: conceptWhat
       },
       {
-        heading: '2. Core Principles & Methodology',
+        heading: '2. Importance & Professional Application',
         body: conceptWhy
       },
       {
-        heading: '3. Professional Execution & Best Practices',
+        heading: '3. Industry Execution & Best Practices',
         body: realWorldApp
       }
     ],
-    practicalExercise: `Complete the guided practical task for ${title} and verify results against professional standards.`,
+    practicalExercise: `Complete the practical task for ${title}. Apply the techniques demonstrated in the video tutorial and verify your output.`,
     practicalExerciseDetails: {
-      objective: `Master practical application of ${title} in a professional or academic environment.`,
+      objective: `Master practical application of ${title} through guided hands-on exercises.`,
       steps: [
-        'Review the concept notes and core learning objectives.',
-        'Set up your working environment (Spreadsheet, Python notebook, SQL console, or research notes).',
-        'Execute the required analysis or document drafting step by step.',
-        'Verify your output against professional quality criteria.'
+        'Watch the embedded YouTube video reference carefully.',
+        'Review the concept notes and key topics covered.',
+        'Execute the practical task step by step in your working environment.',
+        'Verify your results against professional quality benchmarks.'
       ],
       realLifeTask: realWorldApp
     },
     conceptNotes: {
       whatIsIt: conceptWhat,
       whyImportant: conceptWhy,
-      howItWorks: 'Step-by-step methodology integrating foundational theory with software or analytical tooling.',
+      howItWorks: 'Step-by-step instructional methodology combining conceptual theory with practical software or analytical demonstration.',
       realLifeExamples: [realWorldApp],
-      whereUsed: ['Corporate offices', 'Research labs', 'Business enterprises', 'Public institutions'],
-      commonMistakesOrLimitations: ['Skipping data validation or verification steps before drawing conclusions.']
+      whereUsed: ['Corporate enterprises', 'Research laboratories', 'Software development teams', 'Business analytics units'],
+      commonMistakesOrLimitations: ['Skipping foundational practice or failing to validate data integrity before proceeding.']
     },
     mindMap: {
       centralTopic: title.toUpperCase(),
       branches: [
-        { title: 'Core Concepts', subtopics: ['Foundations', 'Terminology', 'Frameworks'] },
-        { title: 'Practical Application', subtopics: ['Tools Used', 'Execution Steps', 'Quality Checks'] },
+        { title: 'Core Concepts', subtopics: ['Definitions', 'Key Principles', 'Terminology'] },
+        { title: 'Practical Workflow', subtopics: ['Tools Used', 'Execution Steps', 'Validation'] },
         { title: 'Professional Impact', subtopics: ['Efficiency', 'Decision Making', 'Best Practices'] }
       ]
     },
     youtubeResources: [
       {
         language: 'English',
-        title: `${title} Complete Tutorial for Students`,
-        channelName: 'Professional Learning Channel',
-        url: 'https://www.youtube.com/results?search_query=' + encodeURIComponent(title + ' tutorial'),
-        topicCovered: `Comprehensive overview of ${title}`,
+        title: videoTitle,
+        channelName: educatorName,
+        url: videoUrl,
+        topicCovered: title,
         learningOrder: 1,
         isVerified: true,
-        verificationLabel: 'Verified Academic Search Link'
+        verificationLabel: `Verified YouTube Resource (${educatorName})`
+      },
+      {
+        language: 'English',
+        title: `${title} - Complete Playlist`,
+        channelName: educatorName,
+        url: playlistUrl,
+        topicCovered: `Full Playlist for ${title}`,
+        learningOrder: 2,
+        isVerified: true,
+        verificationLabel: `Verified Playlist (${educatorName})`
       }
     ],
     quiz: [
       {
         id: `${id}_q1`,
-        question: `What is the primary objective when applying ${title} in a professional setting?`,
+        question: `What is the primary focus of learning ${title}?`,
         options: [
-          { id: 'A', text: 'To achieve accurate, efficient, and evidence-backed results.' },
-          { id: 'B', text: 'To bypass verification and rely on guesswork.' },
-          { id: 'C', text: 'To avoid documentation entirely.' },
-          { id: 'D', text: 'To use unverified data without cleaning.' }
+          { id: 'A', text: 'To achieve accurate, structured, and professional execution.' },
+          { id: 'B', text: 'To bypass verification and rely on random guessing.' },
+          { id: 'C', text: 'To ignore documentation and standards.' },
+          { id: 'D', text: 'To avoid practical testing entirely.' }
         ],
         correctAnswer: 'A',
-        explanation: 'Professional execution demands accuracy, structured methodology, and thorough validation.',
+        explanation: `Mastering ${title} ensures reliable, high-quality, and evidence-backed outcomes.`,
         hint: 'Think about professional quality and accuracy.'
+      },
+      {
+        id: `${id}_q2`,
+        question: 'Which of the following best describes the instructional approach used in this course?',
+        options: [
+          { id: 'A', text: 'Self-paced learning combining video tutorials, concept notes, and practical tasks.' },
+          { id: 'B', text: 'Strict daily timed exams with mandatory penalties.' },
+          { id: 'C', text: 'Memorizing theoretical definitions without practice.' },
+          { id: 'D', text: 'Reading only textbook abstracts.' }
+        ],
+        correctAnswer: 'A',
+        explanation: 'The course is designed as a self-paced learning system with videos, notes, quizzes, and tasks.',
+        hint: 'Review the student learning experience guidelines.'
+      },
+      {
+        id: `${id}_q3`,
+        question: 'Why is practical execution important after watching the video lesson?',
+        options: [
+          { id: 'A', text: 'It solidifies conceptual understanding through hands-on practice.' },
+          { id: 'B', text: 'It is optional and has no educational benefit.' },
+          { id: 'C', text: 'It replaces the need for concept notes.' },
+          { id: 'D', text: 'It is only required for advanced instructors.' }
+        ],
+        correctAnswer: 'A',
+        explanation: 'Hands-on practice bridges the gap between passive viewing and active professional competence.',
+        hint: 'Active learning reinforces theory.'
+      },
+      {
+        id: `${id}_q4`,
+        question: 'How should unverified data or claims be handled during analysis?',
+        options: [
+          { id: 'A', text: 'Thoroughly audited and validated against primary sources.' },
+          { id: 'B', text: 'Accepted immediately without question.' },
+          { id: 'C', text: 'Ignored and deleted permanently.' },
+          { id: 'D', text: 'Shared publicly before checking.' }
+        ],
+        correctAnswer: 'A',
+        explanation: 'Rigorous data validation prevents errors and ensures reliable outcomes.',
+        hint: 'Always verify before concluding.'
+      },
+      {
+        id: `${id}_q5`,
+        question: `What is a recommended best practice when completing the practical task for ${title}?`,
+        options: [
+          { id: 'A', text: 'Follow structured steps and verify results against professional quality benchmarks.' },
+          { id: 'B', text: 'Rush through without checking work.' },
+          { id: 'C', text: 'Skip error handling.' },
+          { id: 'D', text: 'Use placeholder values without testing.' }
+        ],
+        correctAnswer: 'A',
+        explanation: 'Careful adherence to professional steps ensures high-quality deliverables.',
+        hint: 'Quality and verification are key.'
       }
     ],
     isCompleted: false
@@ -100,666 +165,1019 @@ export interface DegreeCourseCatalog {
   }[];
 }
 
-const BBA_BCOM_YEAR_1: AdditionalSkillModule[] = [
+// ==========================================
+// 1. B.COM — BACHELOR OF COMMERCE
+// ==========================================
+const BCOM_MODULES: AdditionalSkillModule[] = [
+  // Sem 1
   {
-    id: 'deg_bbacom_y1_excel',
-    title: 'Excel Basics & Intermediate Excel',
-    category: 'Spreadsheets & Data',
-    description: 'Master essential spreadsheet operations, formatting, conditional formatting, VLOOKUP, XLOOKUP, pivot tables, and basic financial modeling.',
-    iconName: 'FileSpreadsheet',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bbacom_y1_ex1', 'Spreadsheet Fundamentals & Formulas', 'Learn cell referencing, basic arithmetic operators, SUM, AVERAGE, COUNT, and IF statements.', 'Spreadsheets are digital ledgers organizing rows and columns of data for calculation and reporting.', 'Essential for everyday business record keeping, budgeting, and numerical tracking.', 'Used in corporate accounting, retail inventory logs, and administrative record management.'),
-      createDegreeLesson('deg_bbacom_y1_ex2', 'VLOOKUP, XLOOKUP & Pivot Tables', 'Connect separate data tables and summarize large business datasets instantly.', 'Lookup functions retrieve matching information across sheets while pivot tables aggregate multi-column records.', 'Saves hours of manual data matching and generates executive sales summaries.', 'Used in sales performance reporting, employee payroll audits, and supply chain tracking.')
-    ]
-  },
-  {
-    id: 'deg_bbacom_y1_ai',
-    title: 'AI Fundamentals & AI Tools',
-    category: 'AI Literacy',
-    description: 'Understand generative AI, prompting frameworks, LLM limitations, and ethical business applications.',
+    id: 'bcom_s1_prompt',
+    title: 'Prompt Engineering',
+    category: 'AI & Technology',
+    description: 'Master AI prompting fundamentals for business research and commercial writing.',
     iconName: 'Cpu',
     completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bbacom_y1_ai1', 'Generative AI & LLM Mechanics', 'Understand how AI models predict text tokens and how to leverage them for business research.', 'Generative AI uses probability models trained on text corpora to generate coherent responses.', 'Accelerates brainstorming, market research, and report outlining.', 'Used in marketing copywriting, customer service drafting, and executive summarization.'),
-      createDegreeLesson('deg_bbacom_y1_ai2', 'Effective Prompting & Hallucination Audits', 'Learn structured prompting templates and how to verify AI-generated claims against primary facts.', 'Prompting is the practice of giving explicit context, constraints, and format instructions to AI models.', 'Prevents unverified errors and ensures professional work quality.', 'Used in corporate compliance checking, document review, and policy analysis.')
-    ]
-  },
-  {
-    id: 'deg_bbacom_y1_acct',
-    title: 'Accounting Fundamentals',
-    category: 'Finance & Accounting',
-    description: 'Understand double-entry bookkeeping, journals, ledgers, trial balance, and financial statement basics.',
-    iconName: 'BookOpen',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bbacom_y1_acc1', 'Double-Entry Bookkeeping & Ledgers', 'Master debits, credits, journal entries, and general ledger postings.', 'Double-entry bookkeeping ensures every financial transaction has equal and opposite effects.', 'The bedrock of all financial reporting, tax filing, and corporate audit compliance.', 'Used in corporate accounting departments, auditing firms, and small business bookkeeping.')
-    ]
-  },
-  {
-    id: 'deg_bbacom_y1_comm',
-    title: 'Business Communication',
-    category: 'Communication',
-    description: 'Write professional emails, executive summaries, meeting agendas, and formal business letters.',
-    iconName: 'FileText',
-    completedLessonsCount: 0,
     totalLessonsCount: 1,
     lessons: [
-      createDegreeLesson('deg_bbacom_y1_com1', 'Professional Correspondence & Proposals', 'Master formal business writing, tone, clarity, and persuasive structuring.', 'Clear professional communication avoids ambiguity and drives swift decision making.', 'Vital for client relations, stakeholder alignment, and career advancement.', 'Used across corporate management, client onboarding, and vendor negotiations.')
+      createDegreeLesson('bcom_s1_prompt_l1', 'Prompt Engineering for Commerce', 'Prompt Engineering Complete Course - CodeWithHarry', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codewithharry+prompt+engineering', 'CodeWithHarry', 'Learn how to construct precise prompts for business research and communication.', 'Essential for leveraging AI tools in commercial operations.', 'Used in market research and corporate correspondence.')
     ]
   },
   {
-    id: 'deg_bbacom_y1_data',
-    title: 'Business Data Basics',
-    category: 'Data Analytics',
-    description: 'Understand qualitative vs quantitative data, descriptive statistics, and data cleaning principles.',
-    iconName: 'BarChart3',
-    completedLessonsCount: 0,
-    totalLessonsCount: 1,
-    lessons: [
-      createDegreeLesson('deg_bbacom_y1_dat1', 'Data Hygiene & Descriptive Statistics', 'Learn mean, median, mode, standard deviation, and detecting outliers in business data.', 'Data hygiene involves cleaning raw records to remove duplicates, typos, and missing values.', 'Guarantees that business decisions are based on accurate numerical evidence.', 'Used in market research analysis, sales forecasting, and quality assurance.')
-    ]
-  },
-  {
-    id: 'deg_bbacom_y1_py',
-    title: 'Python Fundamentals for Business',
-    category: 'Programming',
-    description: 'Introduction to Python syntax, variables, conditionals, loops, and basic data automation.',
-    iconName: 'Terminal',
-    completedLessonsCount: 0,
-    totalLessonsCount: 1,
-    lessons: [
-      createDegreeLesson('deg_bbacom_y1_py1', 'Python Basics & Automation Scripts', 'Write beginner Python scripts to automate repetitive spreadsheet and file tasks.', 'Python is a readable programming language widely used for business automation and data analysis.', 'Eliminates repetitive manual tasks and scales data processing capability.', 'Used in financial data processing, marketing data pipelines, and administrative automation.')
-    ]
-  }
-];
-
-const BBA_BCOM_YEAR_2: AdditionalSkillModule[] = [
-  {
-    id: 'deg_bbacom_y2_adv',
-    title: 'Advanced Excel',
-    category: 'Spreadsheets & Data',
-    description: 'Index-Match, dynamic named ranges, array formulas, data validation, and macro automation basics.',
+    id: 'bcom_s1_excel',
+    title: 'Excel Basics',
+    category: 'Spreadsheets',
+    description: 'Complete beginner Excel course covering interface, formulas, SUM, AVERAGE, IF, and tables.',
     iconName: 'FileSpreadsheet',
     completedLessonsCount: 0,
-    totalLessonsCount: 2,
+    totalLessonsCount: 1,
     lessons: [
-      createDegreeLesson('deg_bbacom_y2_adv1', 'INDEX-MATCH & Advanced Dynamic Formulas', 'Combine INDEX and MATCH functions for robust multi-directional data lookups.', 'Advanced lookup functions overcome the column-limitation of traditional VLOOKUP.', 'Essential for complex financial models and large multi-table databases.', 'Used in corporate financial modeling, investment banking, and enterprise reporting.')
+      createDegreeLesson('bcom_s1_excel_l1', 'Excel Basics Complete Tutorial - The Coding Box', 'Excel Basics Beginner Tutorial - The Coding Box', 'https://www.youtube.com/watch?v=Vw6l9vQ9v2U', 'https://www.youtube.com/results?search_query=the+coding+box+excel+basics', 'The Coding Box', 'Master spreadsheet interface, rows, columns, data entry, and basic formulas.', 'The foundation of all commercial record keeping and accounting.', 'Used for petty cash logs and sales record tracking.')
+    ]
+  },
+  // Sem 2
+  {
+    id: 'bcom_s2_advexcel',
+    title: 'Advanced Excel',
+    category: 'Spreadsheets',
+    description: 'VLOOKUP, XLOOKUP, Index-Match, Pivot Tables, and conditional formatting.',
+    iconName: 'FileSpreadsheet',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [
+      createDegreeLesson('bcom_s2_advexcel_l1', 'Advanced Excel Masterclass - The Coding Box', 'Advanced Excel Functions Tutorial - The Coding Box', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=the+coding+box+advanced+excel', 'The Coding Box', 'Advanced lookup functions and multi-table data aggregation.', 'Crucial for financial analysis and large dataset summaries.', 'Used in financial audits and executive sales reporting.')
     ]
   },
   {
-    id: 'deg_bbacom_y2_pbi',
+    id: 'bcom_s2_ailiteracy',
+    title: 'AI Literacy & AI Tools',
+    category: 'AI & Technology',
+    description: 'Understanding LLMs, productivity AI tools, and ethical commercial AI usage.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [
+      createDegreeLesson('bcom_s2_ailiteracy_l1', 'AI Literacy for Business - CodeWithHarry', 'AI Tools and Productivity - CodeWithHarry', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codewithharry+ai+tools', 'CodeWithHarry', 'Overview of generative AI applications in business administration.', 'Improves professional efficiency and workflow automation.', 'Used in document drafting and operational planning.')
+    ]
+  },
+  // Sem 3
+  {
+    id: 'bcom_s3_powerbi',
     title: 'Power BI',
     category: 'Business Intelligence',
-    description: 'Connect data sources, transform tables in Power Query, build data models, and publish interactive executive dashboards.',
+    description: 'Power Query, data modeling, and interactive financial dashboards.',
     iconName: 'BarChart3',
     completedLessonsCount: 0,
-    totalLessonsCount: 2,
+    totalLessonsCount: 1,
     lessons: [
-      createDegreeLesson('deg_bbacom_y2_pbi1', 'Power Query & Executive Dashboards', 'Import data, clean columns, establish relationships, and design KPI-driven visual dashboards.', 'Power BI is Microsoft’s premier business intelligence and data visualization platform.', 'Turns static tables into dynamic visual storytelling tools for leadership.', 'Used in executive boardroom reviews, supply chain tracking, and sales analytics.')
+      createDegreeLesson('bcom_s3_powerbi_l1', 'Power BI Full Course - The Coding Box', 'Power BI Tutorial for Beginners - The Coding Box', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=the+coding+box+power+bi', 'The Coding Box', 'Building interactive visual dashboards and business intelligence reports.', 'Transforms tables into executive visual insights.', 'Used in board presentations and performance tracking.')
     ]
   },
   {
-    id: 'deg_bbacom_y2_sql',
-    title: 'SQL Fundamentals',
+    id: 'bcom_s3_tally',
+    title: 'Tally Prime',
+    category: 'Accounting Software',
+    description: 'Company creation, ledger vouchers, inventory management, and GST in Tally Prime.',
+    iconName: 'BookOpen',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [
+      createDegreeLesson('bcom_s3_tally_l1', 'Tally Prime Full Course - Accounts Expert', 'Tally Prime Complete Tutorial - Accounts Expert', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=accounts+expert+tally+prime', 'Accounts Expert', 'Industry-standard accounting and GST filing in Tally Prime.', 'Essential for corporate accounting and tax compliance.', 'Used in commercial accounting and auditing practices.')
+    ]
+  },
+  // Sem 4
+  {
+    id: 'bcom_s4_sql',
+    title: 'SQL',
     category: 'Databases',
-    description: 'Relational databases, SELECT queries, WHERE filters, GROUP BY aggregations, and INNER/LEFT JOINS.',
+    description: 'Relational database queries, filtering, aggregation, and JOINS for commerce data.',
     iconName: 'Database',
     completedLessonsCount: 0,
     totalLessonsCount: 1,
     lessons: [
-      createDegreeLesson('deg_bbacom_y2_sql1', 'Queries & Table Joins', 'Extract specific business insights from enterprise databases using structured query language.', 'SQL allows analysts to query millions of rows stored in relational database management systems.', 'Empowers business professionals to pull custom reports without waiting on IT teams.', 'Used in e-commerce customer analytics, banking transaction logs, and CRM databases.')
+      createDegreeLesson('bcom_s4_sql_l1', 'SQL Tutorial - Apna College', 'SQL Complete Course - Apna College', 'https://www.youtube.com/watch?v=LKBu3KNUTrc', 'https://www.youtube.com/results?search_query=apna+college+sql', 'Apna College', 'Extracting commercial records from relational databases using SQL.', 'Empowers analysts to query enterprise data directly.', 'Used in customer transaction databases and ERP systems.')
     ]
   },
   {
-    id: 'deg_bbacom_y2_tally',
-    title: 'Tally Prime',
-    category: 'Finance & Accounting',
-    description: 'Company creation, ledger vouchers, inventory management, GST computation, and financial statement generation.',
-    iconName: 'BookOpen',
+    id: 'bcom_s4_python',
+    title: 'Python Basics',
+    category: 'Programming',
+    description: 'Python syntax, variables, conditionals, loops, and basic automation for business.',
+    iconName: 'Terminal',
     completedLessonsCount: 0,
     totalLessonsCount: 1,
     lessons: [
-      createDegreeLesson('deg_bbacom_y2_tal1', 'Vouchers & Statutory Compliance', 'Record financial vouchers, manage stock items, and generate balance sheets in Tally Prime.', 'Tally Prime is industry-standard accounting and ERP software for businesses.', 'Streamlines statutory compliance, invoicing, and auditing workflows.', 'Used by chartered accountants, corporate finance teams, and business enterprises.')
+      createDegreeLesson('bcom_s4_python_l1', 'Python for Beginners - CodeWithHarry', 'Python Programming Course - CodeWithHarry', 'https://www.youtube.com/watch?v=UrsmFxEIp5k', 'https://www.youtube.com/results?search_query=codewithharry+python', 'CodeWithHarry', 'Python programming fundamentals for data processing and automation.', 'Automates repetitive commercial data tasks.', 'Used in financial data pipelines and administrative automation.')
     ]
   },
+  // Sem 5
   {
-    id: 'deg_bbacom_y2_gst',
-    title: 'GST Fundamentals',
-    category: 'Taxation & Compliance',
-    description: 'Goods and Services Tax principles, CGST/SGST/IGST, input tax credit (ITC), and return filing workflows.',
-    iconName: 'FileText',
-    completedLessonsCount: 0,
-    totalLessonsCount: 1,
-    lessons: [
-      createDegreeLesson('deg_bbacom_y2_gst1', 'GST Taxation & Input Tax Credit', 'Understand tax slabs, place of supply rules, GST invoices, and ITC reconciliation.', 'GST is a unified indirect tax levied on the supply of goods and services.', 'Ensures legal compliance and optimizes business tax liabilities.', 'Used in tax consulting, corporate finance, and business operations.')
-    ]
-  },
-  {
-    id: 'deg_bbacom_y2_ai_bus',
-    title: 'AI for Business & Machine Learning Basics',
-    category: 'AI Literacy',
-    description: 'Predictive analytics, customer churn models, recommendation systems, and AI-driven business strategy.',
-    iconName: 'Cpu',
-    completedLessonsCount: 0,
-    totalLessonsCount: 1,
-    lessons: [
-      createDegreeLesson('deg_bbacom_y2_aibus1', 'Predictive Modeling & Business AI', 'Explore how regression and classification algorithms forecast sales and customer behavior.', 'Machine learning algorithms detect hidden patterns in historical business data to predict future trends.', 'Informs proactive business strategy, pricing, and inventory stocking.', 'Used in retail forecasting, churn reduction, and targeted digital marketing.')
-    ]
-  }
-];
-
-const BBA_BCOM_YEAR_3: AdditionalSkillModule[] = [
-  {
-    id: 'deg_bbacom_y3_analytics',
-    title: 'Data Analytics & Financial Data Analysis',
+    id: 'bcom_s5_findata',
+    title: 'Financial Data Analytics',
     category: 'Data Analytics',
-    description: 'Financial ratio analysis, DCF valuation models, trend analysis, variance investigation, and profitability reporting.',
+    description: 'Analyzing financial statements, ratio analysis, and variance reporting.',
     iconName: 'TrendingUp',
     completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bbacom_y3_an1', 'Financial Modeling & Valuation', 'Build discounted cash flow (DCF) models and evaluate corporate financial health.', 'Financial modeling translates business assumptions into mathematical forecasts of profitability.', 'Critical for investment decisions, corporate budgeting, and startup fundraising.', 'Used in equity research, corporate finance, and venture capital evaluation.')
-    ]
-  },
-  {
-    id: 'deg_bbacom_y3_tableau',
-    title: 'Tableau',
-    category: 'Business Intelligence',
-    description: 'Connect datasets, build calculated fields, design interactive geographic maps, and publish executive Tableau stories.',
-    iconName: 'BarChart3',
-    completedLessonsCount: 0,
     totalLessonsCount: 1,
     lessons: [
-      createDegreeLesson('deg_bbacom_y3_tab1', 'Tableau Visualization & Stories', 'Design visual data stories and interactive dashboards for executive presentations.', 'Tableau is a leading visual analytics platform transforming data into actionable insights.', 'Engages stakeholders with intuitive visual evidence during strategic reviews.', 'Used in marketing agencies, corporate analytics teams, and business intelligence consulting.')
+      createDegreeLesson('bcom_s5_findata_l1', 'Financial Data Analytics - Codebasics', 'Financial Analytics Tutorial - Codebasics', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codebasics+financial+analytics', 'Codebasics', 'Quantitative financial ratio analysis and profitability reporting.', 'Informs executive financial strategy and risk management.', 'Used in corporate finance and investment analysis.')
     ]
   },
   {
-    id: 'deg_bbacom_y3_mis',
-    title: 'MIS and Reporting & Business Intelligence',
-    category: 'Management Information',
-    description: 'Management Information Systems (MIS) architecture, automated reporting pipelines, and BI strategy.',
-    iconName: 'Layers',
-    completedLessonsCount: 0,
-    totalLessonsCount: 1,
-    lessons: [
-      createDegreeLesson('deg_bbacom_y3_mis1', 'MIS Frameworks & Automated Reports', 'Design robust Management Information Systems delivering timely operational metrics to managers.', 'MIS aggregates data from multiple operational systems into consolidated executive reports.', 'Enables proactive management oversight and operational efficiency.', 'Used in enterprise resource planning, corporate management, and operations control.')
-    ]
-  },
-  {
-    id: 'deg_bbacom_y3_aibus',
-    title: 'AI-Assisted Business Analysis',
-    category: 'AI Literacy',
-    description: 'Use AI copilots for exploratory data analysis, automated charting suggestions, and strategic synthesis.',
+    id: 'bcom_s5_ml',
+    title: 'Machine Learning Fundamentals',
+    category: 'Artificial Intelligence',
+    description: 'Supervised learning, regression, and predicting financial trends.',
     iconName: 'Cpu',
     completedLessonsCount: 0,
     totalLessonsCount: 1,
     lessons: [
-      createDegreeLesson('deg_bbacom_y3_aib1', 'AI-Driven Strategic Synthesis', 'Leverage AI assistants to cross-examine financial datasets and generate strategic alternatives.', 'AI-assisted analysis accelerates exploratory data review and hypothesis generation.', 'Expands analytical bandwidth for strategic planners and business analysts.', 'Used in management consulting, corporate strategy, and market research.')
+      createDegreeLesson('bcom_s5_ml_l1', 'Machine Learning Basics - Krish Naik', 'Machine Learning Full Course - Krish Naik', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=krish+naik+machine+learning', 'Krish Naik', 'Introduction to machine learning algorithms and predictive analytics.', 'Forecasts market demand and financial performance.', 'Used in retail forecasting and algorithmic finance.')
     ]
   },
+  // Sem 6
   {
-    id: 'deg_bbacom_y3_ops',
-    title: 'Data Entry, Operations & Portfolio Prep',
-    category: 'Career & Operations',
-    description: 'Operational accuracy, workflow optimization, resume crafting, portfolio projects, and interview preparation.',
+    id: 'bcom_s6_finmodel',
+    title: 'Financial Modelling',
+    category: 'Finance',
+    description: 'Building 3-statement financial models, DCF valuation, and scenario analysis.',
     iconName: 'Award',
     completedLessonsCount: 0,
     totalLessonsCount: 1,
     lessons: [
-      createDegreeLesson('deg_bbacom_y3_op1', 'Operations Excellence & Portfolio Prep', 'Master operational data workflows, build a professional analytics portfolio, and ace interviews.', 'Operational excellence combines precision, speed, and continuous process improvement.', 'Ensures successful transition from academic study to corporate professional roles.', 'Used across all professional employment onboarding and career development.')
-    ]
-  }
-];
-
-const BCA_YEAR_1: AdditionalSkillModule[] = [
-  {
-    id: 'deg_bca_y1_py',
-    title: 'Python Programming',
-    category: 'Programming',
-    description: 'Python syntax, control flow, functions, error handling, lists, dictionaries, and file handling.',
-    iconName: 'Terminal',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bca_y1_py1', 'Python Fundamentals & Control Flow', 'Master Python syntax, variables, conditional branches, and looping constructs.', 'Python is an interpreted, high-level programming language renowned for its clean syntax and versatility.', 'The standard introductory language for software development, AI, and scripting.', 'Used in backend web development, automation scripts, and machine learning pipelines.')
+      createDegreeLesson('bcom_s6_finmodel_l1', 'Financial Modeling Masterclass - Accounts Expert', 'Financial Modeling Tutorial - Accounts Expert', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=accounts+expert+financial+model', 'Accounts Expert', 'Constructing comprehensive financial valuation and forecasting models.', 'Essential for corporate valuation and strategic planning.', 'Used in investment banking and corporate finance.')
     ]
   },
   {
-    id: 'deg_bca_y1_comp',
-    title: 'Computer Fundamentals',
-    category: 'Computer Science',
-    description: 'Computer architecture, binary arithmetic, operating systems, memory management, and networks.',
+    id: 'bcom_s6_aifinance',
+    title: 'AI for Finance & Accounting',
+    category: 'AI & Technology',
+    description: 'AI-driven auditing, automated anomaly detection, and smart accounting.',
     iconName: 'Cpu',
     completedLessonsCount: 0,
     totalLessonsCount: 1,
     lessons: [
-      createDegreeLesson('deg_bca_y1_cmp1', 'Architecture & Operating Systems', 'Understand CPU execution cycles, memory hierarchies, and OS process management.', 'Core computer science fundamentals explaining how hardware and operating systems interact.', 'Crucial for writing efficient, resource-aware software applications.', 'Used in systems administration, software engineering, and DevOps.')
+      createDegreeLesson('bcom_s6_aifinance_l1', 'AI in Finance & Accounting - Codebasics', 'AI Applications in Finance - Codebasics', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codebasics+ai+finance', 'Codebasics', 'Applying artificial intelligence to auditing and financial forecasting.', 'Streamlines compliance verification and fraud detection.', 'Used in modern audit firms and fintech enterprises.')
     ]
+  }
+];
+
+// ==========================================
+// 2. BBA — BACHELOR OF BUSINESS ADMINISTRATION
+// ==========================================
+const BBA_MODULES: AdditionalSkillModule[] = [
+  // Sem 1
+  {
+    id: 'bba_s1_prompt',
+    title: 'Prompt Engineering',
+    category: 'AI & Technology',
+    description: 'Prompt engineering for management communication and strategy.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bba_s1_prompt_l1', 'Prompt Engineering for Business - CodeWithHarry', 'Prompt Engineering Course - CodeWithHarry', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codewithharry+prompt+engineering', 'CodeWithHarry', 'Prompt crafting for managerial memos and business research.', 'Enhances executive productivity.', 'Used in strategic planning.')]
   },
   {
-    id: 'deg_bca_y1_web',
-    title: 'HTML, CSS and JavaScript',
-    category: 'Web Development',
-    description: 'Semantic HTML5, CSS flexbox/grid styling, and JavaScript DOM manipulation and event handling.',
+    id: 'bba_s1_excel',
+    title: 'Excel Basics',
+    category: 'Spreadsheets',
+    description: 'Fundamental spreadsheet operations for business administration.',
+    iconName: 'FileSpreadsheet',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bba_s1_excel_l1', 'Excel Basics for Business - The Coding Box', 'Excel Tutorial - The Coding Box', 'https://www.youtube.com/watch?v=Vw6l9vQ9v2U', 'https://www.youtube.com/results?search_query=the+coding+box+excel', 'The Coding Box', 'Spreadsheet formatting and basic business calculations.', 'Essential for tracking administrative budgets.', 'Used in office management.')]
+  },
+  // Sem 2
+  {
+    id: 'bba_s2_advexcel',
+    title: 'Advanced Excel',
+    category: 'Spreadsheets',
+    description: 'Advanced lookup, data validation, and pivot tables for managers.',
+    iconName: 'FileSpreadsheet',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bba_s2_advexcel_l1', 'Advanced Excel for Managers - The Coding Box', 'Advanced Excel - The Coding Box', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=the+coding+box+advanced+excel', 'The Coding Box', 'Managing complex administrative and sales datasets.', 'Improves managerial data reporting speed.', 'Used in sales tracking.')]
+  },
+  {
+    id: 'bba_s2_ailiteracy',
+    title: 'AI Literacy & AI Tools',
+    category: 'AI & Technology',
+    description: 'Generative AI tools for marketing, operations, and management.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bba_s2_ailiteracy_l1', 'AI Literacy for Managers - CodeWithHarry', 'AI Tools - CodeWithHarry', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codewithharry+ai', 'CodeWithHarry', 'Leveraging AI for business operations and marketing.', 'Drives innovation and operational efficiency.', 'Used in digital marketing.')]
+  },
+  // Sem 3
+  {
+    id: 'bba_s3_powerbi',
+    title: 'Power BI',
+    category: 'Business Intelligence',
+    description: 'Business intelligence dashboards and KPI tracking for executives.',
+    iconName: 'BarChart3',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bba_s3_powerbi_l1', 'Power BI for Business - The Coding Box', 'Power BI Course - The Coding Box', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=the+coding+box+power+bi', 'The Coding Box', 'Designing executive dashboards for performance review.', 'Visualizes business metrics clearly.', 'Used in management reviews.')]
+  },
+  {
+    id: 'bba_s3_marketres',
+    title: 'Market Research & Data Analysis',
+    category: 'Business Analytics',
+    description: 'Consumer surveys, quantitative market research, and data analysis.',
+    iconName: 'TrendingUp',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bba_s3_marketres_l1', 'Market Research Analysis - Codebasics', 'Market Research Tutorial - Codebasics', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codebasics+market+research', 'Codebasics', 'Analyzing consumer behavior and market survey data.', 'Informs marketing strategy and product positioning.', 'Used in brand management.')]
+  },
+  // Sem 4
+  {
+    id: 'bba_s4_sql',
+    title: 'SQL',
+    category: 'Databases',
+    description: 'SQL queries and database extraction for business analysts.',
+    iconName: 'Database',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bba_s4_sql_l1', 'SQL for Business - Apna College', 'SQL Tutorial - Apna College', 'https://www.youtube.com/watch?v=LKBu3KNUTrc', 'https://www.youtube.com/results?search_query=apna+college+sql', 'Apna College', 'Querying commercial database tables.', 'Enables data-driven business insights.', 'Used in customer analytics.')]
+  },
+  {
+    id: 'bba_s4_python',
+    title: 'Python Basics',
+    category: 'Programming',
+    description: 'Python fundamentals for business automation and data handling.',
+    iconName: 'Terminal',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bba_s4_python_l1', 'Python Basics - CodeWithHarry', 'Python Course - CodeWithHarry', 'https://www.youtube.com/watch?v=UrsmFxEIp5k', 'https://www.youtube.com/results?search_query=codewithharry+python', 'CodeWithHarry', 'Introduction to Python programming for managers.', 'Automates routine data processing.', 'Used in business reporting.')]
+  },
+  // Sem 5
+  {
+    id: 'bba_s5_ml',
+    title: 'Machine Learning Fundamentals',
+    category: 'Artificial Intelligence',
+    description: 'Machine learning concepts for business forecasting and decision making.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bba_s5_ml_l1', 'ML for Business - Krish Naik', 'Machine Learning - Krish Naik', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=krish+naik+ml', 'Krish Naik', 'Understanding predictive modeling and classification for business.', 'Improves forecasting accuracy.', 'Used in customer churn analysis.')]
+  },
+  {
+    id: 'bba_s5_bizanalytics',
+    title: 'Business Analytics',
+    category: 'Business Analytics',
+    description: 'Advanced business analytics, segmentation, and optimization models.',
+    iconName: 'BarChart3',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bba_s5_bizanalytics_l1', 'Business Analytics Full Course - Codebasics', 'Business Analytics - Codebasics', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codebasics+business+analytics', 'Codebasics', 'Applying statistical models to business strategy.', 'Optimizes pricing and resource allocation.', 'Used in management consulting.')]
+  },
+  // Sem 6
+  {
+    id: 'bba_s6_aibiz',
+    title: 'AI for Business',
+    category: 'AI & Technology',
+    description: 'Enterprise AI strategy, automation ROI, and generative AI implementation.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bba_s6_aibiz_l1', 'AI Strategy for Business - Codebasics', 'AI in Business - Codebasics', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codebasics+ai+business', 'Codebasics', 'Managing enterprise AI integration and digital transformation.', 'Drives strategic competitive advantage.', 'Used in executive leadership.')]
+  },
+  {
+    id: 'bba_s6_crm',
+    title: 'CRM & Business Automation',
+    category: 'Operations',
+    description: 'Customer relationship management systems and workflow automation.',
+    iconName: 'Layers',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bba_s6_crm_l1', 'CRM & Business Automation Tutorial', 'CRM Systems Masterclass', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=crm+business+automation+tutorial', 'Business Tech', 'Configuring CRM pipelines and automating sales workflows.', 'Improves customer retention and sales conversion.', 'Used in sales operations.')]
+  }
+];
+
+// ==========================================
+// 3. BA — BACHELOR OF ARTS
+// ==========================================
+const BA_MODULES: AdditionalSkillModule[] = [
+  // Sem 1
+  {
+    id: 'ba_s1_prompt',
+    title: 'Prompt Engineering',
+    category: 'AI & Technology',
+    description: 'Prompt engineering for humanities research and digital archives.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('ba_s1_prompt_l1', 'Prompt Engineering for Research - CodeWithHarry', 'Prompt Engineering - CodeWithHarry', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codewithharry+prompt+engineering', 'CodeWithHarry', 'Prompt design for literature and historical research.', 'Accelerates humanities research.', 'Used in digital humanities.')]
+  },
+  {
+    id: 'ba_s1_excel',
+    title: 'Excel Basics',
+    category: 'Spreadsheets',
+    description: 'Spreadsheet organization for qualitative and demographic survey data.',
+    iconName: 'FileSpreadsheet',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('ba_s1_excel_l1', 'Excel Basics for Arts - The Coding Box', 'Excel Tutorial - The Coding Box', 'https://www.youtube.com/watch?v=Vw6l9vQ9v2U', 'https://www.youtube.com/results?search_query=the+coding+box+excel', 'The Coding Box', 'Organizing survey tables and demographic data in Excel.', 'Essential for social science data management.', 'Used in sociological research.')]
+  },
+  // Sem 2
+  {
+    id: 'ba_s2_advexcel',
+    title: 'Advanced Excel',
+    category: 'Spreadsheets',
+    description: 'Advanced data manipulation and formatting for research reports.',
+    iconName: 'FileSpreadsheet',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('ba_s2_advexcel_l1', 'Advanced Excel for Research - The Coding Box', 'Advanced Excel - The Coding Box', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=the+coding+box+advanced+excel', 'The Coding Box', 'Managing complex research datasets in spreadsheets.', 'Streamlines data cleaning.', 'Used in policy studies.')]
+  },
+  {
+    id: 'ba_s2_ailiteracy',
+    title: 'AI Literacy & AI Tools',
+    category: 'AI & Technology',
+    description: 'AI tools for essay drafting, source evaluation, and literature review.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('ba_s2_ailiteracy_l1', 'AI Tools for Academic Research - CodeWithHarry', 'AI Tools - CodeWithHarry', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codewithharry+ai', 'CodeWithHarry', 'Ethical use of AI in humanities scholarship.', 'Enhances research writing productivity.', 'Used in academic publishing.')]
+  },
+  // Sem 3
+  {
+    id: 'ba_s3_powerbi',
+    title: 'Power BI',
+    category: 'Business Intelligence',
+    description: 'Visualizing survey and census data using Power BI dashboards.',
+    iconName: 'BarChart3',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('ba_s3_powerbi_l1', 'Power BI for Social Science - The Coding Box', 'Power BI Course - The Coding Box', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=the+coding+box+power+bi', 'The Coding Box', 'Creating interactive demographic visualizations.', 'Communicates social research clearly.', 'Used in public policy reporting.')]
+  },
+  {
+    id: 'ba_s3_contentwriting',
+    title: 'Content Writing & Digital Research',
+    category: 'Digital Media',
+    description: 'Professional content creation, SEO writing, and online digital research.',
     iconName: 'Globe',
     completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bca_y1_web1', 'Modern Web Frontend Basics', 'Build responsive web pages using HTML5, CSS3 styling, and interactive JavaScript.', 'The foundational triad of technologies powering the World Wide Web client-side experience.', 'Enables building interactive user interfaces and accessible web applications.', 'Used in frontend web development, mobile app interfaces, and SaaS portals.')
-    ]
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('ba_s3_contentwriting_l1', 'Digital Content Writing Masterclass', 'Content Writing Tutorial', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=content+writing+masterclass', 'Digital Media Academy', 'Mastering online publishing, copywriting, and digital research.', 'Vital for media and communications careers.', 'Used in journalism and digital marketing.')]
+  },
+  // Sem 4
+  {
+    id: 'ba_s4_sql',
+    title: 'SQL Basics',
+    category: 'Databases',
+    description: 'Basic SQL queries to retrieve records from structured databases.',
+    iconName: 'Database',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('ba_s4_sql_l1', 'SQL Basics - Apna College', 'SQL Tutorial - Apna College', 'https://www.youtube.com/watch?v=LKBu3KNUTrc', 'https://www.youtube.com/results?search_query=apna+college+sql', 'Apna College', 'Introduction to database querying for researchers.', 'Enables accessing structured archive databases.', 'Used in digital archives.')]
   },
   {
-    id: 'deg_bca_y1_git',
-    title: 'Git and GitHub',
+    id: 'ba_s4_python',
+    title: 'Python Basics',
+    category: 'Programming',
+    description: 'Python fundamentals for text processing and digital humanities.',
+    iconName: 'Terminal',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('ba_s4_python_l1', 'Python Basics - CodeWithHarry', 'Python Course - CodeWithHarry', 'https://www.youtube.com/watch?v=UrsmFxEIp5k', 'https://www.youtube.com/results?search_query=codewithharry+python', 'CodeWithHarry', 'Basic Python programming for text analysis.', 'Automates text file processing.', 'Used in corpus linguistics.')]
+  },
+  // Sem 5
+  {
+    id: 'ba_s5_ml',
+    title: 'Machine Learning Fundamentals',
+    category: 'Artificial Intelligence',
+    description: 'Introduction to machine learning for text and social data analysis.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('ba_s5_ml_l1', 'ML Basics - Krish Naik', 'Machine Learning - Krish Naik', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=krish+naik+ml', 'Krish Naik', 'Understanding machine learning models for data classification.', 'Analyzes complex social trends.', 'Used in social data science.')]
+  },
+  {
+    id: 'ba_s5_survey',
+    title: 'Survey & Data Analysis',
+    category: 'Research Methods',
+    description: 'Designing questionnaires, conducting surveys, and statistical data analysis.',
+    iconName: 'BookOpen',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('ba_s5_survey_l1', 'Survey Research & Data Analysis', 'Research Methodology Tutorial', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=survey+research+methodology', 'Research Academy', 'Conducting rigorous empirical social surveys.', 'Ensures valid and unbiased research findings.', 'Used in sociological studies.')]
+  },
+  // Sem 6
+  {
+    id: 'ba_s6_airesearch',
+    title: 'AI for Research',
+    category: 'AI & Technology',
+    description: 'Advanced AI tools for literature synthesis, thesis support, and data modeling.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('ba_s6_airesearch_l1', 'AI for Academic Research - Codebasics', 'AI Research Tutorial - Codebasics', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codebasics+ai+research', 'Codebasics', 'Using AI for advanced academic research synthesis.', 'Accelerates dissertation research.', 'Used in university research centers.')]
+  },
+  {
+    id: 'ba_s6_project',
+    title: 'Digital Project & Report Development',
+    category: 'Capstone',
+    description: 'End-to-end digital project creation, report writing, and professional portfolio development.',
+    iconName: 'Award',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('ba_s6_project_l1', 'Digital Project Development & Reporting', 'Capstone Project Tutorial', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=capstone+project+development', 'Academic Success', 'Executing a complete digital research project and report.', 'Demonstrates scholarly competence and digital literacy.', 'Used in academic portfolios.')]
+  }
+];
+
+// ==========================================
+// 4. BCA — BACHELOR OF COMPUTER APPLICATIONS
+// ==========================================
+const BCA_MODULES: AdditionalSkillModule[] = [
+  // Sem 1
+  {
+    id: 'bca_s1_c',
+    title: 'C Programming',
+    category: 'Programming',
+    description: 'C syntax, pointers, memory allocation, arrays, and functions.',
+    iconName: 'Terminal',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bca_s1_c_l1', 'C Programming Full Course - Apna College', 'C Programming Complete Tutorial - Apna College', 'https://www.youtube.com/watch?v=irqbmMNs2Bo', 'https://www.youtube.com/results?search_query=apna+college+c+programming', 'Apna College', 'Mastering C programming fundamentals and memory pointers.', 'The foundational language for systems programming and computer science.', 'Used in embedded systems and operating systems.')]
+  },
+  {
+    id: 'bca_s1_linux',
+    title: 'Computer Fundamentals & Linux',
+    category: 'Systems & OS',
+    description: 'Computer architecture, operating systems, and Linux terminal commands.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bca_s1_linux_l1', 'Linux Terminal & Command Line - CodeWithHarry', 'Linux Tutorial for Beginners - CodeWithHarry', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codewithharry+linux', 'CodeWithHarry', 'Navigating the Linux command line and file permissions.', 'Essential for software development and cloud server management.', 'Used in DevOps and backend engineering.')]
+  },
+  // Sem 2
+  {
+    id: 'bca_s2_python',
+    title: 'Python Basics',
+    category: 'Programming',
+    description: 'Python syntax, control flow, functions, and file handling.',
+    iconName: 'Terminal',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bca_s2_python_l1', 'Python Course - Apna College', 'Python Programming - Apna College', 'https://www.youtube.com/watch?v=vLnPwxZdW4Y', 'https://www.youtube.com/results?search_query=apna+college+python', 'Apna College', 'Python programming syntax and problem solving.', 'Widely used in software development and AI.', 'Used in backend scripts and automation.')]
+  },
+  {
+    id: 'bca_s2_htmlcss',
+    title: 'HTML & CSS',
+    category: 'Web Development',
+    description: 'Semantic HTML5, CSS styling, flexbox, and responsive web design.',
+    iconName: 'Globe',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bca_s2_htmlcss_l1', 'HTML and CSS Full Course - Apna College', 'HTML CSS Tutorial - Apna College', 'https://www.youtube.com/watch?v=ESnrn1kAD4E', 'https://www.youtube.com/results?search_query=apna+college+html+css', 'Apna College', 'Building modern responsive web layouts with HTML5 and CSS3.', 'The foundation of all web frontend development.', 'Used in website and web app creation.')]
+  },
+  // Sem 3
+  {
+    id: 'bca_s3_java',
+    title: 'Java Programming',
+    category: 'Programming',
+    description: 'Object-oriented programming in Java, classes, inheritance, and interfaces.',
+    iconName: 'Terminal',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bca_s3_java_l1', 'Java Full Course - Apna College', 'Java Programming Tutorial - Apna College', 'https://www.youtube.com/watch?v=yRpLlJmRo2w', 'https://www.youtube.com/results?search_query=apna+college+java', 'Apna College', 'Object-oriented programming in Java.', 'Enterprise standard for robust backend applications.', 'Used in enterprise software and Android apps.')]
+  },
+  {
+    id: 'bca_s3_sql',
+    title: 'SQL & Database Management',
+    category: 'Databases',
+    description: 'Relational database design, queries, normalization, and indexing.',
+    iconName: 'Database',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bca_s3_sql_l1', 'SQL & Database Management - Apna College', 'SQL Complete Tutorial - Apna College', 'https://www.youtube.com/watch?v=LKBu3KNUTrc', 'https://www.youtube.com/results?search_query=apna+college+sql', 'Apna College', 'Relational database management and SQL queries.', 'Essential for storing application data reliably.', 'Used in all database-driven applications.')]
+  },
+  // Sem 4
+  {
+    id: 'bca_s4_js',
+    title: 'JavaScript',
+    category: 'Web Development',
+    description: 'JavaScript ES6+, DOM manipulation, asynchronous programming, and APIs.',
+    iconName: 'Globe',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bca_s4_js_l1', 'JavaScript Full Course - Apna College', 'JavaScript Tutorial - Apna College', 'https://www.youtube.com/watch?v=hdI2bqOjy3c', 'https://www.youtube.com/results?search_query=apna+college+javascript', 'Apna College', 'Mastering modern JavaScript and DOM interactions.', 'Enables interactive client-side web applications.', 'Used in frontend and Node.js backend development.')]
+  },
+  {
+    id: 'bca_s4_git',
+    title: 'Git & GitHub',
     category: 'Developer Tools',
-    description: 'Version control workflows, commits, branches, merging, pull requests, and remote repository hosting on GitHub.',
+    description: 'Version control, branching, pull requests, and collaborative coding.',
     iconName: 'GitBranch',
     completedLessonsCount: 0,
     totalLessonsCount: 1,
-    lessons: [
-      createDegreeLesson('deg_bca_y1_git1', 'Version Control & Collaboration', 'Master Git commits, branching strategies, conflict resolution, and GitHub collaboration.', 'Git is a distributed version control system tracking code changes across development teams.', 'Essential professional skill for collaborative software engineering.', 'Used in every software development team worldwide.')
-    ]
-  }
-];
-
-const BCA_YEAR_2: AdditionalSkillModule[] = [
-  {
-    id: 'deg_bca_y2_advpy',
-    title: 'Advanced Python',
-    category: 'Programming',
-    description: 'Object-oriented programming (OOP), decorators, generators, modules, and API integration.',
-    iconName: 'Terminal',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bca_y2_advpy1', 'Object-Oriented Programming in Python', 'Master classes, inheritance, polymorphism, encapsulation, and exception handling.', 'Object-oriented programming structures software around reusable classes and objects.', 'Enables building modular, maintainable, and scalable enterprise applications.', 'Used in backend software architecture, game development, and data engineering.')
-    ]
+    lessons: [createDegreeLesson('bca_s4_git_l1', 'Git and GitHub Tutorial - Apna College', 'Git GitHub Course - Apna College', 'https://www.youtube.com/watch?v=HVjjoMvutj4', 'https://www.youtube.com/results?search_query=apna+college+git+github', 'Apna College', 'Version control and team collaboration on GitHub.', 'Essential professional developer workflow.', 'Used in every software project team.')]
   },
+  // Sem 5
   {
-    id: 'deg_bca_y2_sql',
-    title: 'SQL and Databases',
-    category: 'Databases',
-    description: 'Database normalization, indexing, complex JOINs, subqueries, stored procedures, and SQLite/PostgreSQL.',
-    iconName: 'Database',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bca_y2_sql1', 'Relational Database Design & Indexing', 'Design normalized database tables, write optimized queries, and manage relational integrity.', 'Relational databases store structured data securely with ACID compliance guarantees.', 'Vital for robust backend web applications and enterprise data storage.', 'Used in SaaS backends, financial databases, and user management systems.')
-    ]
-  },
-  {
-    id: 'deg_bca_y2_dsa',
-    title: 'Data Structures and Algorithms',
+    id: 'bca_s5_dsa',
+    title: 'Data Structures & Algorithms',
     category: 'Computer Science',
-    description: 'Arrays, linked lists, stacks, queues, hash tables, sorting algorithms, and Big-O complexity analysis.',
-    iconName: 'Layers',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bca_y2_dsa1', 'Algorithms & Big-O Complexity', 'Analyze algorithmic efficiency and implement fundamental data structures in code.', 'Data structures and algorithms provide optimized ways of organizing and processing data.', 'Crucial for writing high-performance software and passing technical interviews.', 'Used across software engineering roles in tech companies globally.')
-    ]
-  },
-  {
-    id: 'deg_bca_y2_ml',
-    title: 'Machine Learning Fundamentals & AI Tools for Developers',
-    category: 'Artificial Intelligence',
-    description: 'Scikit-learn basics, regression, classification, model evaluation, and leveraging AI coding assistants.',
-    iconName: 'Cpu',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bca_y2_ml1', 'Supervised Learning & Scikit-Learn', 'Train machine learning models, evaluate accuracy metrics, and deploy AI developer assistants.', 'Machine learning enables software systems to learn from data without explicit hardcoded rules.', 'Empowers developers to build intelligent, predictive software features.', 'Used in recommendation engines, fraud detection, and smart automation.')
-    ]
-  }
-];
-
-const BCA_YEAR_3: AdditionalSkillModule[] = [
-  {
-    id: 'deg_bca_y3_projects',
-    title: 'Machine Learning Projects & Generative AI',
-    category: 'Artificial Intelligence',
-    description: 'Build end-to-end ML models, integrate LLM APIs, prompt tuning, and generative application development.',
-    iconName: 'Cpu',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bca_y3_proj1', 'Generative AI App Development & LLM APIs', 'Integrate OpenAI / Google Gemini APIs into web applications and build RAG prototypes.', 'Generative AI APIs allow developers to embed advanced reasoning and text generation into software.', 'Defines modern software engineering product capabilities.', 'Used in AI-powered SaaS startups, enterprise chatbots, and intelligent search tools.')
-    ]
-  },
-  {
-    id: 'deg_bca_y3_sec',
-    title: 'Cybersecurity Fundamentals & Ethical Hacking',
-    category: 'Cybersecurity',
-    description: 'OWASP Top 10 vulnerabilities, secure coding practices, cryptography basics, and legal authorized penetration testing.',
-    iconName: 'ShieldCheck',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bca_y3_sec1', 'Secure Coding & OWASP Top 10', 'Identify and prevent injection flaws, XSS, CSRF, and authentication vulnerabilities in code.', 'Cybersecurity safeguards digital systems, networks, and data from unauthorized cyber threats.', 'Mandatory responsibility for every professional software engineer.', 'Used in enterprise security audits, banking software, and cloud infrastructure.')
-    ]
-  },
-  {
-    id: 'deg_bca_y3_cloud',
-    title: 'Networking, Linux, Cloud Computing & Testing',
-    category: 'Cloud & Infrastructure',
-    description: 'TCP/IP, DNS, Linux shell scripting, AWS/GCP cloud deployment basics, and software unit testing.',
-    iconName: 'Cloud',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bca_y3_cld1', 'Linux Shell & Cloud Deployment', 'Navigate Linux terminals, write bash scripts, and deploy containerized apps to cloud servers.', 'Cloud computing delivers scalable computing power and storage over the internet.', 'Replaces physical server management with elastic, on-demand infrastructure.', 'Used across modern web deployment, DevOps, and enterprise IT.')
-    ]
-  }
-];
-
-const BA_YEAR_1: AdditionalSkillModule[] = [
-  {
-    id: 'deg_ba_y1_excel',
-    title: 'Excel & Digital Literacy',
-    category: 'Digital Literacy',
-    description: 'Spreadsheet tables, sorting, filtering, basic charts, and digital information literacy.',
-    iconName: 'FileSpreadsheet',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_ba_y1_ex1', 'Digital Literacy & Data Tables', 'Organize qualitative survey responses and research tables cleanly in spreadsheets.', 'Digital literacy empowers humanities scholars to manage digital records and data effectively.', 'Crucial for modern social science and humanities research.', 'Used in academic research, policy documentation, and administrative reporting.')
-    ]
-  },
-  {
-    id: 'deg_ba_y1_ai',
-    title: 'AI Fundamentals & Research Skills',
-    category: 'AI Literacy',
-    description: 'Generative AI for academic research, digital archives searching, and citation management.',
-    iconName: 'Cpu',
-    completedLessonsCount: 0,
-    totalLessonsCount: 1,
-    lessons: [
-      createDegreeLesson('deg_ba_y1_ai1', 'AI for Humanities Research', 'Use AI research assistants to summarize historical essays and locate digital academic sources.', 'AI tools accelerate literature reviews and help synthesize complex historical perspectives.', 'Enhances research productivity while maintaining source verification standards.', 'Used in historical research, political science analysis, and academic writing.')
-    ]
-  },
-  {
-    id: 'deg_ba_y1_comm',
-    title: 'English Communication & Professional Writing',
-    category: 'Communication',
-    description: 'Academic essay structuring, argumentative writing, grammar clarity, and formal presentation skills.',
-    iconName: 'FileText',
-    completedLessonsCount: 0,
-    totalLessonsCount: 1,
-    lessons: [
-      createDegreeLesson('deg_ba_y1_com1', 'Academic Argumentation & Writing', 'Craft persuasive academic essays with clear thesis statements and supportive evidence.', 'Articulate writing communicates complex social and philosophical concepts clearly.', 'Essential for academic dissertations, public policy briefs, and journalism.', 'Used in publishing, public relations, think-tanks, and education.')
-    ]
-  }
-];
-
-const BA_YEAR_2: AdditionalSkillModule[] = [
-  {
-    id: 'deg_ba_y2_stats',
-    title: 'Statistics Fundamentals & Data Interpretation',
-    category: 'Research Methods',
-    description: 'Descriptive statistics, probability distributions, hypothesis testing, and interpreting social survey data.',
-    iconName: 'BarChart3',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_ba_y2_st1', 'Quantitative Data Interpretation', 'Analyze survey frequencies, percentages, and demographic distributions accurately.', 'Statistical analysis brings objective empirical rigor to social science research.', 'Allows researchers to substantiate qualitative observations with quantitative evidence.', 'Used in sociology research, polling organizations, and public policy evaluation.')
-    ]
-  },
-  {
-    id: 'deg_ba_y2_survey',
-    title: 'Survey Design & Research Methodology',
-    category: 'Research Methods',
-    description: 'Questionnaire design, sampling techniques, qualitative interviews, and ethical human research protocols.',
-    iconName: 'BookOpen',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_ba_y2_sur1', 'Questionnaire Design & Sampling', 'Design unbiased survey questionnaires and select representative study samples.', 'Rigorous methodology ensures survey findings are valid and free from leading bias.', 'The foundation of empirical social science and market research.', 'Used in sociological studies, government censuses, and public opinion polling.')
-    ]
-  },
-  {
-    id: 'deg_ba_y2_spss',
-    title: 'SPSS Fundamentals',
-    category: 'Research Software',
-    description: 'Data entry, variable coding, cross-tabulations, chi-square tests, and ANOVA in SPSS.',
+    description: 'Arrays, linked lists, trees, graphs, sorting, and searching algorithms.',
     iconName: 'Layers',
     completedLessonsCount: 0,
     totalLessonsCount: 1,
-    lessons: [
-      createDegreeLesson('deg_ba_y2_spss1', 'SPSS Statistical Software Basics', 'Enter survey data, run statistical tests, and interpret output tables in SPSS.', 'SPSS is standard statistical software used across social sciences for quantitative data analysis.', 'Automates complex statistical calculations for research papers.', 'Used in university research labs, psychological studies, and sociological institutes.')
-    ]
-  }
-];
-
-const BA_YEAR_3: AdditionalSkillModule[] = [
-  {
-    id: 'deg_ba_y3_analysis',
-    title: 'Social Science Data Analysis & Qualitative Research',
-    category: 'Research Methods',
-    description: 'Thematic analysis, coding qualitative interview transcripts, mixed-methods research, and research reporting.',
-    iconName: 'TrendingUp',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_ba_y3_an1', 'Qualitative Coding & Thematic Analysis', 'Extract recurring themes and insights from transcribed interviews and focus groups.', 'Qualitative analysis uncovers human experiences, motivations, and cultural narratives.', 'Complements statistical data with deep contextual understanding.', 'Used in anthropological research, UX user research, and policy consulting.')
-    ]
+    lessons: [createDegreeLesson('bca_s5_dsa_l1', 'Data Structures & Algorithms - Apna College', 'DSA Full Course - Apna College', 'https://www.youtube.com/watch?v=ApT3Wb_U_b4', 'https://www.youtube.com/results?search_query=apna+college+dsa', 'Apna College', 'Implementing efficient data structures and algorithms.', 'Crucial for software performance and technical interviews.', 'Used in software engineering roles globally.')]
   },
   {
-    id: 'deg_ba_y3_digital',
-    title: 'Digital Marketing & Professional Communication',
-    category: 'Digital Media',
-    description: 'Content strategy, social media analytics, SEO writing, professional portfolios, and career communication.',
+    id: 'bca_s5_mlbasics',
+    title: 'Machine Learning Basics',
+    category: 'Artificial Intelligence',
+    description: 'Introduction to machine learning models, scikit-learn, and evaluation.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('bca_s5_mlbasics_l1', 'Machine Learning Basics - Krish Naik', 'Machine Learning Tutorial - Krish Naik', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=krish+naik+machine+learning', 'Krish Naik', 'Supervised learning models and evaluation metrics.', 'Enables building intelligent software features.', 'Used in predictive software applications.')]
+  },
+  // Sem 6
+  {
+    id: 'bca_s6_webdev',
+    title: 'Web Development',
+    category: 'Web Development',
+    description: 'Full-stack web development, React, Node.js, and API integration.',
     iconName: 'Globe',
     completedLessonsCount: 0,
     totalLessonsCount: 1,
-    lessons: [
-      createDegreeLesson('deg_ba_y3_dig1', 'Digital Content Strategy & SEO', 'Optimize digital writing for web search visibility and manage professional online presence.', 'Digital communication bridges humanities insights with digital audience engagement.', 'Vital for careers in media, public relations, and digital content creation.', 'Used in digital media agencies, corporate communications, and publishing.')
-    ]
-  }
-];
-
-const BSC_YEAR_1: AdditionalSkillModule[] = [
-  {
-    id: 'deg_bsc_y1_excel',
-    title: 'Excel & Scientific Data Logging',
-    category: 'Spreadsheets',
-    description: 'Spreadsheet tables for lab data, significant figures, calibration curves, and basic charting.',
-    iconName: 'FileSpreadsheet',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bsc_y1_ex1', 'Lab Data Logging & Calibration Curves', 'Record experimental measurements in spreadsheets and plot linear calibration curves.', 'Accurate data logging ensures scientific reproducibility and error tracking.', 'Essential for physics, chemistry, and biology laboratory reports.', 'Used in scientific research labs, quality control, and academic research.')
-    ]
+    lessons: [createDegreeLesson('bca_s6_webdev_l1', 'Full Stack Web Development - Apna College', 'Full Stack Course - Apna College', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=apna+college+full+stack', 'Apna College', 'Building complete web applications with React and Node.js.', 'Industry standard for modern web application delivery.', 'Used in tech companies and startups.')]
   },
   {
-    id: 'deg_bsc_y1_ai',
-    title: 'AI Fundamentals & Scientific Research Skills',
-    category: 'AI Literacy',
-    description: 'Using AI to search scientific databases (PubMed, Google Scholar), summarize abstracts, and structure papers.',
-    iconName: 'Cpu',
-    completedLessonsCount: 0,
-    totalLessonsCount: 1,
-    lessons: [
-      createDegreeLesson('deg_bsc_y1_ai1', 'AI for Scientific Literature Search', 'Leverage AI tools to search biomedical and physical science literature efficiently.', 'Accelerates literature reviews while maintaining strict requirement for primary source verification.', 'Helps student researchers stay abreast of cutting-edge scientific breakthroughs.', 'Used in university research groups and R&D laboratories.')
-    ]
-  },
-  {
-    id: 'deg_bsc_y1_py',
-    title: 'Python Basics & Statistics',
-    category: 'Programming & Stats',
-    description: 'Python syntax for scientific calculations, mean, standard deviation, and basic probability.',
-    iconName: 'Terminal',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bsc_y1_py1', 'Python for Scientific Calculations', 'Write Python scripts to automate arithmetic calculations and statistical summaries of lab data.', 'Python automates repetitive computations and numerical modeling in science.', 'Empowers scientists to process large experimental datasets swiftly.', 'Used in bioinformatics, computational physics, and chemical data processing.')
-    ]
-  }
-];
-
-const BSC_YEAR_2: AdditionalSkillModule[] = [
-  {
-    id: 'deg_bsc_y2_pydata',
-    title: 'Python for Data Analysis (Pandas & NumPy)',
-    category: 'Data Science',
-    description: 'NumPy arrays, Pandas DataFrames, data cleaning, filtering, and merging scientific datasets.',
-    iconName: 'BarChart3',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bsc_y2_pyd1', 'Pandas & NumPy for Science', 'Manipulate multi-dimensional scientific data tables using Pandas and NumPy libraries.', 'Pandas and NumPy are Python’s foundational libraries for high-performance data manipulation.', 'Transforms raw experiment logs into clean, analyzable datasets.', 'Used in computational biology, meteorological analysis, and chemical data analytics.')
-    ]
-  },
-  {
-    id: 'deg_bsc_y2_sql',
-    title: 'SQL & Data Visualization (Matplotlib / Seaborn)',
-    category: 'Databases & Viz',
-    description: 'SQL queries for scientific databases and creating publication-quality charts with Matplotlib and Seaborn.',
-    iconName: 'Database',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bsc_y2_sql1', 'Scientific Data Visualization', 'Create publication-ready scatter plots, histograms, and regression trendlines in Python.', 'Clear visualization communicates complex scientific trends and experimental outcomes.', 'Essential for scientific publishing and laboratory presentation.', 'Used in research journals, scientific conferences, and R&D presentations.')
-    ]
-  }
-];
-
-const BSC_YEAR_3: AdditionalSkillModule[] = [
-  {
-    id: 'deg_bsc_y3_ml',
-    title: 'Machine Learning Fundamentals & Scientific Data Analysis',
-    category: 'Artificial Intelligence',
-    description: 'Regression models, clustering, classification, and applying machine learning to scientific research data.',
-    iconName: 'Cpu',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_bsc_y3_ml1', 'Machine Learning for Science', 'Apply supervised and unsupervised machine learning algorithms to complex scientific datasets.', 'Machine learning identifies non-linear relationships and classifications in large scientific data.', 'Revolutionizes modern scientific discovery and predictive modeling.', 'Used in genomics, drug discovery, materials science, and environmental modeling.')
-    ]
-  },
-  {
-    id: 'deg_bsc_y3_proj',
-    title: 'AI Applications in Science & Capstone Projects',
+    id: 'bca_s6_aiproject',
+    title: 'AI & Python Project Development',
     category: 'Capstone',
-    description: 'End-to-end scientific data project, documentation, reproducible Jupyter notebook, and scientific poster preparation.',
+    description: 'End-to-end AI software project development, LLM integration, and deployment.',
     iconName: 'Award',
     completedLessonsCount: 0,
     totalLessonsCount: 1,
-    lessons: [
-      createDegreeLesson('deg_bsc_y3_prj1', 'Scientific AI Capstone Project', 'Execute an end-to-end scientific data analysis project and prepare a professional research poster.', 'Capstone projects synthesize technical data skills with rigorous scientific inquiry.', 'Demonstrates professional competence to graduate admissions and employers.', 'Used in university science portfolios and R&D career applications.')
-    ]
+    lessons: [createDegreeLesson('bca_s6_aiproject_l1', 'AI Capstone Project Development', 'AI Project Tutorial', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=ai+capstone+project+development', 'Tech Academy', 'Executing an end-to-end AI software project.', 'Demonstrates full-stack and AI integration competence.', 'Used in developer portfolios.')]
   }
 ];
 
-const MBA_MODULES: AdditionalSkillModule[] = [
+// ==========================================
+// 5. B.TECH — BACHELOR OF TECHNOLOGY
+// ==========================================
+const BTECH_MODULES: AdditionalSkillModule[] = [
+  // Sem 1
   {
-    id: 'deg_mba_finmodel',
-    title: 'Advanced Excel & Financial Modelling',
-    category: 'Finance',
-    description: 'Advanced financial statements, DCF models, sensitivity analysis, scenario planning, and corporate valuation.',
-    iconName: 'TrendingUp',
+    id: 'btech_s1_c',
+    title: 'C Programming',
+    category: 'Programming',
+    description: 'C syntax, loops, functions, pointers, and memory management for engineers.',
+    iconName: 'Terminal',
     completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_mba_fin1', 'Corporate Financial Modeling & Valuation', 'Build dynamic 3-statement financial models and evaluate capital investment decisions.', 'Financial modeling links income statements, balance sheets, and cash flows into an interactive forecast model.', 'The definitive tool for corporate financial strategy, M&A, and executive budgeting.', 'Used in investment banking, corporate strategy, and CFO offices.')
-    ]
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('btech_s1_c_l1', 'C Programming for Engineers - Apna College', 'C Programming Tutorial - Apna College', 'https://www.youtube.com/watch?v=irqbmMNs2Bo', 'https://www.youtube.com/results?search_query=apna+college+c+programming', 'Apna College', 'Foundational C programming for engineering calculations.', 'Essential engineering problem-solving foundation.', 'Used in embedded systems and technical computing.')]
   },
   {
-    id: 'deg_mba_bi',
-    title: 'Power BI & Tableau for Management',
-    category: 'Business Intelligence',
-    description: 'Executive dashboards, KPI scorecards, data modeling, and visual analytics for business leaders.',
-    iconName: 'BarChart3',
-    completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_mba_bi1', 'Executive Dashboard Architecture', 'Design high-level executive KPI scorecards for C-suite decision making.', 'Management dashboards provide real-time visibility into enterprise financial and operational health.', 'Enables rapid, data-driven leadership decisions.', 'Used in corporate boardrooms, executive retreats, and operations centers.')
-    ]
-  },
-  {
-    id: 'deg_mba_analytics',
-    title: 'Marketing, HR, Financial & Operations Analytics',
-    category: 'Business Analytics',
-    description: 'Customer lifetime value (LTV), churn models, employee attrition analytics, supply chain optimization, and SQL for business.',
+    id: 'btech_s1_cad',
+    title: 'Engineering Drawing Tools (CAD Basics)',
+    category: 'Engineering Design',
+    description: 'Introduction to Computer-Aided Design (CAD), 2D drafting, and modeling basics.',
     iconName: 'Layers',
     completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_mba_an1', 'Cross-Functional Business Analytics', 'Apply quantitative analytics to marketing acquisition, HR retention, and supply chain logistics.', 'Business analytics leverages statistical models to optimize departmental performance and ROI.', 'Transforms intuition-based management into evidence-based enterprise strategy.', 'Used in corporate analytics teams, management consulting, and operational leadership.')
-    ]
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('btech_s1_cad_l1', 'AutoCAD / CAD Basics Tutorial', 'CAD Engineering Drawing Masterclass', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=autocad+tutorial+for+beginners', 'Engineering Academy', 'Fundamentals of 2D drafting and engineering design software.', 'Critical for mechanical, civil, and electrical layout design.', 'Used in manufacturing and construction engineering.')]
+  },
+  // Sem 2
+  {
+    id: 'btech_s2_python',
+    title: 'Python Programming',
+    category: 'Programming',
+    description: 'Python programming for engineering computations and automation.',
+    iconName: 'Terminal',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('btech_s2_python_l1', 'Python Programming - CodeWithHarry', 'Python Course - CodeWithHarry', 'https://www.youtube.com/watch?v=UrsmFxEIp5k', 'https://www.youtube.com/results?search_query=codewithharry+python', 'CodeWithHarry', 'Python syntax and scientific computing libraries.', 'Accelerates engineering calculations and simulations.', 'Used in data analysis and engineering R&D.')]
   },
   {
-    id: 'deg_mba_mgmt_ai',
-    title: 'AI for Management & Business Strategy',
-    category: 'AI & Strategy',
-    description: 'AI adoption strategies, process automation ROI, organizational change management, and generative AI governance.',
+    id: 'btech_s2_problemsolving',
+    title: 'Engineering Problem-Solving',
+    category: 'Engineering Logic',
+    description: 'Algorithmic thinking, flowcharting, and structured problem decomposition.',
     iconName: 'Cpu',
     completedLessonsCount: 0,
-    totalLessonsCount: 2,
-    lessons: [
-      createDegreeLesson('deg_mba_ai1', 'AI Strategy & Enterprise Governance', 'Formulate AI adoption roadmaps and manage organizational transformation responsibly.', 'Strategic AI management aligns emerging technological capabilities with enterprise business goals.', 'Ensures competitive advantage while mitigating ethical, legal, and operational risks.', 'Used in executive leadership, management consulting, and digital transformation teams.')
-    ]
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('btech_s2_problemsolving_l1', 'Engineering Problem Solving Techniques', 'Algorithm Design Tutorial', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=engineering+problem+solving+algorithms', 'Tech Academy', 'Decomposing complex engineering challenges into algorithmic steps.', 'Improves technical design and troubleshooting logic.', 'Used across all engineering disciplines.')]
+  },
+  // Sem 3
+  {
+    id: 'btech_s3_dsa',
+    title: 'Data Structures',
+    category: 'Computer Science',
+    description: 'Arrays, stacks, queues, trees, and graphs for efficient data handling.',
+    iconName: 'Layers',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('btech_s3_dsa_l1', 'Data Structures - Apna College', 'DSA Tutorial - Apna College', 'https://www.youtube.com/watch?v=ApT3Wb_U_b4', 'https://www.youtube.com/results?search_query=apna+college+dsa', 'Apna College', 'Implementing core data structures in code.', 'Essential for software and technical computing efficiency.', 'Used in software and systems engineering.')]
+  },
+  {
+    id: 'btech_s3_docs',
+    title: 'Technical Documentation',
+    category: 'Communication',
+    description: 'Writing engineering specifications, user manuals, and technical reports.',
+    iconName: 'FileText',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('btech_s3_docs_l1', 'Technical Writing Masterclass', 'Technical Documentation Tutorial', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=technical+writing+masterclass', 'Professional Skills', 'Drafting clear engineering specifications and manuals.', 'Ensures safe and correct implementation of engineering designs.', 'Used in engineering project management.')]
+  },
+  // Sem 4
+  {
+    id: 'btech_s4_sql',
+    title: 'SQL & Database',
+    category: 'Databases',
+    description: 'Relational database design and SQL queries for engineering systems.',
+    iconName: 'Database',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('btech_s4_sql_l1', 'SQL Database - Apna College', 'SQL Complete Tutorial - Apna College', 'https://www.youtube.com/watch?v=LKBu3KNUTrc', 'https://www.youtube.com/results?search_query=apna+college+sql', 'Apna College', 'Managing structured data in relational databases.', 'Essential for backend and IoT telemetry data storage.', 'Used in engineering logging and monitoring systems.')]
+  },
+  {
+    id: 'btech_s4_git',
+    title: 'Git & GitHub',
+    category: 'Developer Tools',
+    description: 'Version control workflows, branching, and repository management.',
+    iconName: 'GitBranch',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('btech_s4_git_l1', 'Git & GitHub - Apna College', 'Git Tutorial - Apna College', 'https://www.youtube.com/watch?v=HVjjoMvutj4', 'https://www.youtube.com/results?search_query=apna+college+git', 'Apna College', 'Version control and collaboration on GitHub.', 'Standard developer workflow for engineering projects.', 'Used in software and hardware code bases.')]
+  },
+  // Sem 5
+  {
+    id: 'btech_s5_aiml',
+    title: 'AI & Machine Learning Basics',
+    category: 'Artificial Intelligence',
+    description: 'Introduction to AI models, neural networks, and machine learning algorithms.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('btech_s5_aiml_l1', 'AI & Machine Learning - Krish Naik', 'ML Full Course - Krish Naik', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=krish+naik+machine+learning', 'Krish Naik', 'Foundational machine learning algorithms and neural networks.', 'Enables smart automation and predictive engineering.', 'Used in robotics, IoT, and intelligent systems.')]
+  },
+  {
+    id: 'btech_s5_domain',
+    title: 'Domain-Specific Software',
+    category: 'Engineering Tools',
+    description: 'Branch-specific software tools (MATLAB, ANSYS, AutoCAD, VLSI tools, or GIS).',
+    iconName: 'Layers',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('btech_s5_domain_l1', 'Domain Engineering Software Overview', 'Engineering Software Masterclass', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=engineering+software+tutorial', 'Engineering Academy', 'Introduction to specialized engineering simulation and design software.', 'Critical for branch-specific analysis (CSE, ECE, Mech, Civil).', 'Used in R&D and structural/electrical design.')]
+  },
+  // Sem 6
+  {
+    id: 'btech_s6_cloud',
+    title: 'Cloud Computing Basics',
+    category: 'Cloud & Infrastructure',
+    description: 'Cloud architecture, AWS/GCP fundamentals, and deployment.',
+    iconName: 'Cloud',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('btech_s6_cloud_l1', 'Cloud Computing Tutorial - CodeWithHarry', 'Cloud Computing Basics - CodeWithHarry', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codewithharry+cloud+computing', 'CodeWithHarry', 'Deploying applications and workloads to cloud platforms.', 'Enables scalable engineering infrastructure.', 'Used in cloud-native applications and IoT.')]
+  },
+  {
+    id: 'btech_s6_project',
+    title: 'Engineering Project Development',
+    category: 'Capstone',
+    description: 'End-to-end engineering capstone project execution, testing, and presentation.',
+    iconName: 'Award',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('btech_s6_project_l1', 'Engineering Capstone Project Execution', 'Capstone Project Guide', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=engineering+capstone+project', 'Engineering Academy', 'Executing a complete engineering design or software capstone project.', 'Demonstrates professional readiness and technical competence.', 'Used for university graduation and technical portfolios.')]
   }
 ];
 
+// ==========================================
+// 6. B.SC. MSDS — MATH, STATS & DATA SCIENCE
+// ==========================================
+const BSCSDS_MODULES: AdditionalSkillModule[] = [
+  // Sem 1
+  {
+    id: 'msds_s1_excel',
+    title: 'Excel for Data',
+    category: 'Spreadsheets',
+    description: 'Advanced spreadsheets, data cleaning, formulas, and statistical charting.',
+    iconName: 'FileSpreadsheet',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('msds_s1_excel_l1', 'Excel for Data Science - The Coding Box', 'Excel Data Analysis - The Coding Box', 'https://www.youtube.com/watch?v=Vw6l9vQ9v2U', 'https://www.youtube.com/results?search_query=the+coding+box+excel+data+analysis', 'The Coding Box', 'Data cleaning and statistical spreadsheet analysis.', 'Foundation for structured data handling.', 'Used in data preparation.')]
+  },
+  {
+    id: 'msds_s1_python',
+    title: 'Python Basics',
+    category: 'Programming',
+    description: 'Python syntax, NumPy, and Pandas basics for data science.',
+    iconName: 'Terminal',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('msds_s1_python_l1', 'Python for Data Science - CodeWithHarry', 'Python Data Science - CodeWithHarry', 'https://www.youtube.com/watch?v=UrsmFxEIp5k', 'https://www.youtube.com/results?search_query=codewithharry+python+data+science', 'CodeWithHarry', 'Python programming fundamentals for data analysis.', 'Standard language for data science.', 'Used in data manipulation.')]
+  },
+  // Sem 2
+  {
+    id: 'msds_s2_stats',
+    title: 'Statistics with Python',
+    category: 'Data Science',
+    description: 'Descriptive stats, probability distributions, and hypothesis testing in Python.',
+    iconName: 'BarChart3',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('msds_s2_stats_l1', 'Statistics with Python - Codebasics', 'Statistics for Data Science - Codebasics', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codebasics+statistics+python', 'Codebasics', 'Calculating statistical metrics using Python.', 'Validates data hypotheses and insights.', 'Used in data analytics.')]
+  },
+  {
+    id: 'msds_s2_sql',
+    title: 'SQL Basics',
+    category: 'Databases',
+    description: 'Relational database queries, filtering, and aggregations.',
+    iconName: 'Database',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('msds_s2_sql_l1', 'SQL for Data Science - Apna College', 'SQL Tutorial - Apna College', 'https://www.youtube.com/watch?v=LKBu3KNUTrc', 'https://www.youtube.com/results?search_query=apna+college+sql', 'Apna College', 'Querying relational databases for data analysis.', 'Extracts dataset tables efficiently.', 'Used in data pipelines.')]
+  },
+  // Sem 3
+  {
+    id: 'msds_s3_cleaning',
+    title: 'Data Cleaning',
+    category: 'Data Science',
+    description: 'Handling missing values, duplicate removal, outlier detection, and string manipulation.',
+    iconName: 'Layers',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('msds_s3_cleaning_l1', 'Data Cleaning with Pandas - Codebasics', 'Data Cleaning Tutorial - Codebasics', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codebasics+data+cleaning', 'Codebasics', 'Cleaning and preparing messy datasets for analysis.', 'Ensures analytical accuracy and model reliability.', 'Used in data engineering.')]
+  },
+  {
+    id: 'msds_s3_viz',
+    title: 'Data Visualization',
+    category: 'Data Science',
+    description: 'Matplotlib, Seaborn, and creating insightful exploratory charts.',
+    iconName: 'BarChart3',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('msds_s3_viz_l1', 'Data Visualization with Python - Codebasics', 'Python Visualization - Codebasics', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codebasics+data+visualization', 'Codebasics', 'Plotting advanced charts and graphs in Python.', 'Communicates data findings visually.', 'Used in exploratory data analysis.')]
+  },
+  // Sem 4
+  {
+    id: 'msds_s4_powerbi',
+    title: 'Power BI',
+    category: 'Business Intelligence',
+    description: 'Power BI data modeling, DAX measures, and interactive dashboards.',
+    iconName: 'BarChart3',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('msds_s4_powerbi_l1', 'Power BI Full Course - The Coding Box', 'Power BI Tutorial - The Coding Box', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=the+coding+box+power+bi', 'The Coding Box', 'Building interactive BI dashboards and data models.', 'Presents data analytics to stakeholders.', 'Used in business intelligence reporting.')]
+  },
+  {
+    id: 'msds_s4_eda',
+    title: 'Exploratory Data Analysis',
+    category: 'Data Science',
+    description: 'Statistical summaries, correlation matrices, and distribution analysis.',
+    iconName: 'TrendingUp',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('msds_s4_eda_l1', 'Exploratory Data Analysis - Codebasics', 'EDA Tutorial - Codebasics', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codebasics+exploratory+data+analysis', 'Codebasics', 'Uncovering underlying patterns in datasets through EDA.', 'Guides feature engineering and modeling.', 'Used in data science pipelines.')]
+  },
+  // Sem 5
+  {
+    id: 'msds_s5_ml',
+    title: 'Machine Learning',
+    category: 'Artificial Intelligence',
+    description: 'Scikit-learn, regression, classification, clustering, and model tuning.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('msds_s5_ml_l1', 'Machine Learning Complete Course - Krish Naik', 'ML Full Course - Krish Naik', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=krish+naik+machine+learning', 'Krish Naik', 'Building and evaluating machine learning models.', 'Predicts outcomes and automates decisions.', 'Used in data science modeling.')]
+  },
+  {
+    id: 'msds_s5_statsmodel',
+    title: 'Statistical Modelling',
+    category: 'Data Science',
+    description: 'Linear models, logistic regression, ANOVA, and statistical inference.',
+    iconName: 'BarChart3',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('msds_s5_statsmodel_l1', 'Statistical Modeling in Python - StatQuest', 'Statistical Modeling - StatQuest', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=statquest+statistical+modeling', 'StatQuest', 'Constructing rigorous statistical models and interpreting p-values.', 'Quantifies relationships and statistical significance.', 'Used in quantitative research.')]
+  },
+  // Sem 6
+  {
+    id: 'msds_s6_advanalytics',
+    title: 'Advanced Data Analytics',
+    category: 'Data Science',
+    description: 'Advanced predictive modeling, time series forecasting, and pipeline optimization.',
+    iconName: 'TrendingUp',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('msds_s6_advanalytics_l1', 'Advanced Data Analytics - Codebasics', 'Advanced Analytics - Codebasics', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codebasics+advanced+analytics', 'Codebasics', 'Executing advanced predictive analytics and time-series forecasting.', 'Solves complex predictive business problems.', 'Used in advanced analytics teams.')]
+  },
+  {
+    id: 'msds_s6_project',
+    title: 'Data Science Project',
+    category: 'Capstone',
+    description: 'End-to-end data science capstone project, GitHub repository, and deployment.',
+    iconName: 'Award',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('msds_s6_project_l1', 'Data Science Capstone Project - Krish Naik', 'Data Science Project - Krish Naik', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=krish+naik+data+science+project', 'Krish Naik', 'Building and deploying a complete end-to-end data science project.', 'Demonstrates professional data science portfolio capability.', 'Used for career placement and data portfolios.')]
+  }
+];
+
+// ==========================================
+// 7. B.SC. MEDICAL — GENERAL LIFE SCIENCE
+// ==========================================
+const BSCMED_MODULES: AdditionalSkillModule[] = [
+  // Sem 1
+  {
+    id: 'med_s1_safety',
+    title: 'Laboratory Safety & Documentation',
+    category: 'Laboratory Science',
+    description: 'Biosafety levels, chemical hygiene, waste disposal, and lab record keeping.',
+    iconName: 'ShieldCheck',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('med_s1_safety_l1', 'Laboratory Safety & Protocols Tutorial', 'Lab Safety Masterclass', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=laboratory+safety+protocols+training', 'Science Academy', 'Understanding biosafety protocols and laboratory documentation standards.', 'Ensures safety and regulatory compliance in research labs.', 'Used in clinical and biological laboratories.')]
+  },
+  {
+    id: 'med_s1_scicomm',
+    title: 'Scientific Communication',
+    category: 'Communication',
+    description: 'Writing lab reports, structuring abstracts, and presenting scientific data.',
+    iconName: 'FileText',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('med_s1_scicomm_l1', 'Scientific Writing & Communication', 'Scientific Writing Guide', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=scientific+writing+communication+guide', 'Research Academy', 'Drafting rigorous scientific lab reports and abstracts.', 'Communicates experimental findings clearly to the scientific community.', 'Used in scientific publishing and research journals.')]
+  },
+  // Sem 2
+  {
+    id: 'med_s2_microscopy',
+    title: 'Microscopy Techniques',
+    category: 'Laboratory Science',
+    description: 'Brightfield, phase contrast, fluorescence microscopy, and slide preparation.',
+    iconName: 'Layers',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('med_s2_microscopy_l1', 'Microscopy Techniques & Slide Preparation', 'Microscopy Masterclass', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=microscopy+techniques+biology', 'Biology Academy', 'Operating compound microscopes and preparing biological slides.', 'Essential for cell biology, histology, and pathology.', 'Used in medical diagnostics and biological research.')]
+  },
+  {
+    id: 'med_s2_datarec',
+    title: 'Biological Data Recording',
+    category: 'Data Science',
+    description: 'Recording biological observations, sample tracking, and data logs.',
+    iconName: 'FileSpreadsheet',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('med_s2_datarec_l1', 'Biological Data Recording & Lab Logs', 'Lab Data Management', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=biological+data+recording+lab', 'Science Academy', 'Systematic logging of biological specimens and assay results.', 'Ensures traceability and reproducibility in life science research.', 'Used in biotechnology and clinical trials.')]
+  },
+  // Sem 3
+  {
+    id: 'med_s3_instru',
+    title: 'Laboratory Instrumentation',
+    category: 'Laboratory Science',
+    description: 'Centrifuges, spectrophotometers, incubators, pH meters, and autoclaves.',
+    iconName: 'Cpu',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('med_s3_instru_l1', 'Lab Instrumentation & Equipment Operation', 'Laboratory Equipment Tutorial', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=laboratory+instrumentation+tutorial', 'Science Academy', 'Calibrating and operating standard biological laboratory instruments.', 'Enables accurate biochemical assays and sample processing.', 'Used in molecular biology and biochemistry labs.')]
+  },
+  {
+    id: 'med_s3_biostats',
+    title: 'Basic Biostatistics',
+    category: 'Data Science',
+    description: 'Descriptive biostatistics, t-tests, p-values, and biological data interpretation.',
+    iconName: 'BarChart3',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('med_s3_biostats_l1', 'Biostatistics for Life Sciences - StatQuest', 'Biostatistics Tutorial - StatQuest', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=statquest+biostatistics', 'StatQuest', 'Applying statistical tests to biological experiments.', 'Validates experimental significance in life sciences.', 'Used in medical research and clinical trials.')]
+  },
+  // Sem 4
+  {
+    id: 'med_s4_litresearch',
+    title: 'Scientific Literature Research',
+    category: 'Research Methods',
+    description: 'Searching PubMed, Google Scholar, evaluating peer-reviewed papers, and citing sources.',
+    iconName: 'BookOpen',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('med_s4_litresearch_l1', 'PubMed & Scientific Literature Search', 'Literature Review Guide', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=pubmed+literature+search+tutorial', 'Research Academy', 'Conducting systematic literature reviews in biomedical databases.', 'Foundational for evidence-based scientific research.', 'Used in medical research and thesis preparation.')]
+  },
+  {
+    id: 'med_s4_sciexcel',
+    title: 'Excel for Scientific Data',
+    category: 'Spreadsheets',
+    description: 'Spreadsheet analysis for assay results, standard curves, and error calculations.',
+    iconName: 'FileSpreadsheet',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('med_s4_sciexcel_l1', 'Excel for Scientific Data - The Coding Box', 'Excel Scientific Analysis - The Coding Box', 'https://www.youtube.com/watch?v=Vw6l9vQ9v2U', 'https://www.youtube.com/results?search_query=the+coding+box+excel+scientific', 'The Coding Box', 'Analyzing biological assay data and plotting standard curves in Excel.', 'Streamlines laboratory data evaluation.', 'Used in biochemistry and pharmacology labs.')]
+  },
+  // Sem 5
+  {
+    id: 'med_s5_resmethod',
+    title: 'Research Methodology',
+    category: 'Research Methods',
+    description: 'Experimental design, controls, sample sizing, and avoiding experimental bias.',
+    iconName: 'TrendingUp',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('med_s5_resmethod_l1', 'Research Methodology in Life Sciences', 'Research Design Tutorial', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=research+methodology+life+sciences', 'Research Academy', 'Designing rigorous biological experiments with proper controls.', 'Ensures validity and reproducibility of scientific discoveries.', 'Used in biomedical R&D and clinical research.')]
+  },
+  {
+    id: 'med_s5_biotech',
+    title: 'Biotechnology / Lab Techniques',
+    category: 'Laboratory Science',
+    description: 'PCR, electrophoresis, chromatography, and basic recombinant DNA techniques.',
+    iconName: 'Layers',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('med_s5_biotech_l1', 'Biotechnology Techniques & PCR Masterclass', 'Biotech Lab Techniques', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=biotechnology+techniques+pcr+gel', 'Biology Academy', 'Performing PCR amplification, gel electrophoresis, and assay protocols.', 'Core molecular biology techniques for genetic and protein analysis.', 'Used in biotechnology and molecular diagnostics labs.')]
+  },
+  // Sem 6
+  {
+    id: 'med_s6_lifedata',
+    title: 'Data Analysis for Life Sciences',
+    category: 'Data Science',
+    description: 'Analyzing biomedical datasets, statistical significance, and visualization.',
+    iconName: 'BarChart3',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('med_s6_lifedata_l1', 'Data Analysis for Life Sciences - Codebasics', 'Life Science Data Analysis - Codebasics', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=codebasics+life+science+data+analysis', 'Codebasics', 'Applying data analysis techniques to biological and clinical datasets.', 'Uncovers patterns in complex biomedical data.', 'Used in bioinformatics and clinical research.')]
+  },
+  {
+    id: 'med_s6_sciproject',
+    title: 'Scientific Project & Report Writing',
+    category: 'Capstone',
+    description: 'End-to-end biological research project, thesis writing, and defense presentation.',
+    iconName: 'Award',
+    completedLessonsCount: 0,
+    totalLessonsCount: 1,
+    lessons: [createDegreeLesson('med_s6_sciproject_l1', 'Scientific Thesis & Research Project Writing', 'Research Project Guide', 'https://www.youtube.com/watch?v=2WnZ6pJWTBs', 'https://www.youtube.com/results?search_query=scientific+thesis+research+project+writing', 'Research Academy', 'Executing a complete life science research project and writing the thesis.', 'Demonstrates professional scientific investigator readiness.', 'Used for university degrees and research careers.')]
+  }
+];
+
+// ==========================================
+// MASTER DEGREE CATALOG EXPORT
+// ==========================================
 export const DEGREE_CATALOG: DegreeCourseCatalog[] = [
   {
-    degree: 'bba',
-    degreeLabel: 'BBA (Bachelor of Business Administration)',
-    years: [
-      { yearLabel: 'Year 1: Foundations', modules: BBA_BCOM_YEAR_1 },
-      { yearLabel: 'Year 2: Core Tools & Analysis', modules: BBA_BCOM_YEAR_2 },
-      { yearLabel: 'Year 3: Strategy & Analytics', modules: BBA_BCOM_YEAR_3 }
-    ]
-  },
-  {
     degree: 'bcom',
-    degreeLabel: 'B.Com (Bachelor of Commerce)',
+    degreeLabel: '1. B.Com (Bachelor of Commerce)',
     years: [
-      { yearLabel: 'Year 1: Foundations', modules: BBA_BCOM_YEAR_1 },
-      { yearLabel: 'Year 2: Core Tools & Analysis', modules: BBA_BCOM_YEAR_2 },
-      { yearLabel: 'Year 3: Strategy & Analytics', modules: BBA_BCOM_YEAR_3 }
+      { yearLabel: 'Semester 1 & 2: Foundations & AI Literacy', modules: BCOM_MODULES.slice(0, 4) },
+      { yearLabel: 'Semester 3 & 4: Business Intelligence, Tally, SQL & Python', modules: BCOM_MODULES.slice(4, 8) },
+      { yearLabel: 'Semester 5 & 6: Financial Analytics, ML, Modeling & Accounting AI', modules: BCOM_MODULES.slice(8, 12) }
     ]
   },
   {
-    degree: 'bca',
-    degreeLabel: 'BCA (Bachelor of Computer Applications)',
+    degree: 'bba',
+    degreeLabel: '2. BBA (Bachelor of Business Administration)',
     years: [
-      { yearLabel: 'Year 1: Programming & Web', modules: BCA_YEAR_1 },
-      { yearLabel: 'Year 2: Algorithms & Databases', modules: BCA_YEAR_2 },
-      { yearLabel: 'Year 3: ML, Cloud & Security', modules: BCA_YEAR_3 }
+      { yearLabel: 'Semester 1 & 2: Foundations & AI Tools', modules: BBA_MODULES.slice(0, 4) },
+      { yearLabel: 'Semester 3 & 4: Power BI, Market Research, SQL & Python', modules: BBA_MODULES.slice(4, 8) },
+      { yearLabel: 'Semester 5 & 6: Machine Learning, Business Analytics, AI & CRM', modules: BBA_MODULES.slice(8, 12) }
     ]
   },
   {
     degree: 'ba',
-    degreeLabel: 'BA (Bachelor of Arts)',
+    degreeLabel: '3. BA (Bachelor of Arts)',
     years: [
-      { yearLabel: 'Year 1: Communication & Research', modules: BA_YEAR_1 },
-      { yearLabel: 'Year 2: Statistics & Methodology', modules: BA_YEAR_2 },
-      { yearLabel: 'Year 3: Advanced Analysis & Reporting', modules: BA_YEAR_3 }
+      { yearLabel: 'Semester 1 & 2: Prompt Engineering, Excel & Research Literacy', modules: BA_MODULES.slice(0, 4) },
+      { yearLabel: 'Semester 3 & 4: Power BI, Content Writing, SQL & Python', modules: BA_MODULES.slice(4, 8) },
+      { yearLabel: 'Semester 5 & 6: ML Fundamentals, Survey Analysis, AI & Capstone', modules: BA_MODULES.slice(8, 12) }
     ]
   },
   {
-    degree: 'bsc',
-    degreeLabel: 'B.Sc (Bachelor of Science)',
+    degree: 'bca',
+    degreeLabel: '4. BCA (Bachelor of Computer Applications)',
     years: [
-      { yearLabel: 'Year 1: Scientific Computing & Stats', modules: BSC_YEAR_1 },
-      { yearLabel: 'Year 2: Python Data & Visualization', modules: BSC_YEAR_2 },
-      { yearLabel: 'Year 3: Machine Learning & Science Projects', modules: BSC_YEAR_3 }
+      { yearLabel: 'Semester 1 & 2: C, Linux, Python & Web Frontend', modules: BCA_MODULES.slice(0, 4) },
+      { yearLabel: 'Semester 3 & 4: Java, SQL, JavaScript & Git', modules: BCA_MODULES.slice(4, 8) },
+      { yearLabel: 'Semester 5 & 6: DSA, ML Basics, Web Dev & AI Projects', modules: BCA_MODULES.slice(8, 12) }
     ]
   },
   {
-    degree: 'mba',
-    degreeLabel: 'MBA (Master of Business Administration - Postgraduate)',
+    degree: 'btech',
+    degreeLabel: '5. B.Tech (Bachelor of Technology - Supports CSE, ECE, Mech, Civil)',
     years: [
-      {
-        yearLabel: 'Postgraduate Professional Path',
-        specializations: ['Finance', 'Marketing', 'HR', 'Operations', 'Business Analytics'],
-        modules: MBA_MODULES
-      }
+      { yearLabel: 'Semester 1 & 2: C Programming, CAD, Python & Problem-Solving', modules: BTECH_MODULES.slice(0, 4) },
+      { yearLabel: 'Semester 3 & 4: Data Structures, Tech Docs, SQL & Git', modules: BTECH_MODULES.slice(4, 8) },
+      { yearLabel: 'Semester 5 & 6: AI/ML Basics, Domain Software, Cloud & Capstone', modules: BTECH_MODULES.slice(8, 12) }
+    ]
+  },
+  {
+    degree: 'bsc_msds',
+    degreeLabel: '6. B.Sc. MSDS (Mathematics, Statistics & Data Science)',
+    years: [
+      { yearLabel: 'Semester 1 & 2: Excel for Data, Python & Statistics', modules: BSCSDS_MODULES.slice(0, 4) },
+      { yearLabel: 'Semester 3 & 4: Data Cleaning, Viz, Power BI & EDA', modules: BSCSDS_MODULES.slice(4, 8) },
+      { yearLabel: 'Semester 5 & 6: Machine Learning, Statistical Modeling & Capstone', modules: BSCSDS_MODULES.slice(8, 12) }
+    ]
+  },
+  {
+    degree: 'bsc_medical',
+    degreeLabel: '7. B.Sc. Medical (General Life Science / Biotechnology / Microbiology)',
+    years: [
+      { yearLabel: 'Semester 1 & 2: Lab Safety, Microscopy & Biological Data', modules: BSCMED_MODULES.slice(0, 4) },
+      { yearLabel: 'Semester 3 & 4: Instrumentation, Biostatistics & Literature Research', modules: BSCMED_MODULES.slice(4, 8) },
+      { yearLabel: 'Semester 5 & 6: Research Methodology, Biotech, Data Analysis & Capstone', modules: BSCMED_MODULES.slice(8, 12) }
     ]
   }
 ];

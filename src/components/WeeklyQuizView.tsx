@@ -158,6 +158,7 @@ export const WeeklyQuizView: React.FC<WeeklyQuizViewProps> = ({ profile, onOpenP
     let cancelled = false;
     fetch('/api/weekly-quiz/ai-cycle', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         weekNumber: weekNum,

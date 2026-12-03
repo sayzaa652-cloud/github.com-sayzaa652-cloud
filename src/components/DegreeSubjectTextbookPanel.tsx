@@ -18,6 +18,7 @@ import {
 } from '../data/degreeCurriculumData';
 import { DegreeTopicInput, DegreeTopicRecord, hydrateDegreeTopics } from '../data/degreeTypes';
 import { ConnectedMindMapViewer } from './ConnectedMindMapViewer';
+import { extractAiErrorInfo, messageIndicatesApiSetup } from '../utils/byokUi';
 
 export interface SessionBookFilePayload {
   fileName: string;
@@ -53,6 +54,7 @@ interface DegreeSubjectTextbookPanelProps {
   onSaveBook: (book: UniversityTextbookEntry) => void;
   onDeleteBook: (bookId: string) => void;
   onSaveStudyKit: (kitKey: string, kitData: StoredStudyKitRecord) => void;
+  onOpenApiSettings?: () => void;
 }
 
 type StudyTabId = 'notes' | 'summary_concepts' | 'mindmap' | 'quiz' | 'videos';
@@ -93,7 +95,8 @@ export const DegreeSubjectTextbookPanel: React.FC<DegreeSubjectTextbookPanelProp
   sessionFilesRef,
   onSaveBook,
   onDeleteBook,
-  onSaveStudyKit
+  onSaveStudyKit,
+  onOpenApiSettings
 }) => {
   const subjectScopeKey = useMemo(
     () =>
@@ -311,6 +314,7 @@ export const DegreeSubjectTextbookPanel: React.FC<DegreeSubjectTextbookPanelProp
       try {
         const res = await fetch('/api/degree/extract-document-text', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             fileName: file.name,
@@ -329,9 +333,14 @@ export const DegreeSubjectTextbookPanel: React.FC<DegreeSubjectTextbookPanelProp
             text: `File "${file.name}" uploaded (${data.extractedText.length.toLocaleString()} characters & ${Array.isArray(data.chapters) ? data.chapters.length : 0} chapter headings extracted).`
           });
         } else {
+          const parsed = extractAiErrorInfo(
+            res.status,
+            data,
+            `File "${file.name}" attached. You can also paste chapter text below for offline reliability.`
+          );
           setBookFormFeedback({
-            type: 'info',
-            text: data?.error || `File "${file.name}" attached. You can also paste chapter text below for offline reliability.`
+            type: parsed.needsApiSetup ? 'error' : 'info',
+            text: parsed.message
           });
         }
       } catch {
@@ -465,6 +474,7 @@ export const DegreeSubjectTextbookPanel: React.FC<DegreeSubjectTextbookPanelProp
 
       const res = await fetch('/api/degree/generate-study-kit', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           state: stateName,
@@ -489,7 +499,12 @@ export const DegreeSubjectTextbookPanel: React.FC<DegreeSubjectTextbookPanelProp
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.studyKit) {
-        throw new Error(data?.error || 'Could not generate study kit for this chapter.');
+        const parsed = extractAiErrorInfo(
+          res.status,
+          data,
+          'Could not generate study kit for this chapter.'
+        );
+        throw new Error(parsed.message);
       }
 
       const sk = data.studyKit;
@@ -822,7 +837,7 @@ export const DegreeSubjectTextbookPanel: React.FC<DegreeSubjectTextbookPanelProp
 
             {bookFormFeedback && (
               <div
-                className={`p-2.5 rounded-xl text-xs font-bold border ${
+                className={`p-2.5 rounded-xl text-xs font-bold border space-y-1.5 ${
                   bookFormFeedback.type === 'error'
                     ? 'bg-rose-50 border-rose-300 text-rose-800'
                     : bookFormFeedback.type === 'success'
@@ -830,7 +845,16 @@ export const DegreeSubjectTextbookPanel: React.FC<DegreeSubjectTextbookPanelProp
                     : 'bg-amber-50 border-amber-300 text-amber-900'
                 }`}
               >
-                {bookFormFeedback.text}
+                <p>{bookFormFeedback.text}</p>
+                {onOpenApiSettings && messageIndicatesApiSetup(bookFormFeedback.text) && (
+                  <button
+                    type="button"
+                    onClick={onOpenApiSettings}
+                    className="px-2.5 py-1 rounded bg-[#722F45] text-white text-[10px] font-bold cursor-pointer"
+                  >
+                    Open Account Settings &rarr; API Configuration
+                  </button>
+                )}
               </div>
             )}
 
@@ -1084,9 +1108,20 @@ export const DegreeSubjectTextbookPanel: React.FC<DegreeSubjectTextbookPanelProp
           </div>
 
           {generationError && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-xs font-bold text-rose-800 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{generationError}</span>
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-xs font-bold text-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{generationError}</span>
+              </div>
+              {onOpenApiSettings && messageIndicatesApiSetup(generationError) && (
+                <button
+                  type="button"
+                  onClick={onOpenApiSettings}
+                  className="px-3 py-1.5 rounded-lg bg-[#722F45] hover:bg-[#5C2436] text-white text-[11px] font-bold shrink-0 cursor-pointer self-start sm:self-center"
+                >
+                  Open API Configuration
+                </button>
+              )}
             </div>
           )}
 

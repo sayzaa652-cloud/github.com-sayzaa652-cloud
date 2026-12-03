@@ -7,6 +7,8 @@ import {
 } from 'lucide-react';
 import { StudentProfile, AssessmentResult, CareerInterestResult, AptitudeTestAttempt } from '../types';
 import { storageService, StoredDataInventory, validateStudentAge } from '../services/storageService';
+import { ApiConfigurationPanel } from './ApiConfigurationPanel';
+import { authService } from '../services/authService';
 
 interface ProfileViewProps {
   profile: StudentProfile | null;
@@ -69,6 +71,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [showClearModal, setShowClearModal] = useState(false);
   const [clearMode, setClearMode] = useState<'clear_learning_only' | 'all' | 'keep_progress'>('clear_learning_only');
   const [alsoDeleteServerData, setAlsoDeleteServerData] = useState(true);
+  const [alsoDeleteByokKey, setAlsoDeleteByokKey] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
 
   const inventory: StoredDataInventory = useMemo(() => {
@@ -88,7 +91,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   useEffect(() => {
     let cancelled = false;
     setAptitudeAttempts(storageService.getAptitudeAttempts(studentId));
-    fetch(`/api/aptitude/attempts?studentId=${encodeURIComponent(studentId)}`)
+    fetch(`/api/aptitude/attempts?studentId=${encodeURIComponent(studentId)}`, {
+      credentials: 'same-origin'
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data && Array.isArray(data.attempts)) {
@@ -314,10 +319,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
       let serverNote = '';
       if ((clearMode === 'all' || clearMode === 'clear_learning_only') && alsoDeleteServerData) {
-        const srv = await storageService.deleteServerStudentData(targetId);
+        const deleteKey = clearMode === 'all' && alsoDeleteByokKey;
+        const srv = await storageService.deleteServerStudentData(targetId, deleteKey);
+        if (deleteKey && srv.ok) {
+          await authService.fetchByokStatus();
+        }
         serverNote = srv.ok
-          ? ' Server-saved aptitude, quiz, and project submission records for this student ID were also removed.'
-          : ' Local data was cleared, but server records could not be deleted right now.';
+          ? deleteKey
+            ? ' Server-saved records and your encrypted Gemini API key for this student account were also removed.'
+            : ' Server-saved aptitude, quiz, and project submission records for this student ID were also removed.'
+          : ' Local data was cleared, but server records could not be deleted (sign in as the owner account first if needed).';
       }
 
       setShowClearModal(false);
@@ -711,6 +722,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
 
       </div>
+
+      {/* Account Settings -> API Configuration (BYOK) & Usage Dashboard */}
+      <ApiConfigurationPanel
+        profile={profile}
+        activeStudentId={studentId}
+        onAuthWorkspaceChanged={() => {
+          setInventoryRefreshKey((k) => k + 1);
+          onPortfolioImported?.();
+        }}
+      />
 
       {/* Assessment Diagnostic Results Log */}
       <div className="print-avoid-break bg-[#FFF9F2] rounded-2xl border border-[#D5A3AE]/60 p-5 sm:p-8 shadow-xs">
@@ -1217,10 +1238,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </span>
             </div>
             <p className="text-[11px] text-[#4A383E] leading-relaxed">
-              Stores your profile, optional age, academic assessments, roadmaps, skill gaps, Study Planet courses/tasks/notes, Smart Notes, bookmarks, reflections, teacher reviews, game progress, CV skills, and AI chat history.
+              Stores your profile, optional age, academic assessments, roadmaps, skill gaps, Study Planet courses/tasks/notes, Smart Notes, bookmarks, reflections, teacher reviews, CV skills, and AI chat history.
             </p>
             <p className="text-[11px] text-[#6C555C] leading-relaxed">
-              <strong>Important limitations:</strong> Data stays only inside this browser on this device (not encrypted cloud storage, and not protected by a login/password). Clearing browser site data removes local records unless you export a JSON backup first.
+              <strong>Important limitations:</strong> Local browser data stays inside this browser on this device (clearing site data removes local records unless you export a JSON backup first). Sensitive AI API keys are never stored in browser localStorage.
             </p>
           </div>
 
@@ -1235,7 +1256,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </span>
             </div>
             <p className="text-[11px] text-[#4A383E] leading-relaxed">
-              Aptitude mock tests ({serverSummary.aptitudeAttemptsCount}), Weekly Quiz attempts ({serverSummary.weeklyQuizAttemptsCount}), and Project Submissions ({serverSummary.projectSubmissionsCount}) are also saved in server data files keyed by your browser-generated student ID (no login authentication).
+              Aptitude mock tests ({serverSummary.aptitudeAttemptsCount}), Weekly Quiz attempts ({serverSummary.weeklyQuizAttemptsCount}), Project Submissions ({serverSummary.projectSubmissionsCount}), and your personal Gemini API key (AES-256-GCM encrypted) are protected behind signed HttpOnly session cookies and per-student ownership checks.
             </p>
             <p className="text-[11px] text-[#6C555C] leading-relaxed">
               <strong>AI Privacy:</strong> Your email, phone, and age are never sent to AI services.{' '}
@@ -1359,15 +1380,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </label>
 
               {(clearMode === 'all' || clearMode === 'clear_learning_only') && (
-                <label className="flex items-center gap-2 pt-1 text-[11px] font-semibold text-[#4A383E] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={alsoDeleteServerData}
-                    onChange={(e) => setAlsoDeleteServerData(e.target.checked)}
-                    className="accent-[#722F45]"
-                  />
-                  <span>Also delete server-saved Aptitude, Weekly Quiz, and Project Submission records for this student ID</span>
-                </label>
+                <div className="space-y-1.5 pt-1">
+                  <label className="flex items-center gap-2 text-[11px] font-semibold text-[#4A383E] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={alsoDeleteServerData}
+                      onChange={(e) => setAlsoDeleteServerData(e.target.checked)}
+                      className="accent-[#722F45]"
+                    />
+                    <span>Also delete server-saved Aptitude, Weekly Quiz, and Project Submission records for this student ID</span>
+                  </label>
+                  {clearMode === 'all' && alsoDeleteServerData && (
+                    <label className="flex items-center gap-2 text-[11px] font-semibold text-rose-800 cursor-pointer pl-5">
+                      <input
+                        type="checkbox"
+                        checked={alsoDeleteByokKey}
+                        onChange={(e) => setAlsoDeleteByokKey(e.target.checked)}
+                        className="accent-rose-700"
+                      />
+                      <span>Also permanently delete my encrypted Google Gemini API key</span>
+                    </label>
+                  )}
+                </div>
               )}
             </div>
 

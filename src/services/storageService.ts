@@ -979,6 +979,21 @@ export const storageService = {
     return newId;
   },
 
+  syncAuthenticatedWorkspace(studentId: string): StorageWriteResult {
+    ensureMigrated();
+    const cleanId = sanitizeStudentIdToken(studentId);
+    if (!cleanId) {
+      return { ok: false, error: 'Invalid authenticated student ID.' };
+    }
+    const activeRes = safeSetRaw(V2_KEYS.ACTIVE_STUDENT_ID, cleanId);
+    if (!activeRes.ok) return activeRes;
+    if (!readBucketRaw(cleanId)) {
+      const bucketRes = writeBucketVerified(cleanId, createEmptyBucket(cleanId));
+      if (!bucketRes.ok) return bucketRes;
+    }
+    return { ok: true };
+  },
+
   getProfile(studentId?: string): StudentProfile | null {
     ensureMigrated();
     const resolvedId = studentId ? sanitizeStudentIdToken(studentId) : getActiveStudentIdInternal();
@@ -1000,13 +1015,125 @@ export const storageService = {
     const registry = readProfilesRegistry();
 
     // If an active student is creating a profile for the first time without an existing registry entry,
-    // adopt pre-onboarding learning progress ONLY if the current active workspace has no saved profile yet.
+    // adopt and merge pre-onboarding learning progress cleanly so no records are disconnected.
     const previousActiveHadProfile = Boolean(registry[currentActiveId]);
     if (!previousActiveHadProfile && sanitized.id !== currentActiveId) {
       const preOnboardingBucket = readBucketRaw(currentActiveId);
-      if (preOnboardingBucket && !readBucketRaw(sanitized.id)) {
-        writeBucketVerified(sanitized.id, { ...preOnboardingBucket, studentId: sanitized.id });
-        safeRemoveRaw(getBucketKey(currentActiveId));
+      if (preOnboardingBucket) {
+        const existingTargetBucket = readBucketRaw(sanitized.id) || createEmptyBucket(sanitized.id);
+        const mergedBucket: StudentDataBucketV2 = {
+          ...existingTargetBucket,
+          ...preOnboardingBucket,
+          studentId: sanitized.id,
+          updatedAt: new Date().toISOString(),
+          assessments: [
+            ...existingTargetBucket.assessments,
+            ...preOnboardingBucket.assessments.map((a) => ({ ...a, studentId: sanitized.id }))
+          ].filter((v, i, arr) => arr.findIndex((t) => t.id === v.id) === i),
+          degreeDiplomaResults: [
+            ...existingTargetBucket.degreeDiplomaResults,
+            ...preOnboardingBucket.degreeDiplomaResults.map((d) => ({ ...d, studentId: sanitized.id }))
+          ].filter((v, i, arr) => arr.findIndex((t) => t.id === v.id) === i),
+          aptitudeAttempts: [
+            ...existingTargetBucket.aptitudeAttempts,
+            ...preOnboardingBucket.aptitudeAttempts.map((a) => ({ ...a, studentId: sanitized.id }))
+          ].filter((v, i, arr) => arr.findIndex((t) => t.id === v.id) === i),
+          weeklyQuizResults: [
+            ...existingTargetBucket.weeklyQuizResults,
+            ...preOnboardingBucket.weeklyQuizResults.map((w) => ({ ...w, studentId: sanitized.id }))
+          ].filter(
+            (v, i, arr) =>
+              arr.findIndex(
+                (t) =>
+                  (t.attemptId && t.attemptId === v.attemptId) ||
+                  (t.quizId === v.quizId && t.completedAt === v.completedAt)
+              ) === i
+          ),
+          academicMilestones: [
+            ...existingTargetBucket.academicMilestones,
+            ...preOnboardingBucket.academicMilestones.map((m) => ({ ...m, studentId: sanitized.id }))
+          ].filter((v, i, arr) => arr.findIndex((t) => t.id === v.id) === i),
+          aiReadinessAttempts: [
+            ...existingTargetBucket.aiReadinessAttempts,
+            ...preOnboardingBucket.aiReadinessAttempts.map((a) => ({ ...a, studentId: sanitized.id }))
+          ].filter((v, i, arr) => arr.findIndex((t) => t.id === v.id) === i),
+          skillGaps: (preOnboardingBucket.skillGaps.length > 0
+            ? preOnboardingBucket.skillGaps
+            : existingTargetBucket.skillGaps
+          ).map((s) => ({ ...s, studentId: sanitized.id })),
+          mentorReviews: (preOnboardingBucket.mentorReviews.length > 0
+            ? preOnboardingBucket.mentorReviews
+            : existingTargetBucket.mentorReviews
+          ).map((m) => ({ ...m, reviewedStudentId: sanitized.id })),
+          reflections: (preOnboardingBucket.reflections.length > 0
+            ? preOnboardingBucket.reflections
+            : existingTargetBucket.reflections
+          ).map((r) => ({ ...r, studentId: sanitized.id })),
+          studyPlanSlots: (preOnboardingBucket.studyPlanSlots.length > 0
+            ? preOnboardingBucket.studyPlanSlots
+            : existingTargetBucket.studyPlanSlots
+          ).map((s) => ({ ...s, studentId: sanitized.id })),
+          smartNotes: (preOnboardingBucket.smartNotes.length > 0
+            ? preOnboardingBucket.smartNotes
+            : existingTargetBucket.smartNotes
+          ).map((n) => ({ ...n, studentId: sanitized.id })),
+          bookmarks: (preOnboardingBucket.bookmarks.length > 0
+            ? preOnboardingBucket.bookmarks
+            : existingTargetBucket.bookmarks
+          ).map((b) => ({ ...b, studentId: sanitized.id })),
+          careerInterest: preOnboardingBucket.careerInterest
+            ? { ...preOnboardingBucket.careerInterest, studentId: sanitized.id }
+            : existingTargetBucket.careerInterest,
+          roadmap: preOnboardingBucket.roadmap
+            ? { ...preOnboardingBucket.roadmap, studentId: sanitized.id }
+            : existingTargetBucket.roadmap,
+          handsOnProjectsProgress: {
+            ...existingTargetBucket.handsOnProjectsProgress,
+            ...preOnboardingBucket.handsOnProjectsProgress
+          },
+          additionalSkillsProgress: {
+            completedLessons: {
+              ...existingTargetBucket.additionalSkillsProgress?.completedLessons,
+              ...preOnboardingBucket.additionalSkillsProgress?.completedLessons
+            },
+            lessonQuizStates: {
+              ...existingTargetBucket.additionalSkillsProgress?.lessonQuizStates,
+              ...preOnboardingBucket.additionalSkillsProgress?.lessonQuizStates
+            },
+            courseFinalQuizStates: {
+              ...existingTargetBucket.additionalSkillsProgress?.courseFinalQuizStates,
+              ...preOnboardingBucket.additionalSkillsProgress?.courseFinalQuizStates
+            },
+            bookmarkedLessons: {
+              ...existingTargetBucket.additionalSkillsProgress?.bookmarkedLessons,
+              ...preOnboardingBucket.additionalSkillsProgress?.bookmarkedLessons
+            },
+            lastOpenedCourseId:
+              preOnboardingBucket.additionalSkillsProgress?.lastOpenedCourseId ||
+              existingTargetBucket.additionalSkillsProgress?.lastOpenedCourseId,
+            lastOpenedLessonId:
+              preOnboardingBucket.additionalSkillsProgress?.lastOpenedLessonId ||
+              existingTargetBucket.additionalSkillsProgress?.lastOpenedLessonId
+          },
+          chatState: preOnboardingBucket.chatState || existingTargetBucket.chatState,
+          studyPlanet: preOnboardingBucket.studyPlanet || existingTargetBucket.studyPlanet,
+          cvFileName: preOnboardingBucket.cvFileName || existingTargetBucket.cvFileName,
+          cvSkills: Array.from(
+            new Set([...(existingTargetBucket.cvSkills || []), ...(preOnboardingBucket.cvSkills || [])])
+          ),
+          mpcLearning: preOnboardingBucket.mpcLearning || existingTargetBucket.mpcLearning,
+          playerAvatar: preOnboardingBucket.playerAvatar || existingTargetBucket.playerAvatar,
+          gameProgress: preOnboardingBucket.gameProgress || existingTargetBucket.gameProgress,
+          academicCalendarConfig:
+            preOnboardingBucket.academicCalendarConfig || existingTargetBucket.academicCalendarConfig
+        };
+
+        const writeRes = writeBucketVerified(sanitized.id, mergedBucket);
+        if (writeRes.ok) {
+          safeRemoveRaw(getBucketKey(currentActiveId));
+          // Migrate server-side records asynchronously
+          this.migrateServerStudentData(currentActiveId, sanitized.id).catch(() => {});
+        }
       }
     }
 
@@ -1172,7 +1299,9 @@ export const storageService = {
 
   getAptitudeAttempts(studentId?: string): AptitudeTestAttempt[] {
     const resolvedId = resolveTargetStudentId(studentId);
-    return readBucket(resolvedId).aptitudeAttempts.filter((a) => !a.studentId || a.studentId === resolvedId);
+    return readBucket(resolvedId).aptitudeAttempts.map((a) =>
+      !a.studentId || a.studentId === resolvedId ? { ...a, studentId: resolvedId } : a
+    );
   },
 
   saveAptitudeAttempt(attempt: AptitudeTestAttempt): StorageWriteResult {
@@ -1400,7 +1529,7 @@ export const storageService = {
     const resolvedId = resolveTargetStudentId(studentId);
     const list = readBucket(resolvedId).weeklyQuizResults;
     return [...list]
-      .filter((a) => !a.studentId || a.studentId === resolvedId)
+      .map((a) => (!a.studentId || a.studentId === resolvedId ? { ...a, studentId: resolvedId } : a))
       .sort((a, b) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime());
   },
 
@@ -1450,7 +1579,9 @@ export const storageService = {
     const resolvedId = resolveTargetStudentId(studentId);
     if (!resolvedId) return this.getWeeklyQuizAttempts();
     try {
-      const res = await fetch(`/api/weekly-quiz/attempts?studentId=${encodeURIComponent(resolvedId)}`);
+      const res = await fetch(`/api/weekly-quiz/attempts?studentId=${encodeURIComponent(resolvedId)}`, {
+        credentials: 'same-origin'
+      });
       if (!res.ok) return this.getWeeklyQuizAttempts(resolvedId);
       const data = await res.json();
       const serverAttempts: WeeklyQuizAttemptResult[] = Array.isArray(data?.attempts) ? data.attempts : [];
@@ -1464,6 +1595,7 @@ export const storageService = {
     try {
       await fetch('/api/weekly-quiz/attempts', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ attempt })
       });
@@ -1568,33 +1700,12 @@ export const storageService = {
     }));
   },
 
-  // Scoped Game Avatar & Progress
-  getPlayerAvatar(studentId?: string): any | null {
-    return readBucket(studentId).playerAvatar;
-  },
-
-  savePlayerAvatar(avatar: any, studentId?: string): StorageWriteResult {
-    return updateBucket(studentId, (bucket) => ({
-      ...bucket,
-      playerAvatar: avatar
-    }));
-  },
-
-  getGameProgress(studentId?: string): any | null {
-    return readBucket(studentId).gameProgress;
-  },
-
-  saveGameProgress(progress: any, studentId?: string): StorageWriteResult {
-    return updateBucket(studentId, (bucket) => ({
-      ...bucket,
-      gameProgress: progress
-    }));
-  },
-
   // Scoped Academic Progression Milestones & Calendar Config
   getAcademicMilestones(studentId?: string): any[] {
     const resolvedId = resolveTargetStudentId(studentId);
-    return readBucket(resolvedId).academicMilestones.filter((m: any) => !m.studentId || m.studentId === resolvedId);
+    return readBucket(resolvedId).academicMilestones.map((m: any) =>
+      !m.studentId || m.studentId === resolvedId ? { ...m, studentId: resolvedId } : m
+    );
   },
 
   saveAcademicMilestone(milestone: any, studentId?: string): StorageWriteResult {
@@ -1638,7 +1749,9 @@ export const storageService = {
   }> {
     const studentId = this.getOrCreateStudentClientId();
     try {
-      const res = await fetch(`/api/projects/submissions?studentId=${encodeURIComponent(studentId)}`);
+      const res = await fetch(`/api/projects/submissions?studentId=${encodeURIComponent(studentId)}`, {
+        credentials: 'same-origin'
+      });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
         return {
@@ -1686,6 +1799,7 @@ export const storageService = {
     try {
       const res = await fetch('/api/projects/submissions', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           studentId,
@@ -2231,11 +2345,37 @@ export const storageService = {
     return writeBucketVerified(resolvedId, createEmptyBucket(resolvedId));
   },
 
-  async deleteServerStudentData(studentId?: string): Promise<{ ok: boolean; error?: string }> {
+  async migrateServerStudentData(
+    fromStudentId: string,
+    toStudentId: string
+  ): Promise<{ ok: boolean; migratedRecords?: number }> {
+    const cleanFrom = sanitizeStudentIdToken(fromStudentId);
+    const cleanTo = sanitizeStudentIdToken(toStudentId);
+    if (!cleanFrom || !cleanTo || cleanFrom === cleanTo) return { ok: true, migratedRecords: 0 };
+    try {
+      const res = await fetch('/api/student-data/migrate', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fromStudentId: cleanFrom, toStudentId: cleanTo })
+      });
+      if (!res.ok) {
+        return { ok: false };
+      }
+      const data = await res.json().catch(() => ({}));
+      return { ok: true, migratedRecords: data?.migratedRecords || 0 };
+    } catch {
+      return { ok: false };
+    }
+  },
+
+  async deleteServerStudentData(studentId?: string, includeByok = false): Promise<{ ok: boolean; error?: string }> {
     const resolvedId = resolveTargetStudentId(studentId);
     try {
-      const res = await fetch(`/api/student-data?studentId=${encodeURIComponent(resolvedId)}`, {
-        method: 'DELETE'
+      const suffix = includeByok ? '&includeByok=true' : '';
+      const res = await fetch(`/api/student-data?studentId=${encodeURIComponent(resolvedId)}${suffix}`, {
+        method: 'DELETE',
+        credentials: 'same-origin'
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -2255,7 +2395,9 @@ export const storageService = {
   }> {
     const resolvedId = resolveTargetStudentId(studentId);
     try {
-      const res = await fetch(`/api/student-data/summary?studentId=${encodeURIComponent(resolvedId)}`);
+      const res = await fetch(`/api/student-data/summary?studentId=${encodeURIComponent(resolvedId)}`, {
+        credentials: 'same-origin'
+      });
       if (!res.ok) {
         return { ok: false, aptitudeAttemptsCount: 0, weeklyQuizAttemptsCount: 0, projectSubmissionsCount: 0 };
       }

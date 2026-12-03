@@ -199,10 +199,17 @@ function normalizeGoalsList(rawGoals: any[] | null | undefined): StudyGoalHabit[
   });
 }
 
-export const StudyPlanetPlanner: React.FC<{ studentId?: string }> = ({ studentId }) => {
+export const StudyPlanetPlanner: React.FC<{
+  studentId?: string;
+  onProfileUpdated?: () => void;
+  onOpenApiSettings?: () => void;
+}> = ({ studentId, onProfileUpdated, onOpenApiSettings }) => {
   const activeStudentId = studentId || storageService.getActiveStudentId();
   const loadedStudentRef = useRef<string>(activeStudentId);
   const initialStored = storageService.getStudyPlanetState(activeStudentId);
+  const [studentProfile, setStudentProfile] = useState(() =>
+    storageService.getProfile(activeStudentId)
+  );
 
   // Navigation inside Study Planet
   const [activeSubTab, setActiveSubTab] = useState<
@@ -219,9 +226,9 @@ export const StudyPlanetPlanner: React.FC<{ studentId?: string }> = ({ studentId
     | 'exam-planner'
   >('dashboard');
 
-  // Editable Academic Year & Semester
-  const [academicYear, setAcademicYear] = useState('2025–2026');
-  const [semester, setSemester] = useState('Semester II');
+  // Editable Academic Year & Semester (synced from student's actual saved profile when available)
+  const [academicYear, setAcademicYear] = useState(() => studentProfile?.academicYear || '2025–2026');
+  const [semester, setSemester] = useState(() => studentProfile?.semester || 'Semester II');
   const [isEditingHeader, setIsEditingHeader] = useState(false);
 
   // Persistent State (Starts empty with NO hardcoded sample data as requested)
@@ -301,6 +308,10 @@ export const StudyPlanetPlanner: React.FC<{ studentId?: string }> = ({ studentId
     setCompletedPomodoroCount(
       typeof saved?.completedPomodoroCount === 'number' ? saved.completedPomodoroCount : 0
     );
+    const nextProf = storageService.getProfile(activeStudentId);
+    setStudentProfile(nextProf);
+    if (nextProf?.academicYear) setAcademicYear(nextProf.academicYear);
+    if (nextProf?.semester) setSemester(nextProf.semester);
     loadedStudentRef.current = activeStudentId;
   }, [activeStudentId]);
 
@@ -2495,8 +2506,35 @@ export const StudyPlanetPlanner: React.FC<{ studentId?: string }> = ({ studentId
         {/* ========================================================== */}
         {activeSubTab === 'exam-planner' && (
           <ExamCountdownPlannerSection
+            key={activeStudentId}
             planState={examCountdownPlan}
             onChangePlanState={setExamCountdownPlan}
+            studentProfile={studentProfile}
+            studentSyllabi={storageService.getStudentSyllabi(activeStudentId)}
+            studentDegreeSubjects={storageService.getStudentDegreeSubjects(activeStudentId)}
+            plannerCourses={courses}
+            examAssignments={assignments.filter((a) => a.type === 'Exam')}
+            onOpenApiSettings={onOpenApiSettings}
+            onSaveAcademicPreferences={(prefs) => {
+              if (!studentProfile) return;
+              const updatedProfile = {
+                ...studentProfile,
+                secondLanguage:
+                  prefs.secondLanguage !== undefined
+                    ? prefs.secondLanguage
+                    : studentProfile.secondLanguage,
+                selectedElectives:
+                  prefs.selectedElectives !== undefined
+                    ? prefs.selectedElectives
+                    : studentProfile.selectedElectives,
+                collegeName:
+                  prefs.collegeName !== undefined ? prefs.collegeName : studentProfile.collegeName,
+                updatedAt: new Date().toISOString(),
+              };
+              storageService.saveProfile(updatedProfile);
+              setStudentProfile(updatedProfile);
+              onProfileUpdated?.();
+            }}
           />
         )}
 

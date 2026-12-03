@@ -7,10 +7,12 @@ import {
   Sparkles, ChevronLeft, ChevronRight, AlertCircle, FileText,
   User, StopCircle, Globe, ShieldCheck, Paperclip, ExternalLink,
   CheckCircle2, Loader2, Calendar, Scale, Square, ChevronDown, ChevronUp,
-  GraduationCap, Newspaper, BookOpen
+  GraduationCap, Newspaper, BookOpen, KeyRound
 } from 'lucide-react';
 import { StudentProfile, AssessmentResult } from '../types';
 import { storageService } from '../services/storageService';
+import { ByokSetupPrompt } from './ByokSetupPrompt';
+import { extractAiErrorInfo, messageIndicatesApiSetup } from '../utils/byokUi';
 
 export type AgentMode = 'student_mentor' | 'news_research';
 
@@ -90,6 +92,7 @@ export interface ChatSession {
 interface AIChatViewProps {
   profile: StudentProfile | null;
   assessmentResults?: AssessmentResult[];
+  onOpenApiSettings?: () => void;
 }
 
 const createFreshChatSession = (agentType: AgentMode = 'student_mentor'): ChatSession => ({
@@ -174,7 +177,8 @@ const RESEARCH_SUGGESTIONS = [
 
 export const AIChatView: React.FC<AIChatViewProps> = ({
   profile,
-  assessmentResults = []
+  assessmentResults = [],
+  onOpenApiSettings
 }) => {
   const activeStudentId = storageService.getOrCreateStudentId(profile);
   const loadedStudentIdRef = useRef<string>(activeStudentId);
@@ -312,6 +316,16 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
       textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
     }
   }, [inputMessage]);
+
+  // Attach live camera stream to video element once modal & stream are ready
+  useEffect(() => {
+    if (isCameraModalOpen && cameraStream && videoRef.current) {
+      if (videoRef.current.srcObject !== cameraStream) {
+        videoRef.current.srcObject = cameraStream;
+      }
+      void videoRef.current.play().catch(() => {});
+    }
+  }, [isCameraModalOpen, cameraStream]);
 
   // Close webcam stream on unmount or modal close
   useEffect(() => {
@@ -483,7 +497,11 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
     setCameraError(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' }
+        video: {
+          facingMode: 'environment',
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
       });
       setCameraStream(stream);
       if (videoRef.current) {
@@ -493,7 +511,9 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
       console.warn('Camera access error:', err);
       try {
         // Fallback to default user camera
-        const fallbackStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        const fallbackStream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+        });
         setCameraStream(fallbackStream);
         if (videoRef.current) {
           videoRef.current.srcObject = fallbackStream;
@@ -507,13 +527,14 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
   const handleCapturePhoto = () => {
     if (!videoRef.current) return;
     const video = videoRef.current;
+    if (!video.videoWidth || !video.videoHeight) return;
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 640;
-    canvas.height = video.videoHeight || 480;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
     const ctx = canvas.getContext('2d');
     if (ctx) {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.94);
       setAttachedFile({
         data: dataUrl,
         mimeType: 'image/jpeg',
@@ -527,6 +548,66 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
       setCameraStream(null);
     }
     setIsCameraModalOpen(false);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const clipboardData = e.clipboardData;
+    if (!clipboardData) return;
+
+    let pastedImageFile: File | null = null;
+    if (clipboardData.items) {
+      for (let i = 0; i < clipboardData.items.length; i++) {
+        const item = clipboardData.items[i];
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          pastedImageFile = item.getAsFile();
+          if (pastedImageFile) break;
+        }
+      }
+    }
+    if (!pastedImageFile && clipboardData.files) {
+      for (let i = 0; i < clipboardData.files.length; i++) {
+        const f = clipboardData.files[i];
+        if (f.type.startsWith('image/')) {
+          pastedImageFile = f;
+          break;
+        }
+      }
+    }
+
+    if (!pastedImageFile) return;
+
+    const plainText = clipboardData.getData('text/plain');
+    if (!plainText) {
+      e.preventDefault();
+    }
+
+    setErrorBanner(null);
+    const maxBytes = 8 * 1024 * 1024;
+    if (pastedImageFile.size > maxBytes) {
+      setErrorBanner('Pasted image is too large. Please use an image under 8 MB.');
+      return;
+    }
+
+    const mime = pastedImageFile.type || 'image/png';
+    const ext = mime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+    const fileName =
+      pastedImageFile.name && pastedImageFile.name !== 'image.png'
+        ? pastedImageFile.name
+        : `pasted_image_${Date.now()}.${ext}`;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result as string;
+      if (result) {
+        setAttachedFile({
+          data: result,
+          mimeType: mime,
+          fileName,
+          kind: 'image',
+        });
+      }
+    };
+    reader.readAsDataURL(pastedImageFile);
   };
 
   // -------------------------------------------------------------
@@ -723,7 +804,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
     storageService.getSafeAiStudentContext(profile, assessmentResults);
 
   const serializeMessagesForApi = (msgs: ChatMessage[]) => {
-    const clean = msgs.filter(m => !m.isError);
+    const clean = msgs.filter(m => !m.isError).slice(-12);
     const lastIdx = clean.length - 1;
     return clean.map((m, idx) => ({
       role: m.role,
@@ -778,6 +859,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
 
     const response = await fetch('/api/chat/stream', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
@@ -800,10 +882,15 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
       if (response.status === 429 || data.isQuotaExceeded) {
         throw new Error(
           data.error ||
-            'Gemini API project quota or rate limit reached right now. Both the Student AI Mentor and News & Research Agent share the same project API key and quota. Please wait a few seconds and click Retry, or check Settings > Secrets.'
+            'Your connected Gemini API key reached its quota or rate limit. Please wait a few seconds and click Retry, or check your Google AI Studio quota in Account Settings → API Configuration.'
         );
       }
-      throw new Error(data.error || 'Failed to connect to the AI Agent.');
+      const parsed = extractAiErrorInfo(
+        response.status,
+        data,
+        'Failed to connect to the AI Agent.'
+      );
+      throw new Error(parsed.message);
     }
 
     const reader = response.body.getReader();
@@ -1376,14 +1463,27 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
           </div>
         </header>
 
+        {/* Pre-flight BYOK Notice when student has not yet connected their Gemini key */}
+        <ByokSetupPrompt onOpenApiSettings={onOpenApiSettings} className="m-3 mb-0 shrink-0" />
+
         {/* Error Notification Banner */}
         {errorBanner && (
-          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 flex items-center justify-between text-xs text-amber-900 shrink-0">
-            <div className="flex items-center gap-2">
+          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
               <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
               <span>{errorBanner}</span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
+              {onOpenApiSettings && messageIndicatesApiSetup(errorBanner) && (
+                <button
+                  type="button"
+                  onClick={onOpenApiSettings}
+                  className="px-2.5 py-1 rounded-md bg-[#722F45] hover:bg-[#5C2436] text-white font-bold text-[11px] shadow-xs cursor-pointer flex items-center gap-1"
+                >
+                  <KeyRound className="w-3 h-3" />
+                  <span>API Configuration</span>
+                </button>
+              )}
               <button
                 onClick={handleRegenerate}
                 className="px-2.5 py-1 rounded-md bg-amber-700 hover:bg-amber-800 text-white font-bold text-[11px] shadow-xs cursor-pointer flex items-center gap-1"
@@ -1557,7 +1657,11 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
 
                     {/* Message Bubble Content */}
                     <div
-                      className={`max-w-[88%] sm:max-w-[78%] min-w-0 overflow-hidden break-words rounded-2xl p-3.5 sm:p-5 text-sm leading-relaxed ${
+                      className={`${
+                        (msg.attachment?.kind === 'image' && msg.attachment?.data) || msg.image?.data
+                          ? 'max-w-[92%] sm:max-w-[82%]'
+                          : 'max-w-[88%] sm:max-w-[78%]'
+                      } min-w-0 overflow-hidden break-words rounded-2xl p-3.5 sm:p-5 text-sm leading-relaxed ${
                         isUser
                           ? 'bg-[#722F45] text-white rounded-tr-xs shadow-xs'
                           : 'bg-[#FAF6F0] text-[#2D2226] border border-[#E8D5C4] rounded-tl-xs shadow-2xs'
@@ -1595,14 +1699,20 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
                         const imgName = att?.fileName || legacyImg?.fileName;
                         if (!imgSrc) return null;
                         return (
-                          <div className="mb-3">
-                            <img
-                              src={imgSrc}
-                              alt="Uploaded attachment"
-                              className="max-h-64 rounded-xl border border-white/20 object-contain shadow-xs bg-black/10"
-                            />
+                          <div className="mb-3 w-full">
+                            <div
+                              className={`w-full max-w-full sm:max-w-lg rounded-xl overflow-hidden border ${
+                                isUser ? 'border-white/25 bg-black/15' : 'border-[#D5A3AE]/50 bg-white'
+                              }`}
+                            >
+                              <img
+                                src={imgSrc}
+                                alt={imgName || 'Uploaded attachment'}
+                                className="w-full h-auto max-h-[70vh] object-contain block"
+                              />
+                            </div>
                             {imgName && (
-                              <p className={`text-[10px] mt-1 ${isUser ? 'text-white/70' : 'text-[#6C555C]'}`}>
+                              <p className={`text-[11px] mt-1.5 ${isUser ? 'text-white/80' : 'text-[#6C555C]'}`}>
                                 {imgName}
                               </p>
                             )}
@@ -2026,32 +2136,57 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
         <footer className="p-3 sm:p-4 bg-white border-t border-[#E8D5C4] shrink-0">
           <div className="max-w-3xl mx-auto space-y-2">
             
-            {/* Attached File Preview Chip & Quick CV/Document Prompts */}
+            {/* Attached File Preview Card & Quick CV/Document Prompts */}
             {attachedFile && (
               <div className="space-y-2">
-                <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-[#FAF6F0] border border-[#D5A3AE]/70 w-fit max-w-full text-xs text-[#722F45]">
-                  {attachedFile.kind === 'image' && attachedFile.data ? (
-                    <img
-                      src={attachedFile.data}
-                      alt="Attachment preview"
-                      className="w-7 h-7 rounded-md object-cover border border-[#D5A3AE]"
-                    />
-                  ) : (
+                {attachedFile.kind === 'image' && attachedFile.data ? (
+                  <div className="rounded-2xl bg-[#FAF6F0] border border-[#D5A3AE]/80 p-2.5 sm:p-3 w-full sm:w-fit max-w-full shadow-2xs space-y-2">
+                    <div className="flex items-center justify-between gap-3 text-xs text-[#722F45]">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="truncate max-w-[180px] sm:max-w-[260px] font-semibold">
+                          {attachedFile.fileName}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full shrink-0">
+                          <ShieldCheck className="w-3 h-3" />
+                          <span>Privacy Protected</span>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setAttachedFile(null)}
+                        className="p-1 rounded-full hover:bg-[#E8D5C4] text-[#722F45] cursor-pointer shrink-0"
+                        title="Remove image"
+                        aria-label="Remove image"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="w-full sm:max-w-md rounded-xl overflow-hidden bg-white border border-[#E8D5C4]">
+                      <img
+                        src={attachedFile.data}
+                        alt={attachedFile.fileName || 'Attachment preview'}
+                        className="w-full h-auto max-h-[42vh] object-contain block"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-[#FAF6F0] border border-[#D5A3AE]/70 w-fit max-w-full text-xs text-[#722F45]">
                     <FileText className="w-4 h-4 text-[#722F45] shrink-0" />
-                  )}
-                  <span className="truncate max-w-[200px] font-semibold">{attachedFile.fileName}</span>
-                  <span className="inline-flex items-center gap-1 text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                    <ShieldCheck className="w-3 h-3" />
-                    <span>Privacy Protected</span>
-                  </span>
-                  <button
-                    onClick={() => setAttachedFile(null)}
-                    className="p-1 rounded-full hover:bg-[#E8D5C4] text-[#722F45] cursor-pointer"
-                    title="Remove attachment"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                    <span className="truncate max-w-[200px] font-semibold">{attachedFile.fileName}</span>
+                    <span className="inline-flex items-center gap-1 text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                      <ShieldCheck className="w-3 h-3" />
+                      <span>Privacy Protected</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachedFile(null)}
+                      className="p-1 rounded-full hover:bg-[#E8D5C4] text-[#722F45] cursor-pointer"
+                      title="Remove attachment"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
 
                 {(attachedFile.kind === 'pdf' || attachedFile.kind === 'docx' || attachedFile.kind === 'text') && (
                   <div className="flex flex-wrap gap-1.5">
@@ -2129,6 +2264,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
                 rows={1}
                 value={inputMessage}
                 onChange={(e) => setInputMessage(e.target.value)}
+                onPaste={handlePaste}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -2138,7 +2274,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
                 placeholder={
                   isListening
                     ? 'Listening... speak now'
-                    : 'Ask anything, search current news, request a study plan, or upload PDF/DOCX/Image...'
+                    : 'Ask anything, paste an image, request a study plan, or upload PDF/DOCX/Image...'
                 }
                 className="flex-1 bg-transparent border-0 focus:ring-0 focus:outline-hidden resize-none py-2 text-sm text-[#2D2226] placeholder-[#8C7078] max-h-44"
               />
@@ -2184,22 +2320,24 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
       {/* WEBCAM CAMERA MODAL                                       */}
       {/* --------------------------------------------------------- */}
       {isCameraModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-[#D5A3AE]">
-            <div className="p-4 border-b border-[#E8D5C4] flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
+          <div className="bg-white rounded-3xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-[#D5A3AE]">
+            <div className="p-4 border-b border-[#E8D5C4] flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <Camera className="w-5 h-5 text-[#722F45]" />
                 <h3 className="font-bold text-sm text-[#722F45]">Take Photo with Webcam</h3>
               </div>
               <button
+                type="button"
                 onClick={() => setIsCameraModalOpen(false)}
-                className="p-1 rounded-lg text-[#6C555C] hover:text-[#722F45]"
+                className="p-1.5 rounded-lg text-[#6C555C] hover:text-[#722F45] cursor-pointer"
+                aria-label="Close webcam"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-4 space-y-4">
+            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto">
               {cameraError ? (
                 <div className="p-6 rounded-2xl bg-amber-50 border border-amber-200 text-center space-y-4">
                   <AlertCircle className="w-10 h-10 text-amber-600 mx-auto" />
@@ -2219,22 +2357,22 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
                   </button>
                 </div>
               ) : (
-                <div className="relative rounded-2xl overflow-hidden bg-black aspect-video flex items-center justify-center">
+                <div className="relative w-full rounded-2xl overflow-hidden bg-black/95 border border-[#E8D5C4] flex items-center justify-center">
                   <video
                     ref={videoRef}
                     autoPlay
                     playsInline
                     muted
-                    className="w-full h-full object-cover"
+                    className="w-full h-auto max-h-[65vh] object-contain"
                   />
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="flex items-center justify-end gap-2 pt-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => setIsCameraModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-[#D5A3AE] text-xs font-semibold text-[#722F45] hover:bg-[#FAF6F0]"
+                  className="px-4 py-2 rounded-xl border border-[#D5A3AE] text-xs font-semibold text-[#722F45] hover:bg-[#FAF6F0] cursor-pointer"
                 >
                   Close
                 </button>

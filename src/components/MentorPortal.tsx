@@ -2,17 +2,20 @@ import React, { useState, useRef, useEffect } from 'react';
 import { 
   Bot, UserCheck, MessageSquare, Send, Sparkles, HelpCircle, 
   CheckCircle2, Award, BookOpen, AlertCircle, ShieldCheck, 
-  Lightbulb, RefreshCw, Star, ArrowRight, User
+  Lightbulb, RefreshCw, Star, ArrowRight, User, KeyRound
 } from 'lucide-react';
 import { StudentProfile, AssessmentResult, MentorMessage, MentorReview } from '../types';
 import { storageService } from '../services/storageService';
 import { MentorChatMode, resolveMentorResponseMode } from '../utils/mentorIntent';
+import { ByokSetupPrompt } from './ByokSetupPrompt';
+import { extractAiErrorInfo, messageIndicatesApiSetup } from '../utils/byokUi';
 
 interface MentorPortalProps {
   profile: StudentProfile | null;
   assessmentResults: AssessmentResult[];
   onExploreCourses: () => void;
   onOpenRoadmap: () => void;
+  onOpenApiSettings?: () => void;
 }
 
 const DEFAULT_MESSAGES: MentorMessage[] = [
@@ -38,7 +41,8 @@ export const MentorPortal: React.FC<MentorPortalProps> = ({
   profile,
   assessmentResults,
   onExploreCourses,
-  onOpenRoadmap
+  onOpenRoadmap,
+  onOpenApiSettings
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'ai_mentor' | 'human_review'>('ai_mentor');
 
@@ -112,6 +116,7 @@ export const MentorPortal: React.FC<MentorPortalProps> = ({
       const safeCtx = storageService.getSafeAiStudentContext(profile, assessmentResults);
       const response = await fetch('/api/mentor', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           userQuestion: trimmed,
@@ -134,10 +139,12 @@ export const MentorPortal: React.FC<MentorPortalProps> = ({
 
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data?.reply) {
-        const msg =
-          data?.error ||
-          'Unable to get a response from the AI Study Mentor right now. Please try again.';
-        setChatError(msg);
+        const parsed = extractAiErrorInfo(
+          response.status,
+          data,
+          'Unable to get a response from the AI Study Mentor right now. Please try again.'
+        );
+        setChatError(parsed.message);
         return;
       }
 
@@ -288,6 +295,8 @@ export const MentorPortal: React.FC<MentorPortalProps> = ({
               </div>
             </div>
 
+            <ByokSetupPrompt onOpenApiSettings={onOpenApiSettings} />
+
             {/* Student Context Card */}
             <div className="p-4 rounded-xl bg-[#FAF4EE] border border-[#D5A3AE]/40 text-xs text-[#6C555C]">
               <p className="font-bold text-[#722F45] mb-1">Your Current Profile</p>
@@ -417,9 +426,21 @@ export const MentorPortal: React.FC<MentorPortalProps> = ({
               )}
 
               {chatError && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
-                  <span>{chatError}</span>
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                    <span>{chatError}</span>
+                  </div>
+                  {onOpenApiSettings && messageIndicatesApiSetup(chatError) && (
+                    <button
+                      type="button"
+                      onClick={onOpenApiSettings}
+                      className="px-3 py-1.5 rounded-lg bg-[#722F45] hover:bg-[#5C2436] text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer self-start sm:self-center"
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      <span>Open API Configuration</span>
+                    </button>
+                  )}
                 </div>
               )}
 

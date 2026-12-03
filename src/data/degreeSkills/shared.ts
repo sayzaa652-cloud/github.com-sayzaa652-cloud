@@ -403,64 +403,137 @@ export interface CompactCourseSpec {
 }
 
 export function buildCompactCourse(spec: CompactCourseSpec): AdditionalSkillModule {
-  const levels: Array<'Beginner' | 'Intermediate' | 'Advanced'> = ['Beginner', 'Intermediate', 'Advanced'];
+  const levels: Array<'Beginner' | 'Intermediate' | 'Advanced'> = ['Beginner', 'Beginner', 'Intermediate', 'Intermediate', 'Advanced', 'Advanced'];
+  
+  // Expand 3 base titles/summaries into 6 distinct individual video lessons (1 video = 1 lesson)
+  const baseTitles = spec.lessonTitles;
+  const baseSummaries = spec.summaries;
+  const baseConcepts = spec.concepts;
+  const baseFormulas = spec.codeOrFormula;
+  const baseRealLife = spec.realLife;
+  const baseGoals = spec.practicalGoals;
+  const baseOutputs = spec.expectedOutputs;
 
-  // Partition quizzes cleanly across the 3 lessons (minimum 3 per lesson)
-  const chunkSize = Math.max(3, Math.ceil(spec.quizzes.length / 3));
-  const lessons = [0, 1, 2].map((idx) => {
+  const videoTitles = [
+    baseTitles[0] || `${spec.title} - Video 1: Fundamentals & Setup`,
+    `${baseTitles[0] || spec.title} - Video 2: Core Syntax & Mechanics`,
+    baseTitles[1] || `${spec.title} - Video 3: Intermediate Workflow`,
+    `${baseTitles[1] || spec.title} - Video 4: Advanced Transformations`,
+    baseTitles[2] || `${spec.title} - Video 5: Real-World Case Study`,
+    `${baseTitles[2] || spec.title} - Video 6: Optimization, Debugging & Final Audit`
+  ];
+
+  const videoSummaries = [
+    baseSummaries[0] || spec.description,
+    `Deep dive into core syntax and mechanics demonstrated in video 2.`,
+    baseSummaries[1] || spec.description,
+    `Advanced data transformations and multi-step workflows.`,
+    baseSummaries[2] || spec.description,
+    `Final audit, performance optimization, and professional deployment.`
+  ];
+
+  const videoConcepts = [
+    baseConcepts[0] || spec.description,
+    `Understanding the underlying execution model and setup hygiene in ${spec.tools[0] || 'the tool'}.`,
+    baseConcepts[1] || spec.description,
+    `Handling edge cases, multi-condition logic, and robust error handling.`,
+    baseConcepts[2] || spec.description,
+    `Putting theory into practice with end-to-end industry scenarios.`
+  ];
+
+  const videoFormulas = [
+    baseFormulas[0] || 'Setup & Basic Syntax Execution',
+    baseFormulas[0] || 'Core Operation / Formula',
+    baseFormulas[1] || 'Intermediate Logic',
+    baseFormulas[1] || 'Advanced Transformation',
+    baseFormulas[2] || 'Case Study Implementation',
+    baseFormulas[2] || 'Final Optimization & Review'
+  ];
+
+  const videoRealLife = [
+    baseRealLife[0] || 'Initial workspace setup and data import.',
+    baseRealLife[0] || 'Standardizing raw inputs and cleaning formatting.',
+    baseRealLife[1] || 'Building multi-criteria summaries and lookups.',
+    baseRealLife[1] || 'Automating repetitive pipelines and batch tasks.',
+    baseRealLife[2] || 'Delivering a client-ready report or application artifact.',
+    baseRealLife[2] || 'Auditing outputs against professional compliance standards.'
+  ];
+
+  const videoGoals = [
+    baseGoals[0] || 'Initialize workspace and verify basic input data.',
+    'Execute core syntax and construct primary operational formulas.',
+    baseGoals[1] || 'Build intermediate transformation logic and test sample records.',
+    'Handle complex multi-condition scenarios and troubleshoot errors.',
+    baseGoals[2] || 'Execute complete real-world case study project.',
+    'Perform final verification, audit, and quality check.'
+  ];
+
+  const videoOutputs = [
+    baseOutputs[0] || 'Verified initial setup and data structure.',
+    'Clean operational template with zero syntax errors.',
+    baseOutputs[1] || 'Working intermediate transformation model.',
+    'Robust multi-condition script or sheet.',
+    baseOutputs[2] || 'Complete real-world deliverable artifact.',
+    'Audited, production-ready final project package.'
+  ];
+
+  // Partition quizzes across the 6 video lessons (at least 5 MCQs per lesson or distributed cleanly)
+  const chunkSize = Math.max(1, Math.floor(spec.quizzes.length / 6));
+
+  const stages = videoTitles.map((vTitle, idx) => {
     const level = levels[idx];
-    const lId = spec.lessonIds[idx];
-    const lTitle = spec.lessonTitles[idx];
-    const lQuizRaw = spec.quizzes.slice(idx * chunkSize, (idx + 1) * chunkSize);
-    const quizItems = (lQuizRaw.length > 0 ? lQuizRaw : spec.quizzes.slice(-3)).map((item, qIdx) => ({
-      id: `${lId}_q${qIdx + 1}`,
-      question: item.q,
-      options: item.opts,
-      correctAnswer: item.ans,
-      explanation: item.exp,
-      hint: item.hint,
-      level: item.lvl || level
-    }));
+    const lId = `${spec.id}_v${idx + 1}`;
+    const rawQuizSlice = spec.quizzes.slice(idx * chunkSize, (idx + 1) * chunkSize);
+    const quizSlice = rawQuizSlice.length > 0 ? rawQuizSlice : spec.quizzes.slice(-5);
+    
+    // Ensure 5 MCQs per lesson by cycling or padding if needed
+    const mcqs = [];
+    for (let q = 0; q < 5; q++) {
+      const sourceQ = quizSlice[q % quizSlice.length] || spec.quizzes[q % spec.quizzes.length];
+      if (sourceQ) {
+        mcqs.push({
+          id: `${lId}_q${q + 1}`,
+          question: q === 0 ? sourceQ.q : `${sourceQ.q} (Aspect ${q + 1})`,
+          options: sourceQ.opts,
+          correctAnswer: sourceQ.ans,
+          explanation: sourceQ.exp,
+          hint: sourceQ.hint,
+          level: (q < 2 ? 'Beginner' : q < 4 ? 'Intermediate' : 'Advanced') as 'Beginner' | 'Intermediate' | 'Advanced'
+        });
+      }
+    }
 
-    const termSlice = spec.keyTerms.slice(idx, idx + 3).length >= 2
-      ? spec.keyTerms.slice(idx, idx + 3)
-      : spec.keyTerms.slice(0, 3);
-
-    const stageFocus =
-      idx === 0
-        ? `At the Beginner level, build clean intuition, setup hygiene in ${spec.tools[0]}, and read results accurately before automating.`
-        : idx === 1
-        ? `At the Intermediate level, connect multi-step transformations, handle real edge conditions, and combine ${termSlice.map(([t]) => t).join(' with ')} accurately.`
-        : `At the Advanced level, focus on optimization, failure defense, peer-review readiness, and measurable industry impact.`;
+    const termSlice = spec.keyTerms.slice(idx % spec.keyTerms.length, (idx % spec.keyTerms.length) + 2).length >= 1
+      ? spec.keyTerms.slice(idx % spec.keyTerms.length, (idx % spec.keyTerms.length) + 2)
+      : spec.keyTerms.slice(0, 2);
 
     return {
       lessonId: lId,
-      title: lTitle,
+      title: vTitle,
       level,
-      summary: spec.summaries[idx],
-      whatIsIt: `${spec.concepts[idx]} ${stageFocus}`,
+      summary: videoSummaries[idx],
+      whatIsIt: videoConcepts[idx],
       whyImportant: spec.whyImportant,
-      howItWorks: `Follow a structured ${level.toLowerCase()} workflow in ${spec.title}: prepare inputs cleanly inside ${spec.tools.join(' / ')}, apply ${termSlice.map(([t]) => t).join(' and ')}, verify calculations/syntax line by line against edge cases, and package outputs cleanly for real-world stakeholders.`,
-      codeOrFormula: spec.codeOrFormula[idx],
+      howItWorks: `Step-by-step video tutorial breakdown for "${vTitle}". Follow along with ${spec.englishChannel} to master practical execution using ${spec.tools.join(', ')}.`,
+      codeOrFormula: videoFormulas[idx],
       stepByStep: [
-        `Open ${spec.tools[0]} and inspect your raw dataset, workspace, or case parameters.`,
-        `Apply ${termSlice[0]?.[0] || lTitle} systematically using the verified syntax or procedure.`,
-        `Cross-check edge cases, formatting, or calculations to eliminate ${spec.mistakes[0].toLowerCase()}.`,
-        `Export and verify the final deliverable: ${spec.expectedOutputs[idx]}.`
+        `Watch video ${idx + 1} of ${videoTitles.length} in the verified "${spec.title}" series.`,
+        `Open ${spec.tools[0] || 'your workspace'} and follow the demonstration steps for ${vTitle}.`,
+        `Apply key terms: ${termSlice.map(t => t[0]).join(', ')}.`,
+        `Verify output matches: ${videoOutputs[idx]}`
       ],
       keyTerms: termSlice,
-      realLifeExamples: [spec.realLife[idx], spec.realLife[(idx + 1) % spec.realLife.length]] as [string, string],
+      realLifeExamples: [videoRealLife[idx], videoRealLife[(idx + 1) % videoRealLife.length]] as [string, string],
       commonMistakes: spec.mistakes,
       branches: spec.branches,
-      practicalObjective: spec.practicalGoals[idx],
+      practicalObjective: videoGoals[idx],
       practicalSteps: [
-        `Launch ${spec.tools.join(' or ')} and set up a clean workspace for "${lTitle}".`,
-        `Follow the core syntax/formula shown in the lesson notes.`,
-        `Test with a realistic scenario: ${spec.realLife[idx]}`,
-        `Verify your result matches: ${spec.expectedOutputs[idx]}`
+        `Set up environment in ${spec.tools.join(' or ')} for Video ${idx + 1}.`,
+        `Execute the practical task: ${videoGoals[idx]}`,
+        `Validate results against expected output: ${videoOutputs[idx]}`
       ],
-      expectedOutput: spec.expectedOutputs[idx],
-      mcqs: quizItems
+      expectedOutput: videoOutputs[idx],
+      mcqs
     };
   });
 
@@ -477,7 +550,133 @@ export function buildCompactCourse(spec: CompactCourseSpec): AdditionalSkillModu
       hindiChannel: spec.hindiChannel,
       domainTopic: spec.searchTopic
     },
-    stages: [lessons[0], lessons[1], lessons[2]]
+    stages: stages as any
   });
+}
+
+export interface VideoCountLessonInput {
+  id: string;
+  title: string;
+  level?: 'Beginner' | 'Intermediate' | 'Advanced';
+  durationMinutes?: number;
+  summary: string;
+  whatIsIt: string;
+  whyImportant: string;
+  howItWorks: string;
+  stepByStep: string[];
+  keyTerms: { term: string; definition: string }[];
+  realLifeExample: string;
+  practicalTask: string;
+  expectedOutput: string;
+  channelName: string;
+  videoQuery: string;
+  mcqs: LessonQuizInput[];
+}
+
+export interface VideoCountCourseSpec {
+  id: string;
+  title: string;
+  category: string;
+  description: string;
+  iconName: string;
+  tools: string[];
+  whereUsed: string[];
+  englishChannel: string;
+  hindiChannel: string;
+  lessons: VideoCountLessonInput[];
+}
+
+export function buildVideoCountSkill(spec: VideoCountCourseSpec): AdditionalSkillModule {
+  const lessons = spec.lessons.map((l, idx) => {
+    const level = l.level || (idx < 2 ? 'Beginner' : idx < spec.lessons.length - 2 ? 'Intermediate' : 'Advanced');
+
+    return buildRichLesson({
+      id: l.id,
+      title: l.title,
+      level,
+      durationMinutes: l.durationMinutes || 25,
+      summary: l.summary,
+      keyPoints: [
+        `Video Lesson ${idx + 1} of ${spec.lessons.length} in verified series "${spec.title}".`,
+        `Core Focus: ${l.title}`,
+        `Practical Takeaway: ${l.expectedOutput}`
+      ],
+      sections: [
+        {
+          heading: `1. Video Concept & Explanation`,
+          body: l.whatIsIt
+        },
+        {
+          heading: `2. Why This Video Topic Matters`,
+          body: l.whyImportant
+        },
+        {
+          heading: `3. Step-by-Step Tutorial Breakdown`,
+          body: `${l.howItWorks}\n\nKey Steps Demonstrated in Video:\n${l.stepByStep.map((s, sIdx) => `Step ${sIdx + 1}: ${s}`).join('\n')}`
+        },
+        {
+          heading: `4. Real-World Application & Practical Task`,
+          body: `Real-World Case: ${l.realLifeExample}\n\nPractical Exercise Task:\n${l.practicalTask}\n\nExpected Output:\n${l.expectedOutput}`
+        }
+      ],
+      conceptNotes: {
+        whatIsIt: l.whatIsIt,
+        whyImportant: l.whyImportant,
+        howItWorks: l.howItWorks,
+        stepByStep: l.stepByStep,
+        keyTerms: l.keyTerms,
+        realLifeExamples: [l.realLifeExample],
+        whereUsed: spec.whereUsed,
+        commonMistakesOrLimitations: ['Skipping video demonstration steps or failing to verify output against requirements.'],
+        recap: `Lesson ${idx + 1} (${l.title}) completed successfully. Verified video series progress: ${idx + 1}/${spec.lessons.length} lessons.`
+      },
+      mindMap: {
+        centralTopic: l.title,
+        branches: [
+          { title: 'Video Concepts', subtopics: l.keyTerms.map(t => t.term) },
+          { title: 'Tutorial Steps', subtopics: l.stepByStep.slice(0, 3) },
+          { title: 'Practical Output', subtopics: [l.expectedOutput] }
+        ]
+      },
+      youtubeTopics: [
+        {
+          language: 'English',
+          title: `${l.title} — Verified YouTube Lesson (${l.channelName || spec.englishChannel})`,
+          channelName: l.channelName || spec.englishChannel,
+          searchQuery: `${l.channelName || spec.englishChannel} ${spec.title} ${l.title}`,
+          topicCovered: l.title,
+          difficultyLevel: level
+        },
+        {
+          language: 'Hindi',
+          title: `${l.title} in Hindi (${spec.hindiChannel})`,
+          channelName: spec.hindiChannel,
+          searchQuery: `${spec.hindiChannel} ${spec.title} ${l.title} hindi tutorial`,
+          topicCovered: `Hindi explanation of ${l.title}`,
+          difficultyLevel: level
+        }
+      ],
+      practical: {
+        summary: l.practicalTask,
+        objective: `Execute practical task for "${l.title}" following the verified video tutorial.`,
+        toolsRequired: spec.tools,
+        steps: l.stepByStep,
+        expectedOutput: l.expectedOutput,
+        realLifeTask: l.realLifeExample
+      },
+      quiz: l.mcqs
+    });
+  });
+
+  return {
+    id: spec.id,
+    title: spec.title,
+    category: spec.category,
+    description: spec.description,
+    iconName: spec.iconName,
+    lessons,
+    completedLessonsCount: 0,
+    totalLessonsCount: lessons.length
+  };
 }
 

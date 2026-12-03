@@ -51,10 +51,13 @@ import {
 } from '../data/aptitudeData';
 import { JOB_ROLE_OPTIONS } from '../data/voiceCoachTopics';
 import { storageService } from '../services/storageService';
+import { ByokSetupPrompt } from './ByokSetupPrompt';
+import { extractAiErrorInfo, messageIndicatesApiSetup } from '../utils/byokUi';
 
 interface AptitudePrepModuleProps {
   profile: StudentProfile | null;
   onPracticeInVoice?: (contextTopic: string) => void;
+  onOpenApiSettings?: () => void;
 }
 
 type ModuleView = 'setup' | 'testing' | 'results' | 'history';
@@ -114,6 +117,7 @@ function formatTimer(totalSeconds: number): string {
 export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
   profile,
   onPracticeInVoice,
+  onOpenApiSettings,
 }) => {
   const studentId = useMemo(() => storageService.getOrCreateStudentId(profile), [profile]);
 
@@ -196,7 +200,9 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
     const fetchAttempts = async () => {
       setIsLoadingHistory(true);
       try {
-        const res = await fetch(`/api/aptitude/attempts?studentId=${encodeURIComponent(studentId)}`);
+        const res = await fetch(`/api/aptitude/attempts?studentId=${encodeURIComponent(studentId)}`, {
+          credentials: 'same-origin'
+        });
         if (!res.ok) return;
         const data = await res.json();
         if (isMounted && Array.isArray(data.attempts)) {
@@ -400,12 +406,18 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
     try {
       const res = await fetch('/api/aptitude/suggest-jd-skills', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jobDescription, jobRole: effectiveRole }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Could not extract skills from job description.');
+        const parsed = extractAiErrorInfo(
+          res.status,
+          data,
+          'Could not extract skills from job description.'
+        );
+        throw new Error(parsed.message);
       }
       const skills: string[] = Array.isArray(data.skills) ? data.skills : [];
       if (skills.length > 0) {
@@ -509,12 +521,18 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
 
       const res = await fetch('/api/aptitude/extract-cv', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Could not extract skills from the uploaded CV.');
+        const parsed = extractAiErrorInfo(
+          res.status,
+          data,
+          'Could not extract skills from the uploaded CV.'
+        );
+        throw new Error(parsed.message);
       }
 
       const newSkills: string[] = Array.isArray(data.skills) ? data.skills : [];
@@ -639,6 +657,7 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
     try {
       const res = await fetch('/api/aptitude/generate', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           studentId,
@@ -661,9 +680,14 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Could not generate aptitude questions.');
+        const parsed = extractAiErrorInfo(
+          res.status,
+          data,
+          'Could not generate aptitude questions.'
+        );
+        throw new Error(parsed.message);
       }
 
       const generatedQuestions: AptitudeQuestion[] = data.questions || [];
@@ -787,6 +811,7 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
     try {
       await fetch('/api/aptitude/attempts', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ attempt: newAttempt }),
       });
@@ -923,7 +948,7 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
 
       {/* Error Notice */}
       {generateError && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start justify-between gap-2">
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-start gap-2">
             <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <div>
@@ -935,13 +960,24 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
               <p className="mt-0.5">{generateError}</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setGenerateError(null)}
-            className="font-bold text-amber-800 hover:underline cursor-pointer"
-          >
-            Dismiss
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenApiSettings && messageIndicatesApiSetup(generateError) && (
+              <button
+                type="button"
+                onClick={onOpenApiSettings}
+                className="px-3 py-1.5 rounded-lg bg-[#722F45] hover:bg-[#5C2436] text-white text-[11px] font-bold cursor-pointer"
+              >
+                Open API Configuration
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setGenerateError(null)}
+              className="font-bold text-amber-800 hover:underline cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -950,6 +986,7 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
       {/* ================================================================= */}
       {view === 'setup' && (
         <div className="space-y-6">
+          <ByokSetupPrompt onOpenApiSettings={onOpenApiSettings} />
           {/* Quick Progress Snapshot if returning student */}
           {progressStats && (
             <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5C4] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1477,9 +1514,18 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
                 </p>
               )}
               {cvExtractError && (
-                <p className="text-[11px] font-semibold text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
-                  {cvExtractError}
-                </p>
+                <div className="text-[11px] font-semibold text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-2 space-y-1.5">
+                  <p>{cvExtractError}</p>
+                  {onOpenApiSettings && messageIndicatesApiSetup(cvExtractError) && (
+                    <button
+                      type="button"
+                      onClick={onOpenApiSettings}
+                      className="px-2.5 py-1 rounded bg-[#722F45] text-white text-[10px] font-bold cursor-pointer"
+                    >
+                      Open API Configuration
+                    </button>
+                  )}
+                </div>
               )}
 
               {cvSuggestedRoles.length > 0 && (
@@ -1828,7 +1874,7 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
             </div>
 
             {generateError && (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start justify-between gap-2">
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                   <div>
@@ -1840,13 +1886,24 @@ export const AptitudePrepModule: React.FC<AptitudePrepModuleProps> = ({
                     <p className="mt-0.5">{generateError}</p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setGenerateError(null)}
-                  className="font-bold text-amber-800 hover:underline cursor-pointer shrink-0"
-                >
-                  Dismiss
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {onOpenApiSettings && messageIndicatesApiSetup(generateError) && (
+                    <button
+                      type="button"
+                      onClick={onOpenApiSettings}
+                      className="px-3 py-1.5 rounded-lg bg-[#722F45] hover:bg-[#5C2436] text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Open API Configuration
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setGenerateError(null)}
+                    className="font-bold text-amber-800 hover:underline cursor-pointer shrink-0"
+                  >
+                    Dismiss
+                  </button>
+                </div>
               </div>
             )}
 
