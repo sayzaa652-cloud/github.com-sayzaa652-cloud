@@ -1,4 +1,14 @@
-import { StudentProfile } from '../types';
+import { EducationLevelId, StudentProfile } from '../types';
+
+export const COURSE_SECTION_IDS = {
+  MPC: 'mpc',
+  DIPLOMA: 'diploma',
+  LONG_COURSES: 'long_courses',
+  CATALOG: 'catalog'
+} as const;
+
+export type CourseSectionId = (typeof COURSE_SECTION_IDS)[keyof typeof COURSE_SECTION_IDS];
+export type CourseTypeCategory = 'mpc' | 'diploma' | 'long_courses' | 'other';
 
 export type StudentAcademicCategory =
   | 'Intermediate'
@@ -355,3 +365,83 @@ export function resolveDegreeSemesterIndex(
   return Math.min(yrOffset, Math.max(0, maxSemesters - 1));
 }
 
+export function resolveCourseTypeFromEducationLevelId(
+  levelId?: EducationLevelId | string | null
+): CourseTypeCategory {
+  if (levelId === 'intermediate') return 'mpc';
+  if (levelId === 'diploma') return 'diploma';
+  if (levelId === 'undergraduate' || levelId === COURSE_SECTION_IDS.LONG_COURSES) {
+    return 'long_courses';
+  }
+  return 'other';
+}
+
+export function resolveSectionIdFromView(
+  activeSectionView: 'mpcHub' | 'degreeHub' | 'catalog',
+  selectedLevelId?: EducationLevelId | string | null
+): CourseSectionId {
+  if (activeSectionView === 'mpcHub') return COURSE_SECTION_IDS.MPC;
+  if (activeSectionView === 'degreeHub') return COURSE_SECTION_IDS.LONG_COURSES;
+  if (selectedLevelId === 'intermediate') return COURSE_SECTION_IDS.MPC;
+  if (selectedLevelId === 'diploma') return COURSE_SECTION_IDS.DIPLOMA;
+  return COURSE_SECTION_IDS.CATALOG;
+}
+
+export function resolveCourseTypeFromSectionView(
+  activeSectionView: 'mpcHub' | 'degreeHub' | 'catalog',
+  selectedLevelId?: EducationLevelId | string | null
+): CourseTypeCategory {
+  if (activeSectionView === 'mpcHub') return 'mpc';
+  if (activeSectionView === 'degreeHub') return 'long_courses';
+  return resolveCourseTypeFromEducationLevelId(selectedLevelId);
+}
+
+/**
+ * Strict visibility guard: Books must ONLY render inside the Long Courses section
+ * (`sectionId === 'long_courses'` AND `courseType === 'long_courses'`).
+ * Never displays Books in MPC (`intermediate` / `mpcHub`) or Diploma (`diploma`).
+ */
+export function isCourseEligibleForBooks(params: {
+  sectionId?: CourseSectionId | string | null;
+  courseType?: CourseTypeCategory | null;
+  educationLevelId?: EducationLevelId | string | null;
+  courseId?: string | null;
+}): boolean {
+  if (params.sectionId !== COURSE_SECTION_IDS.LONG_COURSES) return false;
+  if (params.courseType !== 'long_courses') return false;
+  if (params.educationLevelId && params.educationLevelId !== 'undergraduate') return false;
+
+  const cid = (params.courseId || '').trim().toLowerCase();
+  if (
+    cid.startsWith('inter_') ||
+    cid.startsWith('dip_') ||
+    cid.startsWith('diploma_') ||
+    cid.startsWith('class_10')
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+export function isLongCourseAssessmentLevel(
+  educationLevel?: string | null,
+  courseOrGroup?: string | null
+): boolean {
+  const lvl = (educationLevel || '').toLowerCase();
+  const grp = (courseOrGroup || '').toLowerCase();
+  if (
+    lvl.includes('intermediate') ||
+    lvl.includes('11') ||
+    lvl.includes('12') ||
+    lvl.includes('class 10') ||
+    lvl.includes('diploma') ||
+    lvl.includes('polytechnic') ||
+    /\b(mpc|bipc|mbipc|mec|cec|hec)\b/.test(grp) ||
+    grp.includes('diploma') ||
+    grp.includes('polytechnic')
+  ) {
+    return false;
+  }
+  return lvl.includes('undergraduate') || lvl.includes('degree') || lvl.includes('bachelor');
+}

@@ -55,6 +55,7 @@ interface DegreeSubjectTextbookPanelProps {
   onDeleteBook: (bookId: string) => void;
   onSaveStudyKit: (kitKey: string, kitData: StoredStudyKitRecord) => void;
   onOpenApiSettings?: () => void;
+  isLongCoursesSection?: boolean;
 }
 
 type StudyTabId = 'notes' | 'summary_concepts' | 'mindmap' | 'quiz' | 'videos';
@@ -96,7 +97,8 @@ export const DegreeSubjectTextbookPanel: React.FC<DegreeSubjectTextbookPanelProp
   onSaveBook,
   onDeleteBook,
   onSaveStudyKit,
-  onOpenApiSettings
+  onOpenApiSettings,
+  isLongCoursesSection = false
 }) => {
   const subjectScopeKey = useMemo(
     () =>
@@ -599,6 +601,11 @@ export const DegreeSubjectTextbookPanel: React.FC<DegreeSubjectTextbookPanelProp
       0
     );
   }, [activeStudyRecord, quizAnswers]);
+
+  // Strict guard: never render books outside the Long Courses section
+  if (!isLongCoursesSection) {
+    return null;
+  }
 
   return (
     <div className="space-y-6">

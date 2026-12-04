@@ -53,8 +53,6 @@ export const LEGACY_STORAGE_KEYS = {
   CV_SKILLS: 'pathfinder_student_cv_skills',
   MPC_ENGLISH_COACH: 'pathfinder_english_coach_messages',
   MPC_QUIZ_SCORES: 'pathfinder_mpc_quiz_scores',
-  PLAYER_AVATAR: 'pathfinder_player_avatar',
-  GAME_PROGRESS: 'pathfinder_student_game_progress',
   ACADEMIC_MILESTONES: 'pathfinder_academic_progression_milestones_v1',
   ACADEMIC_CALENDAR_CONFIG: 'pathfinder_academic_calendar_config_v1',
   STUDY_PLANET_COURSES: 'study_planet_courses_v2',
@@ -94,6 +92,8 @@ export interface AdditionalSkillsProgress {
   lastOpenedCourseId?: string;
   lastOpenedLessonId?: string;
   bookmarkedLessons?: Record<string, boolean>;
+  intermediateSelectedCourseIds?: string[];
+  degreeSelectedCourseIds?: string[];
 }
 
 export interface ChatPersistedState {
@@ -152,8 +152,6 @@ export interface StudentDataBucketV2 {
   cvFileName: string;
   cvSkills: string[];
   mpcLearning: MpcLearningPersistedState | null;
-  playerAvatar: any | null;
-  gameProgress: any | null;
   academicMilestones: any[];
   academicCalendarConfig: any | null;
 }
@@ -205,7 +203,6 @@ export interface StoredDataInventory {
     studyPlanetExamSubjects: number;
     cvSkills: number;
     academicMilestones: number;
-    hasGameProgress: boolean;
   };
 }
 
@@ -293,8 +290,6 @@ function createEmptyBucket(studentId: string): StudentDataBucketV2 {
     cvFileName: '',
     cvSkills: [],
     mpcLearning: null,
-    playerAvatar: null,
-    gameProgress: null,
     academicMilestones: [],
     academicCalendarConfig: null
   };
@@ -310,7 +305,9 @@ function normalizeAdditionalSkills(raw: any): AdditionalSkillsProgress {
     courseFinalQuizStates: raw.courseFinalQuizStates && typeof raw.courseFinalQuizStates === 'object' ? raw.courseFinalQuizStates : {},
     lastOpenedCourseId: typeof raw.lastOpenedCourseId === 'string' ? raw.lastOpenedCourseId : undefined,
     lastOpenedLessonId: typeof raw.lastOpenedLessonId === 'string' ? raw.lastOpenedLessonId : undefined,
-    bookmarkedLessons: raw.bookmarkedLessons && typeof raw.bookmarkedLessons === 'object' ? raw.bookmarkedLessons : {}
+    bookmarkedLessons: raw.bookmarkedLessons && typeof raw.bookmarkedLessons === 'object' ? raw.bookmarkedLessons : {},
+    intermediateSelectedCourseIds: Array.isArray(raw.intermediateSelectedCourseIds) ? raw.intermediateSelectedCourseIds.filter((x: any) => typeof x === 'string') : undefined,
+    degreeSelectedCourseIds: Array.isArray(raw.degreeSelectedCourseIds) ? raw.degreeSelectedCourseIds.filter((x: any) => typeof x === 'string') : undefined
   };
 }
 
@@ -488,8 +485,6 @@ function readBucketRaw(studentId: string): StudentDataBucketV2 | null {
     cvFileName: typeof parsed.cvFileName === 'string' ? parsed.cvFileName : '',
     cvSkills: Array.isArray(parsed.cvSkills) ? parsed.cvSkills : [],
     mpcLearning: parsed.mpcLearning && typeof parsed.mpcLearning === 'object' ? parsed.mpcLearning : null,
-    playerAvatar: parsed.playerAvatar && typeof parsed.playerAvatar === 'object' ? parsed.playerAvatar : null,
-    gameProgress: parsed.gameProgress && typeof parsed.gameProgress === 'object' ? parsed.gameProgress : null,
     academicMilestones: Array.isArray(parsed.academicMilestones) ? parsed.academicMilestones : [],
     academicCalendarConfig:
       parsed.academicCalendarConfig && typeof parsed.academicCalendarConfig === 'object'
@@ -792,16 +787,6 @@ function ensureMigrated(): void {
       englishCoachMessages: Array.isArray(legacyMpcCoach) ? legacyMpcCoach : null,
       quizScores: legacyMpcScores && typeof legacyMpcScores === 'object' ? legacyMpcScores : {}
     };
-  }
-
-  const legacyAvatar = safeJsonParse<any>(storage.getItem(LEGACY_STORAGE_KEYS.PLAYER_AVATAR), null);
-  if (legacyAvatar && !primaryBucket.playerAvatar) {
-    primaryBucket.playerAvatar = legacyAvatar;
-  }
-
-  const legacyGame = safeJsonParse<any>(storage.getItem(LEGACY_STORAGE_KEYS.GAME_PROGRESS), null);
-  if (legacyGame && !primaryBucket.gameProgress) {
-    primaryBucket.gameProgress = legacyGame;
   }
 
   const legacyCalendar = safeJsonParse<any>(storage.getItem(LEGACY_STORAGE_KEYS.ACADEMIC_CALENDAR_CONFIG), null);
@@ -1113,7 +1098,15 @@ export const storageService = {
               existingTargetBucket.additionalSkillsProgress?.lastOpenedCourseId,
             lastOpenedLessonId:
               preOnboardingBucket.additionalSkillsProgress?.lastOpenedLessonId ||
-              existingTargetBucket.additionalSkillsProgress?.lastOpenedLessonId
+              existingTargetBucket.additionalSkillsProgress?.lastOpenedLessonId,
+            intermediateSelectedCourseIds: Array.from(new Set([
+              ...(preOnboardingBucket.additionalSkillsProgress?.intermediateSelectedCourseIds || []),
+              ...(existingTargetBucket.additionalSkillsProgress?.intermediateSelectedCourseIds || [])
+            ])),
+            degreeSelectedCourseIds: Array.from(new Set([
+              ...(preOnboardingBucket.additionalSkillsProgress?.degreeSelectedCourseIds || []),
+              ...(existingTargetBucket.additionalSkillsProgress?.degreeSelectedCourseIds || [])
+            ]))
           },
           chatState: preOnboardingBucket.chatState || existingTargetBucket.chatState,
           studyPlanet: preOnboardingBucket.studyPlanet || existingTargetBucket.studyPlanet,
@@ -1122,8 +1115,6 @@ export const storageService = {
             new Set([...(existingTargetBucket.cvSkills || []), ...(preOnboardingBucket.cvSkills || [])])
           ),
           mpcLearning: preOnboardingBucket.mpcLearning || existingTargetBucket.mpcLearning,
-          playerAvatar: preOnboardingBucket.playerAvatar || existingTargetBucket.playerAvatar,
-          gameProgress: preOnboardingBucket.gameProgress || existingTargetBucket.gameProgress,
           academicCalendarConfig:
             preOnboardingBucket.academicCalendarConfig || existingTargetBucket.academicCalendarConfig
         };
@@ -1930,8 +1921,7 @@ export const storageService = {
         studyPlanetNotes: sp?.notes?.length || 0,
         studyPlanetExamSubjects: sp?.examCountdownPlan?.subjects?.length || 0,
         cvSkills: bucket.cvSkills.length,
-        academicMilestones: bucket.academicMilestones.length,
-        hasGameProgress: Boolean(bucket.gameProgress)
+        academicMilestones: bucket.academicMilestones.length
       }
     };
   },
@@ -1976,8 +1966,6 @@ export const storageService = {
         cvFileName: bucket.cvFileName,
         cvSkills: bucket.cvSkills,
         mpcLearning: bucket.mpcLearning,
-        playerAvatar: bucket.playerAvatar,
-        gameProgress: bucket.gameProgress,
         academicMilestones: bucket.academicMilestones,
         academicCalendarConfig: bucket.academicCalendarConfig
       }
@@ -2237,8 +2225,6 @@ export const storageService = {
         cvFileName: typeof ext.cvFileName === 'string' ? ext.cvFileName : existingBucket.cvFileName,
         cvSkills: Array.isArray(ext.cvSkills) ? ext.cvSkills : existingBucket.cvSkills,
         mpcLearning: ext.mpcLearning && typeof ext.mpcLearning === 'object' ? ext.mpcLearning : existingBucket.mpcLearning,
-        playerAvatar: ext.playerAvatar && typeof ext.playerAvatar === 'object' ? ext.playerAvatar : existingBucket.playerAvatar,
-        gameProgress: ext.gameProgress && typeof ext.gameProgress === 'object' ? ext.gameProgress : existingBucket.gameProgress,
         academicMilestones: Array.isArray(ext.academicMilestones)
           ? ext.academicMilestones.map((m: any) => ({ ...m, studentId: targetId }))
           : existingBucket.academicMilestones,

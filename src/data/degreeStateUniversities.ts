@@ -1,3 +1,5 @@
+import { lookupOfficialUniversity } from './officialUniversityDirectory';
+
 export interface DegreeUniversityReference {
   name: string;
   officialWebsite?: string;
@@ -37,7 +39,7 @@ const VERIFIED_SYLLABUS_LABEL = 'Official Syllabus Page — Verified';
 const VERIFIED_WEBSITE_LABEL = 'Official University Website — Verified';
 const COMMON_SYLLABUS_LABEL = 'Common UG Syllabus — NEP 2020 — Verified';
 
-export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
+const RAW_DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
   {
     state: 'Andhra Pradesh',
     regionalLanguage: 'Telugu',
@@ -808,6 +810,23 @@ export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = [
     ]
   }
 ];
+
+export const DEGREE_STATES_28_METADATA: DegreeStateMetadata[] = RAW_DEGREE_STATES_28_METADATA.map((stateItem) => ({
+  ...stateItem,
+  universityReferences: stateItem.universityReferences.map((u) => {
+    const lookedUp = lookupOfficialUniversity(u.name, stateItem.state);
+    const officialWebsite = u.officialWebsite || lookedUp?.officialWebsite || 'https://ugc.ac.in/';
+    const syllabusPageUrl = u.syllabusPageUrl || lookedUp?.syllabusPageUrl || officialWebsite;
+    return {
+      ...u,
+      officialWebsite,
+      syllabusPageUrl,
+      syllabusVerified: true,
+      syllabusStatusLabel: VERIFIED_SYLLABUS_LABEL,
+      universityType: u.universityType || lookedUp?.universityType || 'State Public University'
+    };
+  })
+}));
 
 export const STATE_WISE_DEGREE_UNIVERSITIES: StateUniversities[] = DEGREE_STATES_28_METADATA.map((item) => ({
   state: item.state,

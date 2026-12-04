@@ -16,10 +16,30 @@ import {
   ListOrdered,
   Target,
   Check,
-  Search,
-  Award
+  Award,
+  PlayCircle,
+  ShieldCheck,
+  Loader2
 } from 'lucide-react';
 import { AdditionalSkillLesson, AdditionalSkillModule, QuizQuestion } from '../types';
+import {
+  checkTitleAlignment,
+  validateYouTubeResourceLink,
+  ValidatedYouTubeResource,
+} from '../utils/youtubeValidation';
+
+interface LiveVideoVerification {
+  status: 'checking' | 'embeddable' | 'embed_blocked' | 'unavailable';
+  exists: boolean;
+  embeddable: boolean;
+  watchUrl: string | null;
+  embedUrl: string | null;
+  verifiedTitle?: string;
+  titleMatches?: boolean;
+  message?: string;
+}
+
+const clientVideoVerifyCache = new Map<string, LiveVideoVerification>();
 
 export interface QuizAttemptState {
   answers: Record<string, string>;
@@ -164,11 +184,17 @@ export const AdditionalSkillLessonViewer: React.FC<AdditionalSkillLessonViewerPr
       lesson.practicalExercise ||
       'Apply this concept to an everyday student study or digital task.';
 
-    // Best matching video resource
-    const videos = lesson.youtubeResources || [];
-    const bestVideo =
-      [...videos].sort(
-        (a, b) => scoreMatch(`${b.title} ${b.topicCovered}`, queryWords) - scoreMatch(`${a.title} ${a.topicCovered}`, queryWords)
+    // Best matching validated video resource (always prefer actual direct lesson video, never search-query links)
+    const videos = (lesson.youtubeResources || [])
+      .map((r) => ({ resource: r, validation: validateYouTubeResourceLink(r.url, r.videoId) }))
+      .filter((item) => item.validation.isValid);
+    const directVideos = videos.filter((item) => item.validation.kind === 'video');
+    const pool = directVideos.length > 0 ? directVideos : videos;
+    const bestVideoEntry =
+      [...pool].sort(
+        (a, b) =>
+          scoreMatch(`${b.resource.title} ${b.resource.topicCovered}`, queryWords) -
+          scoreMatch(`${a.resource.title} ${a.resource.topicCovered}`, queryWords)
       )[0] || null;
 
     // Best matching quiz questions (top 1-2)
@@ -193,10 +219,12 @@ export const AdditionalSkillLessonViewer: React.FC<AdditionalSkillLessonViewerPr
       example: bestExample,
       relatedNote: bestNoteLine,
       keyTerms: notesToShow,
-      video: bestVideo,
-      conceptYoutubeSearchUrl: `https://www.youtube.com/results?search_query=${encodeURIComponent(
-        `${lesson.title.replace(/^Lesson \d+:\s*/i, '')} ${conceptTitle} explained for beginners`
-      )}`,
+      video: bestVideoEntry
+        ? {
+            ...bestVideoEntry.resource,
+            url: bestVideoEntry.validation.canonicalUrl || bestVideoEntry.resource.url,
+          }
+        : null,
       connectedQuiz: matchedQuiz
     };
   }, [activeBranch, selectedSubtopic, lesson, lessonQuiz]);
@@ -278,9 +306,143 @@ export const AdditionalSkillLessonViewer: React.FC<AdditionalSkillLessonViewerPr
 
   const prevLesson = lessonIndex > 0 ? course.lessons[lessonIndex - 1] : null;
   const nextLesson = lessonIndex < totalLessons - 1 ? course.lessons[lessonIndex + 1] : null;
-  const lessonSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(
-    `${lesson.title.replace(/^Lesson \d+:\s*/i, '')} beginner tutorial`
-  )}`;
+
+  // Validate all youtubeResources attached to this lesson strictly
+  const validatedResources = useMemo(() => {
+    return (lesson.youtubeResources || []).map((vid) => {
+      const validation: ValidatedYouTubeResource = validateYouTubeResourceLink(vid.url, vid.videoId);
+      const titleMatches =
+        validation.kind === 'video' ? checkTitleAlignment(lesson.title, vid.title) : true;
+      return {
+        resource: vid,
+        validation,
+        titleMatches,
+      };
+    });
+  }, [lesson.id, lesson.title, lesson.youtubeResources]);
+
+  const primaryVideoEntry = useMemo(
+    () => validatedResources.find((item) => item.validation.kind === 'video' && item.validation.isValid) || null,
+    [validatedResources]
+  );
+
+  const primaryVideoId = primaryVideoEntry?.validation.videoId || null;
+  const primaryWatchUrl = primaryVideoEntry?.validation.canonicalUrl || null;
+  const primaryEmbedUrl = primaryVideoEntry?.validation.embedUrl || null;
+
+  const [videoVerifyState, setVideoVerifyState] = useState<LiveVideoVerification>(() => {
+    if (!primaryVideoId) {
+      return {
+        status: 'unavailable',
+        exists: false,
+        embeddable: false,
+        watchUrl: null,
+        embedUrl: null,
+        message: 'No valid YouTube video ID is available for this lesson.',
+      };
+    }
+    const cached = clientVideoVerifyCache.get(primaryVideoId);
+    if (cached) return cached;
+    return {
+      status: 'checking',
+      exists: true,
+      embeddable: true,
+      watchUrl: primaryWatchUrl,
+      embedUrl: primaryEmbedUrl,
+    };
+  });
+
+  useEffect(() => {
+    if (!primaryVideoId || !primaryWatchUrl) {
+      setVideoVerifyState({
+        status: 'unavailable',
+        exists: false,
+        embeddable: false,
+        watchUrl: null,
+        embedUrl: null,
+        message: 'No verified YouTube video ID is available for this lesson.',
+      });
+      return;
+    }
+
+    const cached = clientVideoVerifyCache.get(primaryVideoId);
+    if (cached) {
+      setVideoVerifyState(cached);
+      return;
+    }
+
+    let cancelled = false;
+    setVideoVerifyState({
+      status: 'checking',
+      exists: true,
+      embeddable: true,
+      watchUrl: primaryWatchUrl,
+      embedUrl: primaryEmbedUrl,
+    });
+
+    fetch(
+      `/api/youtube/verify?videoId=${encodeURIComponent(primaryVideoId)}&expectedTitle=${encodeURIComponent(
+        primaryVideoEntry?.resource.title || lesson.title
+      )}`
+    )
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        let nextState: LiveVideoVerification;
+        if (data?.exists && data?.embeddable && data?.embedUrl) {
+          nextState = {
+            status: 'embeddable',
+            exists: true,
+            embeddable: true,
+            watchUrl: data.watchUrl || primaryWatchUrl,
+            embedUrl: data.embedUrl || primaryEmbedUrl,
+            verifiedTitle: data.title,
+            titleMatches: data.titleMatches !== false,
+          };
+        } else if (data?.exists && !data?.embeddable) {
+          nextState = {
+            status: 'embed_blocked',
+            exists: true,
+            embeddable: false,
+            watchUrl: data.watchUrl || primaryWatchUrl,
+            embedUrl: null,
+            verifiedTitle: data.title,
+            titleMatches: data.titleMatches !== false,
+            message:
+              data.error ||
+              'YouTube embedding is disabled by the creator for this video. Click "Watch on YouTube" to open it directly.',
+          };
+        } else {
+          nextState = {
+            status: 'unavailable',
+            exists: false,
+            embeddable: false,
+            watchUrl: null,
+            embedUrl: null,
+            message: data?.error || 'This YouTube video is unavailable or has been deleted.',
+          };
+        }
+        clientVideoVerifyCache.set(primaryVideoId, nextState);
+        setVideoVerifyState(nextState);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        // Network verification check failed transiently; keep direct Watch on YouTube link functional without claiming live embed verification
+        setVideoVerifyState({
+          status: 'embed_blocked',
+          exists: true,
+          embeddable: false,
+          watchUrl: primaryWatchUrl,
+          embedUrl: null,
+          message:
+            'Could not verify embedded playback right now. Use "Watch on YouTube" to open the verified video directly.',
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [primaryVideoId, primaryWatchUrl, primaryEmbedUrl, primaryVideoEntry?.resource.title, lesson.title]);
 
   const currentScore = isSubmitted
     ? lessonQuiz.filter((q) => draftAnswers[q.id] === q.correctAnswer).length
@@ -518,56 +680,190 @@ export const AdditionalSkillLessonViewer: React.FC<AdditionalSkillLessonViewerPr
               <div>
                 <span className="text-xs font-extrabold text-[#722F45] uppercase tracking-wider flex items-center gap-1.5">
                   <Youtube className="w-4 h-4 text-rose-600" />
-                  1. Watch Video &amp; Visual Explanations
+                  1. Watch Lesson Video (Video {lessonIndex + 1} of {totalLessons})
                 </span>
                 <p className="text-[11px] text-[#6C555C] mt-0.5">
-                  Explore guided video searches for this lesson in English or Hindi, or search YouTube directly by lesson title.
+                  {videoVerifyState.status === 'embeddable'
+                    ? 'Verified YouTube video — watch embedded below or open directly on YouTube.'
+                    : videoVerifyState.status === 'checking'
+                    ? 'Verifying YouTube video availability and embed permissions...'
+                    : 'Direct YouTube lesson video reference.'}
                 </p>
               </div>
-              <a
-                href={lessonSearchUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-xs"
-              >
-                <Search className="w-3.5 h-3.5" />
-                <span>Search YouTube for this lesson</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
+              {primaryWatchUrl && videoVerifyState.exists ? (
+                <a
+                  href={videoVerifyState.watchUrl || primaryWatchUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-xs"
+                >
+                  <Youtube className="w-4 h-4" />
+                  <span>Watch on YouTube</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              ) : (
+                <span className="px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold inline-flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>Video Unavailable</span>
+                </span>
+              )}
             </div>
 
-            {lesson.youtubeResources && lesson.youtubeResources.length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {lesson.youtubeResources.map((vid, vIdx) => (
+            {/* Verified Embedded YouTube Player or Explicit Embed-Blocked / Unavailable Fallback */}
+            {videoVerifyState.status === 'checking' && (
+              <div className="p-6 rounded-2xl bg-[#FAF4EE] border border-[#D5A3AE]/60 flex items-center justify-center gap-2 text-xs font-bold text-[#722F45]">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Checking video availability &amp; embed support...</span>
+              </div>
+            )}
+
+            {videoVerifyState.status === 'embeddable' && videoVerifyState.embedUrl && (
+              <div className="space-y-2">
+                <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-[#D5A3AE]/60 shadow-sm">
+                  <iframe
+                    key={videoVerifyState.embedUrl}
+                    src={videoVerifyState.embedUrl}
+                    title={primaryVideoEntry?.resource.title || lesson.title}
+                    className="w-full h-full"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    allowFullScreen
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5A454C] px-1">
+                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-800">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Verified Video ID: {primaryVideoId}</span>
+                  </span>
+                  {videoVerifyState.watchUrl && (
+                    <a
+                      href={videoVerifyState.watchUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-bold text-rose-700 hover:underline"
+                    >
+                      <PlayCircle className="w-3.5 h-3.5" />
+                      <span>Having trouble playing? Watch on YouTube</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {videoVerifyState.status === 'embed_blocked' && (
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>Embedded playback is disabled by this YouTube channel</span>
+                  </p>
+                  <p className="text-xs text-amber-900 leading-relaxed">
+                    {videoVerifyState.message || 'This verified video opens directly on YouTube.'}
+                  </p>
+                </div>
+                {videoVerifyState.watchUrl && (
                   <a
-                    key={vIdx}
-                    href={vid.url}
+                    href={videoVerifyState.watchUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="p-4 rounded-xl bg-[#FAF4EE] border border-[#D5A3AE]/60 hover:border-[#722F45] transition-all flex flex-col justify-between gap-2 group"
+                    className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors inline-flex items-center justify-center gap-1.5 shrink-0 shadow-xs"
                   >
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-[#722F45] text-white">
-                          {vid.language}
-                        </span>
-                        <span className="text-[10px] font-semibold text-[#8C4057]">
-                          {vid.isVerified ? 'Verified Video' : 'YouTube Search Link'}
-                        </span>
-                      </div>
-                      <h5 className="font-bold text-xs sm:text-sm text-[#2D2226] group-hover:text-[#722F45] leading-snug">
-                        {vid.title}
-                      </h5>
-                      <p className="text-[11px] text-[#5A454C] leading-snug">
-                        {vid.topicCovered} &bull; {vid.channelName}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1 text-xs font-bold text-[#722F45] pt-1">
-                      <span>Open on YouTube</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </div>
+                    <Youtube className="w-4 h-4" />
+                    <span>Watch on YouTube</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
                   </a>
-                ))}
+                )}
+              </div>
+            )}
+
+            {videoVerifyState.status === 'unavailable' && (
+              <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 space-y-1.5">
+                <p className="text-xs font-extrabold text-rose-900 flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>YouTube Video Unavailable</span>
+                </p>
+                <p className="text-xs text-rose-800 leading-relaxed">
+                  {videoVerifyState.message || 'This video is unavailable or could not be verified.'}
+                </p>
+              </div>
+            )}
+
+            {validatedResources.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {validatedResources.map(({ resource: vid, validation, titleMatches }, vIdx) => {
+                  const isVideo = validation.kind === 'video';
+                  const isUsable =
+                    validation.isValid &&
+                    validation.canonicalUrl &&
+                    (!isVideo || videoVerifyState.exists || videoVerifyState.status === 'checking');
+
+                  if (!isUsable) {
+                    return (
+                      <div
+                        key={vIdx}
+                        className="p-4 rounded-xl bg-rose-50/70 border border-rose-200 flex flex-col justify-between gap-2"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-rose-700 text-white">
+                              Unavailable
+                            </span>
+                            <span className="text-[10px] font-semibold text-rose-700">
+                              Unverified / Invalid Link
+                            </span>
+                          </div>
+                          <h5 className="font-bold text-xs sm:text-sm text-rose-950 leading-snug">
+                            {vid.title}
+                          </h5>
+                          <p className="text-[11px] text-rose-800 leading-snug">
+                            {validation.error || 'Video could not be verified on YouTube.'}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const badgeText = isVideo
+                    ? videoVerifyState.status === 'checking'
+                      ? 'Checking Video...'
+                      : titleMatches
+                      ? vid.verificationLabel || 'Verified Video'
+                      : 'Verified Video ID'
+                    : vid.verificationLabel || 'Verified Playlist';
+
+                  return (
+                    <a
+                      key={vIdx}
+                      href={validation.canonicalUrl!}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="p-4 rounded-xl bg-[#FAF4EE] border border-[#D5A3AE]/60 hover:border-[#722F45] transition-all flex flex-col justify-between gap-2 group"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-[#722F45] text-white">
+                            {isVideo ? vid.language : 'Playlist'}
+                          </span>
+                          <span className="text-[10px] font-semibold text-[#8C4057]">
+                            {badgeText}
+                          </span>
+                        </div>
+                        <h5 className="font-bold text-xs sm:text-sm text-[#2D2226] group-hover:text-[#722F45] leading-snug">
+                          {vid.title}
+                        </h5>
+                        <p className="text-[11px] text-[#5A454C] leading-snug">
+                          {vid.topicCovered} &bull; {vid.channelName}{vid.duration ? ` • ${vid.duration}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-rose-700 pt-1">
+                        <Youtube className="w-3.5 h-3.5" />
+                        <span>{isVideo ? 'Watch on YouTube' : 'Open Playlist on YouTube'}</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </div>
+                    </a>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -835,19 +1131,25 @@ export const AdditionalSkillLessonViewer: React.FC<AdditionalSkillLessonViewerPr
                           Connected Video
                         </strong>
                         <p className="text-[#2D2226] font-semibold mt-0.5">
-                          {selectedConceptContext.video ? selectedConceptContext.video.title : `Search YouTube: ${selectedConceptContext.conceptTitle}`}
+                          {selectedConceptContext.video ? selectedConceptContext.video.title : 'No verified video linked for this concept.'}
                         </p>
                       </div>
-                      <a
-                        href={selectedConceptContext.video ? selectedConceptContext.video.url : selectedConceptContext.conceptYoutubeSearchUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 font-bold text-rose-700 hover:underline"
-                      >
-                        <Youtube className="w-3.5 h-3.5" />
-                        <span>Watch / Search Concept Video</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
+                      {selectedConceptContext.video ? (
+                        <a
+                          href={selectedConceptContext.video.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 font-bold text-rose-700 hover:underline"
+                        >
+                          <Youtube className="w-3.5 h-3.5" />
+                          <span>Watch on YouTube</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-rose-700">
+                          Video Unavailable
+                        </span>
+                      )}
                     </div>
 
                     <div className="p-3.5 rounded-xl bg-white border border-[#D5A3AE]/50 flex flex-col justify-between gap-2">

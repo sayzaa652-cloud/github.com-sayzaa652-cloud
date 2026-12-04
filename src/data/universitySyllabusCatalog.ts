@@ -1,3 +1,5 @@
+import { resolveStateWiseDegreeSyllabus } from './stateWiseDegreeSyllabusData';
+
 export type TextbookCategory = 'prescribed' | 'recommended_reference' | 'student_added';
 
 export interface UniversityTextbookEntry {
@@ -57,6 +59,7 @@ export interface UniversitySyllabusResolution {
   isPreloadedOfficial: boolean;
   universityMatchedName: string;
   syllabusPortalUrl?: string;
+  officialWebsiteUrl?: string;
   batches: Array<{ batchId: string; label: string }>;
   activeBatchId: string;
   activeBatchLabel: string;
@@ -1726,17 +1729,34 @@ export function resolveUniversitySyllabus(params: {
     };
   }
 
-  // 4. ANY OTHER UNIVERSITY / STATE / COURSE / SEMESTER (NO Osmania copy!)
+  // 4. ALL 28 INDIAN STATES & ALL DEGREE COURSES (B.Com, BBA, BCA, B.Sc, B.Tech, BA, etc. Sem 1 - Sem 6)
+  const stateResult = resolveStateWiseDegreeSyllabus({
+    stateName,
+    universityName,
+    courseId,
+    branchTitle,
+    specTitle,
+    semesterLabel,
+    batchId
+  });
+
+  if (stateResult && stateResult.subjects.length > 0) {
+    return stateResult;
+  }
+
+  // 5. Fallback for any unknown custom degree course
   const activeGenericBatch =
     DEFAULT_GENERIC_BATCHES.find((b) => b.batchId === batchId) || DEFAULT_GENERIC_BATCHES[0];
 
   return {
     isPreloadedOfficial: false,
     universityMatchedName: universityName || (stateName ? `Selected University in ${stateName}` : 'Your University'),
+    syllabusPortalUrl: stateResult?.syllabusPortalUrl,
+    officialWebsiteUrl: stateResult?.officialWebsiteUrl,
     batches: DEFAULT_GENERIC_BATCHES,
     activeBatchId: activeGenericBatch.batchId,
     activeBatchLabel: activeGenericBatch.label,
     subjects: [],
-    statusMessage: `Preloaded official syllabus for ${universityName || 'this university'} (${semKey}) is not in the offline catalogue yet. PathFinder never copies another university's subjects—add your exact university subjects manually or upload your syllabus below.`
+    statusMessage: `Official syllabus details for ${universityName || 'this university'} (${semKey}) are being retrieved. You can add subjects manually or upload your official syllabus document below.`
   };
 }

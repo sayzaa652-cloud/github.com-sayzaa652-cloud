@@ -31,12 +31,15 @@ import {
   findMatchingSpec
 } from '../data/stateIntermediateStreams';
 import {
+  COURSE_SECTION_IDS,
+  resolveCourseTypeFromSectionView,
+  resolveSectionIdFromView,
   resolveStudentAcademicCategory,
   resolveDegreeCatalogKey,
   resolveDegreeYearIndex,
   DegreeCatalogKey
 } from '../utils/studentEligibility';
-import { getDegreeCatalog } from '../data/degreeAdditionalSkillsData';
+import { getDegreeCatalog, resolveDegreeSkillsEntry } from '../data/degreeAdditionalSkillsData';
 import { storageService } from '../services/storageService';
 
 interface ProfilePathwayExtra {
@@ -408,9 +411,10 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
   const additionalSkillsProgressStats = useMemo(() => {
     const catalog = getDegreeCatalog();
     const progress = storageService.getAdditionalSkillsProgress();
+    const ctxText = `${currentCourse?.title || ''} ${currentBranch?.title || ''} ${currentSpecialization?.title || ''} ${profile?.specialization || ''}`;
 
     const computeSummary = (degKey: DegreeCatalogKey, yearIdx: number) => {
-      const entry = catalog.find((d) => d.degree === degKey) || catalog[0];
+      const entry = resolveDegreeSkillsEntry(catalog, degKey, ctxText);
       const yr = entry.years[Math.min(yearIdx, Math.max(0, entry.years.length - 1))] || entry.years[0];
       const modules = yr?.modules || [];
       const totalLessons = modules.reduce((sum, m) => sum + m.lessons.length, 0);
@@ -419,6 +423,7 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
         0
       );
       return {
+        resolvedKey: entry.degree,
         degreeLabel: entry.degreeLabel,
         yearLabel: yr?.yearLabel || 'Year 1',
         moduleCount: modules.length,
@@ -430,13 +435,14 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
     const degreeKey = resolveDegreeCatalogKey(profile, currentCourse?.id, currentCourse?.title);
     const yearIdx = resolveDegreeYearIndex(selectedYear);
 
+    const degSummary = computeSummary(degreeKey, yearIdx);
     return {
-      degreeKey,
+      degreeKey: degSummary.resolvedKey,
       yearIdx,
-      degree: computeSummary(degreeKey, yearIdx),
+      degree: degSummary,
       mba: computeSummary('mba', yearIdx > 1 ? 1 : yearIdx)
     };
-  }, [profile, currentCourse?.id, currentCourse?.title, selectedYear, standaloneSkillsContext]);
+  }, [profile, currentCourse?.id, currentCourse?.title, currentBranch?.title, currentSpecialization?.title, selectedYear, standaloneSkillsContext]);
 
   const degreeStateUniversities = useMemo(() => {
     const found = STATE_WISE_DEGREE_UNIVERSITIES.find((s) => s.state === selectedDegreeState);
@@ -644,9 +650,10 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
       
-      {/* Top Section View Switcher: Intermediate Hub vs Degree Learning Hub vs All Courses Catalog */}
+      {/* Top Section View Switcher: Intermediate Hub (MPC) vs Long Courses (Degree Hub) vs All Courses & Diploma Explorer */}
       <div className="flex flex-col md:flex-row items-stretch md:items-center gap-1.5 p-1.5 rounded-2xl bg-[#FAF4EE] border-2 border-[#D5A3AE] shadow-xs">
         <button
+          data-section-id="mpc"
           onClick={() => {
             setStandaloneSkillsContext(null);
             setActiveSectionView('mpcHub');
@@ -662,6 +669,7 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
         </button>
 
         <button
+          data-section-id="long_courses"
           onClick={() => {
             setStandaloneSkillsContext(null);
             setActiveSectionView('degreeHub');
@@ -673,10 +681,11 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
           }`}
         >
           <GraduationCap className={`w-4 h-4 shrink-0 ${activeSectionView === 'degreeHub' && !standaloneSkillsContext ? 'text-amber-300' : 'text-[#8C4057]'}`} />
-          <span>Degree Learning Hub (28 States — Syllabus, Notes &amp; Mind Maps)</span>
+          <span>Long Courses &amp; Degree Learning Hub (28 States)</span>
         </button>
 
         <button
+          data-section-id="catalog"
           onClick={() => {
             setStandaloneSkillsContext(null);
             setActiveSectionView('catalog');
@@ -786,6 +795,8 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
       ) : activeSectionView === 'degreeHub' ? (
         <DegreeLearningHub
           profile={profile}
+          sectionId={resolveSectionIdFromView(activeSectionView, selectedLevelId)}
+          courseType={resolveCourseTypeFromSectionView(activeSectionView, selectedLevelId)}
           syncedState={selectedLevelId === 'undergraduate' ? selectedDegreeState : undefined}
           syncedUniversity={selectedLevelId === 'undergraduate' ? selectedDegreeUniversity : undefined}
           syncedCourseId={selectedLevelId === 'undergraduate' ? currentCourse?.id : undefined}
@@ -1579,18 +1590,26 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
                       <Sparkles className="w-4 h-4 text-[#8C4057]" />
                       <h4 className="text-xs font-bold uppercase tracking-wider text-[#722F45]">
                         {selectedLevelId === 'undergraduate'
-                          ? 'Degree Syllabus & Additional Skills'
+                          ? 'Long Courses & Degree Syllabus'
+                          : selectedLevelId === 'diploma'
+                          ? 'Diploma & Polytechnic Curriculum Track'
                           : selectedLevelId === 'postgraduate' && currentCourse?.id === 'pg_mba'
                           ? 'MBA Learning & Career Skills'
-                          : `Learn Concepts (${catalogBoardConfig ? catalogBoardConfig.shortName : selectedBoard})`}
+                          : selectedLevelId === 'intermediate'
+                          ? `Learn Concepts (${catalogBoardConfig ? catalogBoardConfig.shortName : selectedBoard})`
+                          : `${currentLevel.shortLabel} Curriculum & Practice`}
                       </h4>
                     </div>
                     <span className="text-[11px] text-[#6C555C]">
                       {selectedLevelId === 'undergraduate'
-                        ? 'Consolidated UG syllabus, study notes, mind maps & career skills'
+                        ? 'Consolidated UG syllabus, books, study notes, mind maps & career skills'
+                        : selectedLevelId === 'diploma'
+                        ? 'Applied technical & practical polytechnic pathway'
                         : selectedLevelId === 'postgraduate' && currentCourse?.id === 'pg_mba'
                         ? 'MBA specialization pathways & executive career tracks'
-                        : 'Textbook-based digital sticky notes & core formulas'}
+                        : selectedLevelId === 'intermediate'
+                        ? 'Board-aligned concept sticky notes & core formulas'
+                        : 'Structured subject roadmap & 20-question practice diagnostics'}
                     </span>
                   </div>
 
@@ -1638,10 +1657,10 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
                             All 28 States Consolidated UG Syllabus &amp; Learning System
                           </span>
                           <h5 className="font-extrabold text-sm text-[#722F45]">
-                            Study {currentSpecialization?.title || currentCourse?.title} in the Degree Learning Hub
+                            Study {currentSpecialization?.title || currentCourse?.title} in Long Courses &amp; Degree Hub
                           </h5>
                           <p className="text-xs text-[#5A454C] max-w-xl">
-                            Access state-wise university references across all 28 states, consolidated UG curriculum, easy-English Concept Notes, connected clickable mind maps, regional/Hindi/English YouTube resources, and topic quizzes.
+                            Access state-wise university references across all 28 states, Long Courses syllabus &amp; books, easy-English Concept Notes, connected clickable mind maps, regional/Hindi/English YouTube resources, and topic quizzes.
                           </p>
                         </div>
                         <button
@@ -1650,7 +1669,7 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
                           className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-[#722F45] hover:bg-[#5A2235] text-white text-xs font-extrabold flex items-center justify-center gap-2 shrink-0 shadow-sm cursor-pointer transition-colors"
                         >
                           <GraduationCap className="w-4 h-4" />
-                          <span>Open Degree Learning Hub</span>
+                          <span>Open Long Courses &amp; Degree Hub</span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </button>
                       </div>
@@ -1741,6 +1760,29 @@ export const EducationHierarchySelector: React.FC<EducationHierarchySelectorProp
                         </p>
                       </div>
                     )
+                  ) : selectedLevelId === 'diploma' ? (
+                    <div className="p-5 rounded-xl bg-white border border-[#D5A3AE]/50 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <Wrench className="w-4 h-4 text-[#8C4057]" />
+                        <h5 className="font-bold text-xs text-[#722F45]">
+                          {currentSpecialization?.title || currentCourse?.title || 'Diploma / Polytechnic Specialization'}
+                        </h5>
+                      </div>
+                      <p className="text-[11px] text-[#5A454C] leading-relaxed">
+                        {currentSpecialization?.description ||
+                          'Applied technical, workshop, and practical skill curriculum tailored to your selected Diploma branch. Use "Apply Pathway to Profile" or launch the 20-question practice assessment below.'}
+                      </p>
+                    </div>
+                  ) : selectedLevelId !== 'intermediate' ? (
+                    <div className="p-5 rounded-xl bg-white border border-[#D5A3AE]/50 text-center space-y-2">
+                      <Info className="w-5 h-5 text-[#8C4057] mx-auto opacity-70" />
+                      <h5 className="font-bold text-xs text-[#722F45]">
+                        {currentSpecialization?.title || currentLevel.shortLabel} Practice &amp; Career Track
+                      </h5>
+                      <p className="text-[11px] text-[#6C555C] max-w-md mx-auto">
+                        Select any specialization above to view its career pathways or launch a 20-question practice assessment below.
+                      </p>
+                    </div>
                   ) : catalogBoardId === 'UNAVAILABLE' || !catalogBoardConfig?.isAvailable ? (
                     <div className="p-5 rounded-xl bg-white border border-[#D5A3AE]/50 text-center space-y-2">
                       <Info className="w-5 h-5 text-[#8C4057] mx-auto opacity-70" />

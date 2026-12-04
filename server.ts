@@ -31,6 +31,7 @@ import {
   setStudentByokConnectionState,
   testStoredStudentByokKey,
 } from './server/byokVault.ts';
+import { fetchYouTubePlaylistVideos, verifyYouTubeVideoById } from './server/youtubePlaylist.ts';
 
 dotenv.config();
 
@@ -2853,6 +2854,58 @@ app.delete('/api/student-data', (req, res) => {
     studentId,
     deletedRecords,
   });
+});
+
+// -------------------------------------------------------------
+// YOUTUBE PLAYLIST VIDEO RETRIEVAL ENDPOINT (FULL PAGINATION)
+// -------------------------------------------------------------
+app.get('/api/youtube/playlist', async (req, res) => {
+  const rawInput =
+    typeof req.query.playlistId === 'string'
+      ? req.query.playlistId
+      : typeof req.query.url === 'string'
+      ? req.query.url
+      : '';
+  const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+
+  if (!rawInput.trim()) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Missing playlistId or url query parameter.',
+      videos: [],
+    });
+  }
+
+  const result = await fetchYouTubePlaylistVideos(rawInput, { forceRefresh });
+  if (!result.ok) {
+    const statusCode = result.error.includes('Invalid YouTube playlist') ? 400 : 502;
+    return res.status(statusCode).json(result);
+  }
+
+  return res.json(result);
+});
+
+app.get('/api/youtube/verify', async (req, res) => {
+  const rawVideoId =
+    typeof req.query.videoId === 'string'
+      ? req.query.videoId
+      : typeof req.query.url === 'string'
+      ? req.query.url
+      : '';
+  const expectedTitle =
+    typeof req.query.expectedTitle === 'string' ? req.query.expectedTitle : undefined;
+
+  if (!rawVideoId.trim()) {
+    return res.status(400).json({
+      ok: false,
+      exists: false,
+      embeddable: false,
+      error: 'Missing videoId or url query parameter.',
+    });
+  }
+
+  const result = await verifyYouTubeVideoById(rawVideoId, expectedTitle);
+  return res.status(result.ok ? 200 : result.error === 'Invalid YouTube video ID.' ? 400 : 200).json(result);
 });
 
 // Mount Vite middleware in development or static files in production, and attach Gemini Live WebSocket bridge

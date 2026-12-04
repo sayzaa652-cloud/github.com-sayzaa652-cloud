@@ -32,9 +32,9 @@ import {
   resolveBoardIdFromString
 } from '../data/boardCurriculumData';
 import { getAdditionalSkillsForStream } from '../data/additionalSkillsData';
-import { getDegreeCatalog, DEGREE_CATALOG } from '../data/degreeAdditionalSkillsData';
+import { getDegreeCatalog, DEGREE_CATALOG, resolveDegreeSkillsEntry } from '../data/degreeAdditionalSkillsData';
 import { AdditionalSkillModule, StudentProfile } from '../types';
-import { DegreeCatalogKey } from '../utils/studentEligibility';
+import { buildCourseModuleFromPlaylist, YouTubePlaylistCatalogData } from '../utils/youtubeCourseBuilder';
 import {
   INDIAN_STATES_FOR_INTERMEDIATE,
   resolveStateFromProfileOrBoard,
@@ -57,7 +57,7 @@ interface MpcCoreLearningHubProps {
   syncedTab?: 'concepts' | 'mindmap' | 'visualization' | 'reallife' | 'quiz' | 'practice' | 'miniproject' | 'resources';
   initialHubMode?: 'academic' | 'additional_skills';
   initialAdditionalSkillsArea?: 'intermediate' | 'degree';
-  initialDegreeKey?: DegreeCatalogKey;
+  initialDegreeKey?: string;
   initialDegreeYearIdx?: number;
   standaloneSkillsContext?: 'degree' | 'mba';
   onBack?: () => void;
@@ -340,11 +340,21 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
   const [additionalSkillsArea, setAdditionalSkillsArea] = useState<'intermediate' | 'degree'>(
     () => initialAdditionalSkillsArea || (standaloneSkillsContext ? 'degree' : 'intermediate')
   );
-  const [selectedDegree, setSelectedDegree] = useState<string>(
-    () => initialDegreeKey || (standaloneSkillsContext === 'mba' ? 'mba' : 'bba')
-  );
+  const [selectedDegree, setSelectedDegree] = useState<string>(() => {
+    const rawKey = initialDegreeKey || (standaloneSkillsContext === 'mba' ? 'mba' : 'bba');
+    return resolveDegreeSkillsEntry(
+      degreeCatalog,
+      rawKey,
+      `${profile?.course || ''} ${profile?.classOrDegree || ''} ${profile?.specialization || ''}`
+    ).degree;
+  });
   const [selectedDegreeYearIdx, setSelectedDegreeYearIdx] = useState<number>(() => {
-    const degEntry = degreeCatalog.find((d) => d.degree === (initialDegreeKey || (standaloneSkillsContext === 'mba' ? 'mba' : 'bba'))) || degreeCatalog[0];
+    const rawKey = initialDegreeKey || (standaloneSkillsContext === 'mba' ? 'mba' : 'bba');
+    const degEntry = resolveDegreeSkillsEntry(
+      degreeCatalog,
+      rawKey,
+      `${profile?.course || ''} ${profile?.classOrDegree || ''} ${profile?.specialization || ''}`
+    );
     const requested = initialDegreeYearIdx ?? 0;
     return Math.min(Math.max(0, requested), Math.max(0, degEntry.years.length - 1));
   });
@@ -354,24 +364,190 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
     return specs.find((s) => rawSpec.includes(s.toLowerCase())) || '';
   });
 
+  const [liveSyncedPlaylists, setLiveSyncedPlaylists] = useState<
+    Record<string, { data?: YouTubePlaylistCatalogData; error?: string }>
+  >({});
+  const [syncingPlaylistId, setSyncingPlaylistId] = useState<string | null>(null);
+
+  const syncPlaylistFromYouTube = React.useCallback(
+    async (playlistId?: string, forceRefresh = false) => {
+      if (!playlistId) return;
+      setSyncingPlaylistId(playlistId);
+      try {
+        const resp = await fetch(
+          `/api/youtube/playlist?playlistId=${encodeURIComponent(playlistId)}${
+            forceRefresh ? '&refresh=true' : ''
+          }`
+        );
+        const json = await resp.json();
+        if (!resp.ok || !json?.ok || !Array.isArray(json.videos) || json.videos.length === 0) {
+          setLiveSyncedPlaylists((prev) => ({
+            ...prev,
+            [playlistId]: {
+              error:
+                json?.error ||
+                'Unable to retrieve YouTube playlist videos right now. Please retry.',
+            },
+          }));
+          return;
+        }
+        setLiveSyncedPlaylists((prev) => ({
+          ...prev,
+          [playlistId]: { data: json as YouTubePlaylistCatalogData },
+        }));
+      } catch {
+        // Keep verified offline/catalog videos intact on transient network failure unless manually retried with forceRefresh
+        if (forceRefresh) {
+          setLiveSyncedPlaylists((prev) => ({
+            ...prev,
+            [playlistId]: {
+              error: 'Network error while fetching YouTube playlist. Please check connection and retry.',
+            },
+          }));
+        }
+      } finally {
+        setSyncingPlaylistId((prev) => (prev === playlistId ? null : prev));
+      }
+    },
+    []
+  );
+
   const currentDegreeCatalog = useMemo(() => {
     return degreeCatalog.find(d => d.degree === selectedDegree) || degreeCatalog[0];
   }, [degreeCatalog, selectedDegree]);
 
   const degreeModules = useMemo(() => {
     const yearObj = currentDegreeCatalog.years[selectedDegreeYearIdx] || currentDegreeCatalog.years[0];
-    return yearObj.modules;
-  }, [currentDegreeCatalog, selectedDegreeYearIdx]);
+    return yearObj.modules.map((mod) => {
+      if (!mod.playlistId) return mod;
+      const synced = liveSyncedPlaylists[mod.playlistId];
+      if (!synced) return mod;
+      if (synced.error) {
+        return buildCourseModuleFromPlaylist(
+          {
+            id: mod.id,
+            title: mod.title,
+            category: mod.category,
+            description: mod.description,
+            iconName: mod.iconName,
+            playlistId: mod.playlistId,
+            playlistUrl: mod.playlistUrl,
+          },
+          null,
+          synced.error
+        );
+      }
+      if (synced.data) {
+        return buildCourseModuleFromPlaylist(
+          {
+            id: mod.id,
+            title: mod.title,
+            category: mod.category,
+            description: mod.description,
+            iconName: mod.iconName,
+            playlistId: mod.playlistId,
+            playlistUrl: mod.playlistUrl,
+          },
+          synced.data
+        );
+      }
+      return mod;
+    });
+  }, [currentDegreeCatalog, selectedDegreeYearIdx, liveSyncedPlaylists]);
 
-  const activeAdditionalSkillsModules = additionalSkillsArea === 'intermediate' ? skillsModules : degreeModules;
+  // Additional Skills State (persisted via storageService)
+  const [initialSkillsProgress] = useState(() => storageService.getAdditionalSkillsProgress());
+  const [selectedSkillCourseId, setSelectedSkillCourseId] = useState<string>(() => {
+    const initialList = (initialAdditionalSkillsArea === 'degree' || standaloneSkillsContext) ? degreeModules : skillsModules;
+    const savedCourseId = initialSkillsProgress.lastOpenedCourseId;
+    if (savedCourseId && initialList.some((c) => c.id === savedCourseId)) {
+      return savedCourseId;
+    }
+    return initialList[0]?.id || 'basic_computer_skills';
+  });
+  const [selectedSkillLessonId, setSelectedSkillLessonId] = useState<string>(() => {
+    const initialList = (initialAdditionalSkillsArea === 'degree' || standaloneSkillsContext) ? degreeModules : skillsModules;
+    const savedCourseId = initialSkillsProgress.lastOpenedCourseId;
+    const savedLessonId = initialSkillsProgress.lastOpenedLessonId;
+    const matchedCourse = initialList.find((c) => c.id === savedCourseId) || initialList[0];
+    if (savedLessonId && matchedCourse?.lessons.some((l) => l.id === savedLessonId)) {
+      return savedLessonId;
+    }
+    return matchedCourse?.lessons[0]?.id || 'comp_1';
+  });
+
+  const [intermediateSelectedCourseIds, setIntermediateSelectedCourseIds] = useState<string[]>(() => {
+    if (initialSkillsProgress.intermediateSelectedCourseIds && initialSkillsProgress.intermediateSelectedCourseIds.length > 0) {
+      return initialSkillsProgress.intermediateSelectedCourseIds;
+    }
+    return initialSkillsProgress.lastOpenedCourseId && skillsModules.some(c => c.id === initialSkillsProgress.lastOpenedCourseId)
+      ? [initialSkillsProgress.lastOpenedCourseId]
+      : skillsModules[0] ? [skillsModules[0].id] : [];
+  });
+
+  const [degreeSelectedCourseIds, setDegreeSelectedCourseIds] = useState<string[]>(() => {
+    if (initialSkillsProgress.degreeSelectedCourseIds && initialSkillsProgress.degreeSelectedCourseIds.length > 0) {
+      return initialSkillsProgress.degreeSelectedCourseIds;
+    }
+    return initialSkillsProgress.lastOpenedCourseId && degreeModules.some(c => c.id === initialSkillsProgress.lastOpenedCourseId)
+      ? [initialSkillsProgress.lastOpenedCourseId]
+      : degreeModules[0] ? [degreeModules[0].id] : [];
+  });
+
+  React.useEffect(() => {
+    if (!selectedSkillCourseId) return;
+    if (additionalSkillsArea === 'intermediate') {
+      setIntermediateSelectedCourseIds(prev => {
+        if (prev[0] === selectedSkillCourseId) return prev;
+        return [selectedSkillCourseId, ...prev.filter(id => id !== selectedSkillCourseId)];
+      });
+    } else {
+      setDegreeSelectedCourseIds(prev => {
+        if (prev[0] === selectedSkillCourseId) return prev;
+        return [selectedSkillCourseId, ...prev.filter(id => id !== selectedSkillCourseId)];
+      });
+    }
+  }, [selectedSkillCourseId, additionalSkillsArea]);
+
+  const activeSelectedCourseIds = additionalSkillsArea === 'intermediate' ? intermediateSelectedCourseIds : degreeSelectedCourseIds;
+
+  const activeAdditionalSkillsModules = useMemo(() => {
+    const rawModules = additionalSkillsArea === 'intermediate' ? skillsModules : degreeModules;
+    if (!activeSelectedCourseIds || activeSelectedCourseIds.length === 0) return rawModules;
+
+    const ordered: AdditionalSkillModule[] = [];
+    const addedIds = new Set<string>();
+
+    for (const id of activeSelectedCourseIds) {
+      const mod = rawModules.find((c) => c.id === id);
+      if (mod && !addedIds.has(mod.id)) {
+        ordered.push(mod);
+        addedIds.add(mod.id);
+      }
+    }
+
+    for (const mod of rawModules) {
+      if (!addedIds.has(mod.id)) {
+        ordered.push(mod);
+        addedIds.add(mod.id);
+      }
+    }
+
+    return ordered;
+  }, [additionalSkillsArea, skillsModules, degreeModules, activeSelectedCourseIds]);
 
   React.useEffect(() => {
     if (!standaloneSkillsContext && !initialHubMode && !initialAdditionalSkillsArea && !initialDegreeKey) {
       return;
     }
     const nextArea = initialAdditionalSkillsArea || (standaloneSkillsContext ? 'degree' : 'intermediate');
-    const nextDegree = initialDegreeKey || (standaloneSkillsContext === 'mba' ? 'mba' : 'bba');
-    const degEntry = degreeCatalog.find((d) => d.degree === nextDegree) || degreeCatalog[0];
+    const rawKey = initialDegreeKey || (standaloneSkillsContext === 'mba' ? 'mba' : 'bba');
+    const degEntry = resolveDegreeSkillsEntry(
+      degreeCatalog,
+      rawKey,
+      `${profile?.course || ''} ${profile?.classOrDegree || ''} ${profile?.specialization || ''}`
+    );
+    const nextDegree = degEntry.degree;
     const nextYearIdx = Math.min(Math.max(0, initialDegreeYearIdx ?? 0), Math.max(0, degEntry.years.length - 1));
     const nextModules = degEntry.years[nextYearIdx]?.modules || degEntry.years[0].modules;
 
@@ -388,11 +564,11 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
       );
       setSelectedSkillLessonId((prev) => {
         const hasPrev = nextModules.some((m) => m.lessons.some((l) => l.id === prev));
-        return hasPrev ? prev : nextModules[0].lessons[0]?.id || 'comp_1';
+        return hasPrev ? prev : nextModules[0].lessons[0]?.id || '';
       });
     }
 
-    if (nextDegree === 'mba') {
+    if (rawKey === 'mba') {
       const rawSpec = (profile?.specialization || '').toLowerCase();
       const specs = degEntry.years[0]?.specializations || [];
       const matchedSpec = specs.find((s) => rawSpec.includes(s.toLowerCase()));
@@ -405,6 +581,8 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
     initialDegreeKey,
     initialDegreeYearIdx,
     degreeCatalog,
+    profile?.course,
+    profile?.classOrDegree,
     profile?.specialization
   ]);
 
@@ -452,26 +630,6 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile?.boardOrUniversity, profile?.state, profile?.streamOrGroup, profile?.branchOrCombination, profile?.yearOfStudy, profile?.classOrDegree, syncedBoard, syncedClassLevel, syncedStream, syncedTab]);
 
-  // Additional Skills State (persisted via storageService)
-  const [initialSkillsProgress] = useState(() => storageService.getAdditionalSkillsProgress());
-  const [selectedSkillCourseId, setSelectedSkillCourseId] = useState<string>(() => {
-    const initialList = (initialAdditionalSkillsArea === 'degree' || standaloneSkillsContext) ? degreeModules : skillsModules;
-    const savedCourseId = initialSkillsProgress.lastOpenedCourseId;
-    if (savedCourseId && initialList.some((c) => c.id === savedCourseId)) {
-      return savedCourseId;
-    }
-    return initialList[0]?.id || 'basic_computer_skills';
-  });
-  const [selectedSkillLessonId, setSelectedSkillLessonId] = useState<string>(() => {
-    const initialList = (initialAdditionalSkillsArea === 'degree' || standaloneSkillsContext) ? degreeModules : skillsModules;
-    const savedCourseId = initialSkillsProgress.lastOpenedCourseId;
-    const savedLessonId = initialSkillsProgress.lastOpenedLessonId;
-    const matchedCourse = initialList.find((c) => c.id === savedCourseId) || initialList[0];
-    if (savedLessonId && matchedCourse?.lessons.some((l) => l.id === savedLessonId)) {
-      return savedLessonId;
-    }
-    return matchedCourse?.lessons[0]?.id || 'comp_1';
-  });
   const [completedSkillLessons, setCompletedSkillLessons] = useState<Record<string, boolean>>(
     () => initialSkillsProgress.completedLessons || {}
   );
@@ -489,9 +647,32 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
       lessonQuizStates: skillQuizStates,
       courseFinalQuizStates,
       lastOpenedCourseId: selectedSkillCourseId,
-      lastOpenedLessonId: selectedSkillLessonId
+      lastOpenedLessonId: selectedSkillLessonId,
+      intermediateSelectedCourseIds,
+      degreeSelectedCourseIds
     });
-  }, [completedSkillLessons, skillQuizStates, courseFinalQuizStates, selectedSkillCourseId, selectedSkillLessonId]);
+  }, [completedSkillLessons, skillQuizStates, courseFinalQuizStates, selectedSkillCourseId, selectedSkillLessonId, intermediateSelectedCourseIds, degreeSelectedCourseIds]);
+
+  // Trigger live paginated YouTube sync once per playlist when inspecting a Degree skill module
+  React.useEffect(() => {
+    if (additionalSkillsArea !== 'degree') return;
+    const currentCourse =
+      degreeModules.find((c) => c.id === selectedSkillCourseId) || degreeModules[0];
+    if (
+      currentCourse?.playlistId &&
+      !liveSyncedPlaylists[currentCourse.playlistId] &&
+      syncingPlaylistId !== currentCourse.playlistId
+    ) {
+      void syncPlaylistFromYouTube(currentCourse.playlistId, false);
+    }
+  }, [
+    additionalSkillsArea,
+    degreeModules,
+    selectedSkillCourseId,
+    liveSyncedPlaylists,
+    syncingPlaylistId,
+    syncPlaylistFromYouTube
+  ]);
 
   // AI English Communication Coach State
   const [englishLevel, setEnglishLevel] = useState<'Beginner' | 'Intermediate' | 'Advanced'>('Intermediate');
@@ -1390,7 +1571,7 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
                 setSelectedDegreeYearIdx(0);
                 const firstMod = DEGREE_CATALOG[0].years[0].modules[0];
                 setSelectedSkillCourseId(firstMod.id);
-                setSelectedSkillLessonId(firstMod.lessons[0].id);
+                setSelectedSkillLessonId(firstMod.lessons[0]?.id || '');
               }}
               className={`flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
                 additionalSkillsArea === 'degree'
@@ -1418,7 +1599,7 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
               </div>
 
               {/* Degree Buttons */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
                 {degreeCatalog.map(deg => {
                   const isSelected = selectedDegree === deg.degree;
                   return (
@@ -1430,7 +1611,7 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
                         setSelectedDegreeSpecialization('');
                         const firstMod = deg.years[0].modules[0];
                         setSelectedSkillCourseId(firstMod.id);
-                        setSelectedSkillLessonId(firstMod.lessons[0].id);
+                        setSelectedSkillLessonId(firstMod.lessons[0]?.id || '');
                       }}
                       className={`p-3 rounded-2xl text-xs font-extrabold transition-all cursor-pointer border text-center flex flex-col items-center justify-center gap-1 ${
                         isSelected
@@ -1438,9 +1619,9 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
                           : 'bg-white text-[#2D2226] border-[#D5A3AE]/60 hover:bg-[#FAF4EE]'
                       }`}
                     >
-                      <span className="uppercase tracking-wider">{deg.degree}</span>
+                      <span className="uppercase tracking-wider">{deg.degree.replace('_', ' ')}</span>
                       <span className={`text-[9px] font-semibold truncate max-w-full ${isSelected ? 'text-amber-200' : 'text-[#6C555C]'}`}>
-                        {deg.degreeLabel.split(' ')[0]}
+                        {deg.degreeLabel.replace(/^\d+\.\s*/, '').split('(')[0].trim()}
                       </span>
                     </button>
                   );
@@ -1463,7 +1644,7 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
                           const firstMod = yr.modules[0];
                           if (firstMod) {
                             setSelectedSkillCourseId(firstMod.id);
-                            setSelectedSkillLessonId(firstMod.lessons[0].id);
+                            setSelectedSkillLessonId(firstMod.lessons[0]?.id || '');
                           }
                         }}
                         className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border ${
@@ -1541,12 +1722,13 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
             {activeAdditionalSkillsModules.map(course => {
               const isSelected = selectedSkillCourseId === course.id;
               const completedCount = course.lessons.filter(l => completedSkillLessons[l.id]).length;
+              const isUnavailable = Boolean(course.loadError) || course.lessons.length === 0;
               return (
                 <button
                   key={course.id}
                   onClick={() => {
                     setSelectedSkillCourseId(course.id);
-                    setSelectedSkillLessonId(course.lessons[0].id);
+                    setSelectedSkillLessonId(course.lessons[0]?.id || '');
                   }}
                   className={`p-5 rounded-2xl border-2 text-left transition-all cursor-pointer flex flex-col justify-between space-y-3 ${
                     isSelected
@@ -1576,9 +1758,13 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
                   </div>
 
                   <div className="pt-3 border-t border-[#D5A3AE]/40 flex items-center justify-between text-xs font-semibold">
-                    <span>{course.lessons.length} Lessons</span>
+                    <span>
+                      {isUnavailable
+                        ? 'Playlist Unavailable'
+                        : `${course.lessons.length} ${course.lessons.length === 1 ? 'Lesson' : 'Lessons'}`}
+                    </span>
                     <span className={isSelected ? 'text-amber-300' : 'text-[#722F45]'}>
-                      {completedCount}/{course.lessons.length} Done
+                      {isUnavailable ? 'Retry Sync' : `${completedCount}/${course.lessons.length} Done`}
                     </span>
                   </div>
                 </button>
@@ -1590,76 +1776,159 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
           {(() => {
             const course = activeAdditionalSkillsModules.find(c => c.id === selectedSkillCourseId) || activeAdditionalSkillsModules[0];
             const activeLesson = course.lessons.find(l => l.id === selectedSkillLessonId) || course.lessons[0];
+            const isSyncingCourse = Boolean(course.playlistId && syncingPlaylistId === course.playlistId);
 
             return (
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 {/* Course Lessons Sidebar */}
                 <div className="space-y-3">
-                  <div className="p-4 rounded-2xl bg-[#722F45] text-white space-y-1">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                      Course Curriculum Roadmap
-                    </span>
+                  <div className="p-4 rounded-2xl bg-[#722F45] text-white space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                        Course Curriculum Roadmap
+                      </span>
+                      {course.lessons.length > 0 && (
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-white/15 text-white">
+                          {course.lessons.length} {course.lessons.length === 1 ? 'Video' : 'Videos'}
+                        </span>
+                      )}
+                    </div>
                     <h3 className="font-extrabold text-base flex items-center gap-2">
                       {renderIconByName(course.iconName, "w-5 h-5 text-amber-300")}
                       <span>{course.title}</span>
                     </h3>
-                  </div>
-
-                  <div className="space-y-2">
-                    {course.lessons.map((lesson, idx) => {
-                      const isSelected = lesson.id === activeLesson.id;
-                      const isDone = completedSkillLessons[lesson.id];
-                      const lessonQuizScore = skillQuizStates[lesson.id];
-                      return (
-                        <button
-                          key={lesson.id}
-                          onClick={() => {
-                            setSelectedSkillLessonId(lesson.id);
-                            if (course.id === 'english_comm') {
-                              setEnglishModuleViewMode('lesson');
-                            }
-                          }}
-                          className={`w-full p-4 rounded-2xl text-left border transition-all cursor-pointer flex items-center justify-between gap-3 ${
-                            isSelected
-                              ? 'bg-[#722F45] text-white border-[#722F45] shadow-sm'
-                              : 'bg-[#FAF4EE] text-[#2D2226] border-[#D5A3AE]/60 hover:border-[#722F45]'
-                          }`}
-                        >
-                          <div className="space-y-0.5 min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className={`text-[10px] font-extrabold uppercase ${
-                                isSelected ? 'text-amber-300' : 'text-[#8C4057]'
-                              }`}>
-                                Lesson {idx + 1} • {lesson.durationMinutes} Mins
-                              </span>
-                              {lessonQuizScore?.submitted && (
-                                <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
-                                  isSelected
-                                    ? 'bg-emerald-400/25 text-emerald-200 border border-emerald-300/40'
-                                    : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
-                                }`}>
-                                  Quiz {lessonQuizScore.score}/{lessonQuizScore.total}
-                                </span>
-                              )}
-                            </div>
-                            <h4 className="font-extrabold text-xs sm:text-sm line-clamp-1">
-                              {lesson.title}
-                            </h4>
-                          </div>
-
-                          {isDone ? (
-                            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-                          ) : (
-                            <ChevronRight className={`w-4 h-4 shrink-0 ${isSelected ? 'text-white' : 'text-[#D5A3AE]'}`} />
+                    {course.playlistId && (
+                      <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-white/85">
+                        <span className="truncate">{course.channelName || 'YouTube Playlist'}</span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isSyncingCourse}
+                            onClick={() => syncPlaylistFromYouTube(course.playlistId, true)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white font-bold cursor-pointer disabled:opacity-60"
+                          >
+                            <RotateCcw className={`w-3 h-3 ${isSyncingCourse ? 'animate-spin' : ''}`} />
+                            <span>{isSyncingCourse ? 'Syncing...' : 'Sync Playlist'}</span>
+                          </button>
+                          {course.playlistUrl && (
+                            <a
+                              href={course.playlistUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-amber-300 hover:underline font-bold"
+                            >
+                              <span>Playlist</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
                           )}
-                        </button>
-                      );
-                    })}
+                        </div>
+                      </div>
+                    )}
                   </div>
+
+                  {course.lessons.length > 0 ? (
+                    <div className={`space-y-2 ${course.lessons.length > 8 ? 'max-h-[72vh] overflow-y-auto pr-1' : ''}`}>
+                      {course.lessons.map((lesson, idx) => {
+                        const isSelected = activeLesson ? lesson.id === activeLesson.id : false;
+                        const isDone = completedSkillLessons[lesson.id];
+                        const lessonQuizScore = skillQuizStates[lesson.id];
+                        const videoDuration = lesson.youtubeResources?.[0]?.duration;
+                        return (
+                          <button
+                            key={lesson.id}
+                            onClick={() => {
+                              setSelectedSkillLessonId(lesson.id);
+                              if (course.id === 'english_comm') {
+                                setEnglishModuleViewMode('lesson');
+                              }
+                            }}
+                            className={`w-full p-4 rounded-2xl text-left border transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                              isSelected
+                                ? 'bg-[#722F45] text-white border-[#722F45] shadow-sm'
+                                : 'bg-[#FAF4EE] text-[#2D2226] border-[#D5A3AE]/60 hover:border-[#722F45]'
+                            }`}
+                          >
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className={`text-[10px] font-extrabold uppercase ${
+                                  isSelected ? 'text-amber-300' : 'text-[#8C4057]'
+                                }`}>
+                                  Lesson {idx + 1} • {videoDuration || `${lesson.durationMinutes} Mins`}
+                                </span>
+                                {lessonQuizScore?.submitted && (
+                                  <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
+                                    isSelected
+                                      ? 'bg-emerald-400/25 text-emerald-200 border border-emerald-300/40'
+                                      : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                                  }`}>
+                                    Quiz {lessonQuizScore.score}/{lessonQuizScore.total}
+                                  </span>
+                                )}
+                              </div>
+                              <h4 className="font-extrabold text-xs sm:text-sm line-clamp-2">
+                                {lesson.title}
+                              </h4>
+                            </div>
+
+                            {isDone ? (
+                              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                            ) : (
+                              <ChevronRight className={`w-4 h-4 shrink-0 ${isSelected ? 'text-white' : 'text-[#D5A3AE]'}`} />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 text-xs space-y-2">
+                      <p className="font-bold">No playable videos loaded for this playlist.</p>
+                      <p>{course.loadError || 'Click Sync Playlist to retrieve videos from YouTube.'}</p>
+                    </div>
+                  )}
                 </div>
 
                 {/* Active Lesson Content Viewer */}
                 <div className="lg:col-span-2 space-y-6 p-4 sm:p-6 rounded-3xl bg-[#FAF4EE] border-2 border-[#D5A3AE]/70 min-w-0">
+                  {(!activeLesson || course.loadError || course.lessons.length === 0) ? (
+                    <div className="p-6 rounded-2xl bg-white border-2 border-rose-200 space-y-4 text-center">
+                      <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center mx-auto">
+                        <AlertTriangle className="w-6 h-6" />
+                      </div>
+                      <div className="space-y-1.5 max-w-lg mx-auto">
+                        <h4 className="text-lg font-extrabold text-[#722F45]">
+                          YouTube Playlist Resource Unavailable
+                        </h4>
+                        <p className="text-xs sm:text-sm text-[#5A454C] leading-relaxed">
+                          {course.loadError || 'Unable to retrieve playlist videos from YouTube right now. PathFinder does not generate placeholder single lessons when playlist items are unavailable.'}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                        {course.playlistId && (
+                          <button
+                            type="button"
+                            disabled={isSyncingCourse}
+                            onClick={() => syncPlaylistFromYouTube(course.playlistId, true)}
+                            className="px-4 py-2.5 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                          >
+                            <RotateCcw className={`w-4 h-4 ${isSyncingCourse ? 'animate-spin' : ''}`} />
+                            <span>{isSyncingCourse ? 'Retrying YouTube Sync...' : 'Retry Playlist Retrieval'}</span>
+                          </button>
+                        )}
+                        {course.playlistUrl && (
+                          <a
+                            href={course.playlistUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-4 py-2.5 rounded-xl bg-white border border-[#D5A3AE] text-[#722F45] text-xs font-bold inline-flex items-center gap-2 hover:bg-[#FAF4EE]"
+                          >
+                            <Youtube className="w-4 h-4 text-rose-600" />
+                            <span>Open Playlist on YouTube</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  ) : null}
                   {course.id === 'english_comm' && (
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-1.5 rounded-2xl bg-white border border-[#D5A3AE]/60">
                       <button
@@ -1947,7 +2216,7 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
                         </div>
                       </div>
                     </div>
-                  ) : (
+                  ) : activeLesson ? (
                     <AdditionalSkillLessonViewer
                       course={course}
                       lesson={activeLesson}
@@ -1976,7 +2245,7 @@ export const MpcCoreLearningHub: React.FC<MpcCoreLearningHubProps> = ({
                         }))
                       }
                     />
-                  )}
+                  ) : null}
                 </div>
               </div>
             );

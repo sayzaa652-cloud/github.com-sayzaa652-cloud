@@ -7,6 +7,7 @@ import {
 import { Assessment, AssessmentQuestion, AssessmentResult, LearningResource, TopicScore, SkillGapItem } from '../types';
 import { storageService } from '../services/storageService';
 import { generateSkillGapItems } from '../services/skillGapService';
+import { isLongCourseAssessmentLevel } from '../utils/studentEligibility';
 
 interface AssessmentEngineProps {
   assessment: Assessment;
@@ -126,6 +127,11 @@ export const AssessmentEngine: React.FC<AssessmentEngineProps> = ({
 
     const percentage = Math.round((score / totalQuestions) * 100);
 
+    const isLongCourse = isLongCourseAssessmentLevel(
+      assessment.educationLevel,
+      assessment.courseOrGroup
+    );
+
     const recommendedResources: LearningResource[] = [
       {
         title: `${assessment.specialization} Advanced Problem Solving Lab`,
@@ -135,14 +141,23 @@ export const AssessmentEngine: React.FC<AssessmentEngineProps> = ({
         linkText: 'Start Guided Lab',
         focusArea: skillGaps[0] || 'Core Theory'
       },
-      {
-        title: `${assessment.specialization} Foundational Reference`,
-        type: 'Interactive Book',
-        provider: 'Open Education Consortium',
-        description: 'Comprehensive explanations, step-by-step problem sets, and formula cheat sheets.',
-        linkText: 'Access Reference Guide',
-        focusArea: 'Academic Rigor'
-      }
+      isLongCourse
+        ? {
+            title: `${assessment.specialization} Foundational Reference`,
+            type: 'Interactive Book',
+            provider: 'Open Education Consortium',
+            description: 'Comprehensive explanations, step-by-step problem sets, and formula cheat sheets.',
+            linkText: 'Access Reference Guide',
+            focusArea: 'Academic Rigor'
+          }
+        : {
+            title: `${assessment.specialization} Concept Practice & Formula Drills`,
+            type: 'Practice Lab',
+            provider: 'PathFinder AI Academy',
+            description: 'Step-by-step worked examples, topic drills, and quick revision exercises.',
+            linkText: 'Start Concept Drills',
+            focusArea: 'Academic Rigor'
+          }
     ];
 
     const finalResult: AssessmentResult = {
@@ -925,7 +940,13 @@ export const AssessmentEngine: React.FC<AssessmentEngineProps> = ({
                   <span>Recommended Learning Resources</span>
                 </h4>
                 <div className="space-y-2">
-                  {result.recommendedResources.map((res) => (
+                  {result.recommendedResources
+                    .filter(
+                      (res) =>
+                        res.type !== 'Interactive Book' ||
+                        isLongCourseAssessmentLevel(result.educationLevel, result.specialization)
+                    )
+                    .map((res) => (
                     <div key={res.title} className="p-2.5 rounded-lg bg-[#F9ECE0] border border-[#D5A3AE]/50 text-xs">
                       <p className="font-bold text-[#722F45]">{res.title}</p>
                       <p className="text-[11px] text-[#5A454C] mt-0.5">{res.description}</p>

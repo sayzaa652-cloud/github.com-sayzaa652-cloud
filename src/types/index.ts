@@ -543,6 +543,8 @@ export interface AdditionalSkillLesson {
     url: string;
     topicCovered: string;
     learningOrder: number;
+    duration?: string;
+    videoId?: string;
     difficultyLevel?: 'Beginner' | 'Intermediate' | 'Advanced';
     isVerified?: boolean;
     verificationLabel?: string;
@@ -555,6 +557,11 @@ export interface AdditionalSkillModule {
   category: string;
   description: string;
   iconName: string;
+  playlistId?: string;
+  playlistUrl?: string;
+  playlistTitle?: string;
+  channelName?: string;
+  loadError?: string;
   lessons: AdditionalSkillLesson[];
   completedLessonsCount: number;
   totalLessonsCount: number;

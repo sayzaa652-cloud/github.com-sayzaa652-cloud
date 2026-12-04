@@ -124,17 +124,19 @@ export const WeeklyQuizView: React.FC<WeeklyQuizViewProps> = ({ profile, onOpenP
     );
   }, [targetQuizCategory, profile]);
 
-  // Build continuous quizzes from Week 1 through the current calendar week
+  // Build continuous quizzes from Week 1 through 48 (all 12 months / 1-year continuous learning)
   const visibleQuizzes = useMemo(
     () =>
       getContinuousWeeklyQuizzes({
         targetLevel: targetQuizCategory,
         profile,
-        upToWeekNumber: cycleContext.currentWeekNumber,
+        upToWeekNumber: Math.max(cycleContext.currentWeekNumber, 48),
         aiCachedByQuizId
       }),
     [targetQuizCategory, profile, cycleContext.currentWeekNumber, aiCachedByQuizId]
   );
+
+
 
   // Optional one-time cached AI enrichment for the active Week 5+ cycle (zero repeat API calls)
   useEffect(() => {
@@ -224,6 +226,16 @@ export const WeeklyQuizView: React.FC<WeeklyQuizViewProps> = ({ profile, onOpenP
         count++;
       }
     });
+    return count;
+  }, [visibleQuizzes, attemptsByQuizId]);
+
+  const completedMonthsCount = useMemo(() => {
+    let count = 0;
+    for (let m = 1; m <= 12; m++) {
+      const monthWeeks = visibleQuizzes.filter(q => (q.monthNumber || Math.floor((q.weekNumber - 1) / 4) + 1) === m);
+      const allMonthCompleted = monthWeeks.length > 0 && monthWeeks.every(q => (attemptsByQuizId.get(q.id)?.length || 0) > 0);
+      if (allMonthCompleted) count++;
+    }
     return count;
   }, [visibleQuizzes, attemptsByQuizId]);
 
@@ -788,24 +800,24 @@ export const WeeklyQuizView: React.FC<WeeklyQuizViewProps> = ({ profile, onOpenP
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="p-5 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE]/60 shadow-2xs">
           <span className="text-[10px] uppercase font-bold text-[#8C4057] block">
-            Unlocked Weekly Cycles ({targetQuizCategory})
+            1-Year Learning Progress (12 Months)
           </span>
           <span className="text-2xl sm:text-3xl font-extrabold text-[#722F45] mt-1 block tabular-nums">
-            {visibleQuizzes.length} Weeks
+            {completedMonthsCount} / 12 Months
           </span>
           <span className="text-xs text-[#5A454C] block mt-0.5">
-            Month 1 through Month {cycleContext.currentMonthNumber} (automatic weekly progression)
+            Continuous 365-day curriculum (Months 1–12 unlocked automatically)
           </span>
         </div>
         <div className="p-5 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE]/60 shadow-2xs">
           <span className="text-[10px] uppercase font-bold text-[#8C4057] block">
-            Weeks Completed ({targetQuizCategory})
+            Quizzes Completed ({targetQuizCategory})
           </span>
           <span className="text-2xl sm:text-3xl font-extrabold text-emerald-700 mt-1 block tabular-nums">
             {completedVisibleQuizCount} / {visibleQuizzes.length}
           </span>
           <span className="text-xs text-[#5A454C] block mt-0.5">
-            {studentAttempts.length} total saved {studentAttempts.length === 1 ? 'attempt' : 'attempts'} across all cycles
+            {studentAttempts.length} total saved {studentAttempts.length === 1 ? 'attempt' : 'attempts'} across all months
           </span>
         </div>
         <div className="p-5 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE]/60 shadow-2xs">
@@ -822,7 +834,7 @@ export const WeeklyQuizView: React.FC<WeeklyQuizViewProps> = ({ profile, onOpenP
           <span className="text-xs text-[#5A454C] block mt-0.5">
             {targetQuizCategory === 'Diploma' && diplomaInfo
               ? [diplomaInfo.yearOfStudy, diplomaInfo.semester].filter(Boolean).join(' · ') || diplomaInfo.rigorTier
-              : '4 separate weekly tracks every week'}
+              : 'Full 1-year progression (Months 1–12)'}
           </span>
         </div>
       </div>
@@ -891,23 +903,29 @@ export const WeeklyQuizView: React.FC<WeeklyQuizViewProps> = ({ profile, onOpenP
                     : 'bg-[#FFF9F2] text-[#722F45] border border-[#D5A3AE]/60 hover:bg-[#E8D5C4]/40'
                 }`}
               >
-                All Unlocked Months (Weeks 1–{cycleContext.currentWeekNumber})
+                All 12 Months (Months 1–12)
               </button>
               {availableMonths.map((m) => {
                 const startW = (m - 1) * 4 + 1;
-                const endW = Math.min(m * 4, cycleContext.currentWeekNumber);
+                const endW = m * 4;
+                const monthWeeks = visibleQuizzes.filter(q => (q.monthNumber || Math.floor((q.weekNumber - 1) / 4) + 1) === m);
+                const isMonthCompleted = monthWeeks.length > 0 && monthWeeks.every(q => (attemptsByQuizId.get(q.id)?.length || 0) > 0);
+
                 return (
                   <button
                     key={m}
                     type="button"
                     onClick={() => setSelectedMonthFilter(m)}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
                       selectedMonthFilter === m
                         ? 'bg-[#722F45] text-white'
+                        : isMonthCompleted
+                        ? 'bg-emerald-50 text-emerald-900 border border-emerald-300 hover:bg-emerald-100'
                         : 'bg-[#FFF9F2] text-[#722F45] border border-[#D5A3AE]/60 hover:bg-[#E8D5C4]/40'
                     }`}
                   >
-                    Month {m} (Weeks {startW}–{endW})
+                    <span>Month {m}</span>
+                    {isMonthCompleted && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />}
                   </button>
                 );
               })}
