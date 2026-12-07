@@ -11,6 +11,8 @@ export interface StudentComplianceState {
   declaredAge?: number;
   parentalConsentConfirmed: boolean;
   parentalConsentAt: string | null;
+  guardianByokAuthorized?: boolean;
+  guardianByokAuthorizedAt?: string | null;
   privacySettings: StudentPrivacySettings;
 }
 
@@ -189,6 +191,8 @@ const DEFAULT_COMPLIANCE: StudentComplianceState = {
   ageGroup: 'unverified',
   parentalConsentConfirmed: false,
   parentalConsentAt: null,
+  guardianByokAuthorized: false,
+  guardianByokAuthorizedAt: null,
   privacySettings: {
     minimizeAiContext: true,
     allowPersonalization: true,
@@ -222,6 +226,8 @@ function normalizeStudentPayload(raw: any): AuthenticatedStudent {
           declaredAge: typeof raw.compliance.declaredAge === 'number' ? raw.compliance.declaredAge : undefined,
           parentalConsentConfirmed: Boolean(raw.compliance.parentalConsentConfirmed),
           parentalConsentAt: raw.compliance.parentalConsentAt || null,
+          guardianByokAuthorized: Boolean(raw.compliance.guardianByokAuthorized),
+          guardianByokAuthorizedAt: raw.compliance.guardianByokAuthorizedAt || null,
           privacySettings: {
             minimizeAiContext: Boolean(raw.compliance.privacySettings?.minimizeAiContext),
             allowPersonalization: raw.compliance.privacySettings?.allowPersonalization ?? true,
@@ -346,6 +352,7 @@ export const authService = {
     declaredAge?: number;
     ageGroup?: StudentAgeGroup;
     parentalConsentConfirmed?: boolean;
+    guardianByokAuthorized?: boolean;
   }): Promise<{ ok: boolean; student?: AuthenticatedStudent; error?: string }> {
     try {
       const res = await fetch('/api/auth/register', {
@@ -650,6 +657,7 @@ export const authService = {
     declaredAge?: number | null;
     ageGroup?: StudentAgeGroup;
     parentalConsentConfirmed?: boolean;
+    guardianByokAuthorized?: boolean;
     minimizeAiContext?: boolean;
     allowPersonalization?: boolean;
   }): Promise<{

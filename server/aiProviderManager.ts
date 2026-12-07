@@ -11,6 +11,8 @@ import {
 } from './byokVault.ts';
 import {
   getStudentComplianceState,
+  isMinor15To17Compliance,
+  isMinorUnder15Compliance,
   type StudentComplianceState,
 } from './studentAuth.ts';
 import {
@@ -55,11 +57,11 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     name: BYOK_PROVIDER_CATALOG.google_gemini.name,
     category: 'student_byok',
     envKeyName: null,
-    minAgeAllowed: 18,
-    under18PermittedWithConsent: false,
+    minAgeAllowed: 15,
+    under18PermittedWithConsent: true,
     under18PolicySummary: BYOK_PROVIDER_CATALOG.google_gemini.officialTermsSummary,
     officialComplianceNote:
-      '18+ verified student accounts only. Your own Google AI Studio key is encrypted via AES-256-GCM; PathFinder never charges fees or uses shared keys.',
+      'Eligible for 18+ verified accounts AND ages 15–17 via a parent/guardian-managed Google account with confirmed guardian consent & API setup authorization. Keys are encrypted via AES-256-GCM; provider usage costs are separate from PathFinder AI subscription fees and no developer fallback keys are used.',
     defaultModel: 'gemini-4-hydrogen',
     models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-live'],
     supportsChat: true,
@@ -70,11 +72,11 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     name: BYOK_PROVIDER_CATALOG.xai_grok.name,
     category: 'student_byok',
     envKeyName: null,
-    minAgeAllowed: 18,
-    under18PermittedWithConsent: false,
+    minAgeAllowed: 15,
+    under18PermittedWithConsent: true,
     under18PolicySummary: BYOK_PROVIDER_CATALOG.xai_grok.officialTermsSummary,
     officialComplianceNote:
-      '18+ verified student accounts only for self-serve xAI Console developer API keys. PathFinder never charges fees; usage belongs strictly to your own xAI account.',
+      'Eligible for 18+ verified accounts AND ages 15–17 via a parent/guardian-managed xAI Console account with confirmed guardian consent & API setup authorization. Provider API usage costs belong strictly to the authorized account and remain separate from PathFinder AI subscription fees.',
     defaultModel: 'grok-3-mini',
     models: ['grok-3-mini', 'grok-3', 'grok-2-latest'],
     supportsChat: true,
@@ -89,7 +91,7 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     under18PermittedWithConsent: false,
     under18PolicySummary: BYOK_PROVIDER_CATALOG.openai.officialTermsSummary,
     officialComplianceNote:
-      '18+ verified student accounts only for self-serve OpenAI developer keys. PathFinder never charges you; any API usage belongs strictly to your OpenAI account.',
+      '18+ verified student accounts only for self-serve OpenAI developer keys. API usage costs belong strictly to your OpenAI account and remain separate from PathFinder AI subscription fees.',
     defaultModel: 'gpt-4o-mini',
     models: ['gpt-4o-mini', 'gpt-4o'],
     supportsChat: true,
@@ -104,7 +106,7 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     under18PermittedWithConsent: false,
     under18PolicySummary: BYOK_PROVIDER_CATALOG.anthropic.officialTermsSummary,
     officialComplianceNote:
-      '18+ verified student accounts only per Anthropic Consumer & Commercial API Console Terms. Usage and billing belong strictly to your Anthropic Console account.',
+      '18+ verified student accounts only per Anthropic Consumer & Commercial API Console Terms. Usage and billing belong strictly to your Anthropic Console account and remain separate from PathFinder AI subscription fees.',
     defaultModel: 'claude-3-5-haiku-latest',
     models: ['claude-3-5-haiku-latest', 'claude-3-5-sonnet-latest'],
     supportsChat: true,
@@ -119,7 +121,7 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     under18PermittedWithConsent: false,
     under18PolicySummary: BYOK_PROVIDER_CATALOG.mistral.officialTermsSummary,
     officialComplianceNote:
-      '18+ verified student accounts only for self-serve La Plateforme API keys & billing. Usage belongs strictly to your Mistral account.',
+      '18+ verified student accounts only for self-serve La Plateforme API keys & billing. Usage belongs strictly to your Mistral account and remains separate from PathFinder AI subscription fees.',
     defaultModel: 'mistral-small-latest',
     models: ['mistral-small-latest', 'mistral-medium-latest'],
     supportsChat: true,
@@ -134,7 +136,7 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     under18PermittedWithConsent: false,
     under18PolicySummary: BYOK_PROVIDER_CATALOG.groq.officialTermsSummary,
     officialComplianceNote:
-      'Strictly 18+ verified adult accounts only per GroqCloud Services Agreement. Usage belongs strictly to your GroqCloud account.',
+      'Strictly 18+ verified adult accounts only per GroqCloud Services Agreement. Usage belongs strictly to your GroqCloud account and remains separate from PathFinder AI subscription fees.',
     defaultModel: 'llama-3.3-70b-versatile',
     models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
     supportsChat: true,
@@ -142,15 +144,15 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
   },
   {
     id: 'local_academic_engine',
-    name: 'Built-in Academic & Curriculum Engine (Free Non-AI)',
+    name: 'Built-in Academic & Curriculum Engine (Non-AI)',
     category: 'local_fallback',
     envKeyName: null,
     minAgeAllowed: 5,
     under18PermittedWithConsent: true,
     under18PolicySummary:
-      'Zero external AI data transfer. Safe and 100% free for every student age group (ages 15–17 Class 10/Inter and 18+ Degree/MBA).',
+      'Zero external AI data transfer. Available under your PathFinder account access rules for all student age groups (ages 15–17 Class 10/Inter and 18+ Degree/MBA).',
     officialComplianceNote:
-      'Powers Daily & Weekly Quizzes, Study Planner, Smart Notes, Syllabi across 28 Indian states, Career Explorer, Skill Gap Tracker, and Roadmaps continuously without needing any API key.',
+      'Powers Daily & Weekly Quizzes, Study Planner, Smart Notes, Syllabi across 28 Indian states, Career Explorer, Skill Gap Tracker, and Roadmaps under standard PathFinder account access rules without needing an external AI API key.',
     defaultModel: 'Local Curated Engine v1',
     models: ['Local Curated Engine v1'],
     supportsChat: false,
@@ -363,7 +365,7 @@ export function evaluateProviderForCompliance(
     return {
       permitted: true,
       reason:
-        'Built-in curriculum & non-AI study tools are 100% free, permitted, and active for every age group.',
+        'Built-in curriculum & non-AI study tools follow your standard PathFinder AI account access rules for every age group.',
     };
   }
 
@@ -371,24 +373,47 @@ export function evaluateProviderForCompliance(
     return {
       permitted: false,
       reason:
-        'Age verification pending. Confirm 18+ eligibility in Privacy & Age Settings before connecting your own API key.',
+        'Age verification pending. Confirm 15–17 (with parent/guardian for Gemini or Grok) or 18+ eligibility in Privacy & Age Settings before connecting an API key.',
+    };
+  }
+
+  if (isMinorUnder15Compliance(compliance)) {
+    return {
+      permitted: false,
+      reason: `Disabled for students under age 15. Built-in quizzes, notes, syllabi, and roadmaps remain active under your PathFinder account access rules.`,
     };
   }
 
   if (
     compliance.ageGroup === 'under_18' ||
-    (typeof compliance.declaredAge === 'number' && compliance.declaredAge < 18)
+    isMinor15To17Compliance(compliance)
   ) {
+    if (!def.under18PermittedWithConsent) {
+      return {
+        permitted: false,
+        reason: `Disabled for under-18 accounts (ages 15–17) under official 18+ provider terms. ${def.under18PolicySummary}`,
+      };
+    }
+
+    if (!compliance.parentalConsentConfirmed || !compliance.guardianByokAuthorized) {
+      return {
+        permitted: false,
+        reason:
+          'Ages 15–17 require parent/guardian consent and authorization to use a parent/guardian-managed Google Gemini or xAI Grok API account.',
+      };
+    }
+
     return {
-      permitted: false,
-      reason: `Disabled for under-18 accounts (ages 15–17). ${def.under18PolicySummary}`,
+      permitted: true,
+      reason:
+        'Eligible for students aged 15–17 via a parent/guardian-managed API account (provider API usage & quotas are separate from PathFinder AI subscription fees).',
     };
   }
 
   return {
     permitted: true,
     reason:
-      'Eligible for verified 18+ students via Free BYOK (your own API key & provider quota only).',
+      'Eligible for verified 18+ students via BYOK (your own API key & provider quota, separate from PathFinder AI subscription fees).',
   };
 }
 
@@ -404,10 +429,14 @@ export function getStudentProviderMatrix(studentId?: string | null): {
         ageGroup: 'unverified' as const,
         parentalConsentConfirmed: false,
         parentalConsentAt: null,
+        guardianByokAuthorized: false,
+        guardianByokAuthorizedAt: null,
         privacySettings: { minimizeAiContext: true, allowPersonalization: true },
       };
 
   const byokStatus = studentId ? getStudentByokStatus(studentId) : null;
+  const is15To17 =
+    compliance.ageGroup === 'under_18' && !isMinorUnder15Compliance(compliance);
 
   const providers: StudentProviderMatrixItem[] = AI_PROVIDER_REGISTRY.map((def) => {
     const evalRes = evaluateProviderForCompliance(def, compliance);
@@ -418,20 +447,31 @@ export function getStudentProviderMatrix(studentId?: string | null): {
     if (def.id === 'local_academic_engine') {
       configured = true;
       ready = true;
-      statusLabel = 'Always Active (Free)';
+      statusLabel = 'Always Active (Non-AI)';
     } else {
       const slot = byokStatus?.providers?.[def.id];
       configured = Boolean(slot?.hasStoredKey);
       ready = Boolean(evalRes.permitted && slot?.connected);
 
       if (!evalRes.permitted) {
-        statusLabel =
-          compliance.ageGroup === 'under_18' ? 'Blocked (18+ Only)' : '18+ Verification Needed';
+        if (def.under18PermittedWithConsent && is15To17) {
+          statusLabel = 'Guardian Auth Needed';
+        } else {
+          statusLabel =
+            compliance.ageGroup === 'under_18' ? 'Blocked (18+ Only)' : 'Age Verification Needed';
+        }
       } else if (slot?.status === 'connected') {
-        statusLabel =
-          byokStatus?.activeProvider === def.id
-            ? 'Active (Your Personal Key)'
-            : 'Connected (Your Personal Key)';
+        if (is15To17) {
+          statusLabel =
+            byokStatus?.activeProvider === def.id
+              ? 'Active (Guardian Key)'
+              : 'Connected (Guardian Key)';
+        } else {
+          statusLabel =
+            byokStatus?.activeProvider === def.id
+              ? 'Active (Your Personal Key)'
+              : 'Connected (Your Personal Key)';
+        }
       } else if (slot?.status === 'disconnected') {
         statusLabel = 'Disconnected';
       } else if (slot?.status === 'invalid') {
@@ -468,7 +508,7 @@ export function getStudentProviderMatrix(studentId?: string | null): {
     hasAnyLiveAiReady,
     activeFallbackName: firstLive
       ? `${firstLive.name} (Student BYOK)`
-      : 'Built-in Academic & Curriculum Engine (Free)',
+      : 'Built-in Academic & Curriculum Engine (Non-AI)',
   };
 }
 
@@ -495,7 +535,7 @@ export async function testPlatformProviderConnection(providerId: AiProviderId): 
       providerId,
       ok: true,
       statusCode: 200,
-      message: 'Built-in Academic & Curriculum Engine is active and healthy (100% Free).',
+      message: 'Built-in Academic & Curriculum Engine is active and healthy (Non-AI).',
     };
   }
 
@@ -503,7 +543,7 @@ export async function testPlatformProviderConnection(providerId: AiProviderId): 
     providerId,
     ok: true,
     statusCode: 200,
-    message: `${def.name} operates exclusively via Free Student BYOK (never shared centralized developer keys). Verified 18+ students connect and test their own keys independently inside Account Settings.`,
+    message: `${def.name} operates exclusively via Student BYOK (never shared centralized developer keys). Eligible students (or ages 15–17 via parent/guardian authorization for Gemini/Grok) connect and test keys independently inside Account Settings under standard PathFinder subscription rules.`,
   };
 }
 
@@ -539,9 +579,9 @@ function stripMarkdownJsonFences(raw: string): string {
 }
 
 /**
- * Centralized Free BYOK Provider Adapter:
- * Executes AI completions strictly using the authenticated 18+ student's own
- * encrypted personal API key for their selected active BYOK provider.
+ * Centralized BYOK Provider Adapter:
+ * Executes AI completions strictly using the authenticated 18+ student's or
+ * 15–17 guardian-authorized encrypted API key for their selected active provider.
  * NEVER uses centralized/developer server environment keys.
  */
 export async function executeStudentByokCompletion(params: {

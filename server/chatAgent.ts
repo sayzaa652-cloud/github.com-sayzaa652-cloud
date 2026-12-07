@@ -9,6 +9,20 @@ import {
   Type,
 } from '@google/genai';
 
+function sanitizeAgentLogMessage(raw: unknown, apiKey?: string): string {
+  const base =
+    typeof raw === 'string' ? raw : raw instanceof Error ? raw.message : String(raw || '');
+  let cleaned = base
+    .replace(/AIza[0-9A-Za-z_-]{8,}/g, '[REDACTED_GEMINI_KEY]')
+    .replace(/xai-[0-9A-Za-z_-]{8,}/g, '[REDACTED_XAI_KEY]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+/gi, '$1[REDACTED_TOKEN]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED_API_KEY]');
+  if (apiKey && apiKey.length >= 4) {
+    cleaned = cleaned.split(apiKey).join('[REDACTED_API_KEY]');
+  }
+  return cleaned.replace(/[\r\n]+/g, ' ').trim().slice(0, 280);
+}
+
 export interface CachedDocumentEntry {
   fileHash: string;
   fileName: string;
@@ -1019,6 +1033,7 @@ export async function runChatAgent(options: {
 }): Promise<AgentResultPayload> {
   const {
     ai,
+    apiKey,
     studentId = 'default',
     messages,
     studentContext,
@@ -1455,13 +1470,14 @@ export async function runChatAgent(options: {
           throw new Error('Empty streamed response received from model.');
         } catch (err: any) {
           lastErr = err;
-          const msg = err?.message || String(err);
+          const rawMsg = err?.message || String(err);
+          const msg = sanitizeAgentLogMessage(rawMsg, apiKey);
           const isRateLimit =
             err?.status === 429 ||
-            msg.includes('429') ||
-            msg.includes('RESOURCE_EXHAUSTED') ||
-            msg.includes('Quota');
-          const isOverload = err?.status === 503 || msg.includes('503');
+            rawMsg.includes('429') ||
+            rawMsg.includes('RESOURCE_EXHAUSTED') ||
+            rawMsg.includes('Quota');
+          const isOverload = err?.status === 503 || rawMsg.includes('503');
 
           console.warn(`Stream model ${model} attempt ${attempt + 1} failed: ${msg}`);
           if (abortSignal?.aborted) break;
@@ -1616,7 +1632,10 @@ export async function runChatAgent(options: {
         config: toolConfigBlock,
       });
     } catch (primaryErr: any) {
-      console.warn('Primary agent tool turn failed, retrying on fallback:', primaryErr?.message || primaryErr);
+      console.warn(
+        'Primary agent tool turn failed, retrying on fallback:',
+        sanitizeAgentLogMessage(primaryErr, apiKey)
+      );
       try {
         turn1Response = await ai.models.generateContent({
           model: 'gemini-3.1-flash-lite',
@@ -1628,7 +1647,10 @@ export async function runChatAgent(options: {
           },
         });
       } catch (fallbackErr: any) {
-        console.warn('Fallback agent tool turn failed:', fallbackErr?.message || fallbackErr);
+        console.warn(
+          'Fallback agent tool turn failed:',
+          sanitizeAgentLogMessage(fallbackErr, apiKey)
+        );
       }
     }
 

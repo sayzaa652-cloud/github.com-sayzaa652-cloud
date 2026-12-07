@@ -3,7 +3,12 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
-import { getStudentComplianceState, sanitizeAccountStudentId } from './studentAuth.ts';
+import {
+  getStudentComplianceState,
+  isMinor15To17Compliance,
+  isMinorUnder15Compliance,
+  sanitizeAccountStudentId,
+} from './studentAuth.ts';
 import {
   BYOK_PROVIDER_CATALOG,
   BYOK_PROVIDER_ORDER,
@@ -208,6 +213,14 @@ export function sanitizeSecretString(raw: unknown, knownSecret?: string): string
 
   if (knownSecret && knownSecret.length >= 4) {
     cleaned = cleaned.split(knownSecret).join('[REDACTED_API_KEY]');
+    try {
+      const encoded = encodeURIComponent(knownSecret);
+      if (encoded && encoded !== knownSecret) {
+        cleaned = cleaned.split(encoded).join('[REDACTED_API_KEY]');
+      }
+    } catch {
+      // ignore URI encoding errors
+    }
   }
   return cleaned.replace(/[\r\n]+/g, ' ').trim().slice(0, 320);
 }
@@ -407,42 +420,78 @@ function formatMaskedKey(prefix: string, last4: string): string {
   return `${safePrefix}••••••••••••${last4 || '****'}`;
 }
 
+export const GUARDIAN_MANAGED_MINOR_PROVIDERS: ReadonlySet<ByokProviderId> = new Set([
+  'google_gemini',
+  'xai_grok',
+]);
+
 export function checkProviderByokAgeEligibility(
   studentId: string,
   providerId: ByokProviderId = 'google_gemini'
 ): {
   allowed: boolean;
   reason?: string;
+  guardianManaged?: boolean;
+  needsGuardianAuth?: boolean;
 } {
   const cleanId = sanitizeAccountStudentId(studentId);
   if (!cleanId) {
     return {
       allowed: false,
-      reason: 'Sign in with a verified student account before using a personal API key.',
+      reason: 'Sign in with a verified student account before using a personal or parent-managed API key.',
     };
   }
 
   const desc = BYOK_PROVIDER_CATALOG[providerId] || BYOK_PROVIDER_CATALOG.google_gemini;
   const compliance = getStudentComplianceState(cleanId);
 
-  if (
-    compliance.ageGroup === 'under_18' ||
-    (typeof compliance.declaredAge === 'number' && compliance.declaredAge < 18)
-  ) {
+  if (compliance.ageGroup === 'unverified') {
     return {
       allowed: false,
-      reason: `${desc.name} personal API keys are disabled for students aged 15–17 under official provider terms (${desc.officialTermsSummary}). PathFinder remains 100% free — use all built-in non-AI quizzes, syllabi, roadmaps, and study tools without an API key.`,
+      reason: `Verify your age bracket (15–17 with parent/guardian authorization for Gemini or Grok, or 18+ adult eligibility) in Account Settings or Privacy & Age Settings before connecting a ${desc.shortName} API key.`,
+    };
+  }
+
+  if (isMinorUnder15Compliance(compliance)) {
+    return {
+      allowed: false,
+      reason: `${desc.name} BYOK API keys are disabled for students under age 15. Built-in quizzes, syllabi, roadmaps, and study tools remain available under your standard PathFinder account access rules without an AI API key.`,
+    };
+  }
+
+  if (
+    compliance.ageGroup === 'under_18' ||
+    isMinor15To17Compliance(compliance)
+  ) {
+    if (!GUARDIAN_MANAGED_MINOR_PROVIDERS.has(providerId)) {
+      return {
+        allowed: false,
+        reason: `${desc.name} developer API accounts require 18+ adult contractual capacity (${desc.officialTermsSummary}). Students aged 15–17 can connect Google Gemini or xAI Grok through an API account managed by their parent or guardian, or use built-in non-AI tools under standard PathFinder access rules.`,
+      };
+    }
+
+    if (!compliance.parentalConsentConfirmed || !compliance.guardianByokAuthorized) {
+      return {
+        allowed: false,
+        needsGuardianAuth: true,
+        reason: `Students aged 15–17 can connect ${desc.shortName} using an API key owned and managed by their parent or guardian. Have a parent/guardian review provider terms and confirm consent & API setup authorization in Account Settings -> API Configuration or Privacy & Age Settings.`,
+      };
+    }
+
+    return {
+      allowed: true,
+      guardianManaged: true,
     };
   }
 
   if (compliance.ageGroup !== 'adult_18_plus') {
     return {
       allowed: false,
-      reason: `Verify 18+ adult eligibility in Account Settings -> Privacy & Age Settings before connecting a personal ${desc.shortName} API key.`,
+      reason: `Verify 18+ adult eligibility (or 15–17 parent/guardian authorization for Gemini/Grok) in Privacy & Age Settings before connecting a ${desc.shortName} API key.`,
     };
   }
 
-  return { allowed: true };
+  return { allowed: true, guardianManaged: false };
 }
 
 export function checkGeminiByokAgeEligibility(studentId: string): {
@@ -832,7 +881,7 @@ export function getStudentByokStatus(
     providers,
     totalConnectedProviders,
     pathfinderCostNote:
-      'PathFinder AI is 100% free — PathFinder never charges you for connecting or using BYOK. Any third-party API quotas or charges belong solely to your own provider account.',
+      'Third-party AI API usage costs and quotas belong strictly to the connected student (18+) or parent/guardian (ages 15–17) provider account and are separate from PathFinder AI subscription fees. All students follow standard PathFinder AI subscription and access rules; no developer fallback API key is ever used.',
   };
 }
 
@@ -908,8 +957,13 @@ export async function saveStudentByokKey(params: {
   const existingRecord = existingBucket.records[providerId];
   const now = new Date().toISOString();
 
-  const safeKeyPrefix = plainKey.length >= 12 ? plainKey.slice(0, 4) : '••••';
-  const safeKeyLast4 = plainKey.length >= 12 ? plainKey.slice(-4) : plainKey.length >= 4 ? plainKey.slice(-2) : '****';
+  const safeKeyPrefix = plainKey.length >= 16 ? plainKey.slice(0, 4) : '••••';
+  const safeKeyLast4 =
+    plainKey.length >= 12
+      ? plainKey.slice(-4)
+      : plainKey.length >= 8
+      ? plainKey.slice(-2)
+      : '****';
 
   existingBucket.records[providerId] = {
     studentId: cleanId,
@@ -1186,6 +1240,52 @@ export function hasAnyByokRecord(studentId: string): boolean {
   return BYOK_PROVIDER_ORDER.some((pid) => Boolean(bucket.records[pid]));
 }
 
+export function reconcileByokVaultWithCompliance(studentId: string): void {
+  const cleanId = sanitizeAccountStudentId(studentId);
+  if (!cleanId) return;
+  const buckets = readAllVaultBuckets();
+  const bucket = buckets[cleanId];
+  if (!bucket) return;
+
+  let modified = false;
+  const now = new Date().toISOString();
+
+  for (const pid of BYOK_PROVIDER_ORDER) {
+    const rec = bucket.records[pid];
+    if (!rec) continue;
+    const eligibility = checkProviderByokAgeEligibility(cleanId, pid);
+    if (!eligibility.allowed && rec.status !== 'disconnected') {
+      rec.status = 'disconnected';
+      rec.updatedAt = now;
+      rec.lastTestMessage =
+        eligibility.reason ||
+        'API key automatically disconnected following age or parent/guardian authorization update.';
+      modified = true;
+    }
+  }
+
+  const activeEligibility = checkProviderByokAgeEligibility(cleanId, bucket.activeProvider);
+  if (!activeEligibility.allowed) {
+    const eligibleConnected = BYOK_PROVIDER_ORDER.find(
+      (pid) =>
+        checkProviderByokAgeEligibility(cleanId, pid).allowed &&
+        bucket.records[pid]?.status === 'connected'
+    );
+    const firstEligible =
+      eligibleConnected ||
+      BYOK_PROVIDER_ORDER.find((pid) => checkProviderByokAgeEligibility(cleanId, pid).allowed);
+    if (firstEligible && bucket.activeProvider !== firstEligible) {
+      bucket.activeProvider = firstEligible;
+      modified = true;
+    }
+  }
+
+  if (modified) {
+    buckets[cleanId] = bucket;
+    writeAllVaultBuckets(buckets);
+  }
+}
+
 export function recordStudentByokUsage(params: {
   studentId: string;
   provider?: ByokProviderId;
@@ -1292,7 +1392,7 @@ export function resolveStudentActiveByokCredential(
     throw new ByokAccessError(
       403,
       ageEligibility.reason ||
-        `Personal ${desc.shortName} API keys are disabled for under-18 students. Built-in quizzes, study planner, notes, syllabi, and career roadmaps remain 100% free and active.`,
+        `Personal ${desc.shortName} API keys are disabled for under-18 students. Built-in quizzes, study planner, notes, syllabi, and career roadmaps remain available under your PathFinder account access rules.`,
       { isApiKeyMissing: true }
     );
   }
@@ -1300,17 +1400,18 @@ export function resolveStudentActiveByokCredential(
   const record = bucket?.records[targetProvider];
 
   if (!record) {
-    throw new ByokAccessError(
-      403,
-      `No ${desc.shortName} API key is connected yet. Open Account Settings -> API Configuration to add your ${desc.shortName} API key or switch to another connected provider. PathFinder never charges you or uses shared keys.`,
-      { isApiKeyMissing: true }
-    );
+    const setupMsg = ageEligibility.guardianManaged
+      ? `No parent/guardian-managed ${desc.shortName} API key is connected yet. Have a parent or guardian add the ${desc.shortName} API key in Account Settings -> API Configuration (or switch to another authorized provider). Provider API usage is separate from PathFinder AI subscription fees, and no developer keys are used.`
+      : `No ${desc.shortName} API key is connected yet. Open Account Settings -> API Configuration to add your ${desc.shortName} API key or switch to another connected provider. Provider API usage is separate from PathFinder AI subscription fees, and no developer keys are used.`;
+    throw new ByokAccessError(403, setupMsg, { isApiKeyMissing: true });
   }
 
   if (record.status === 'disconnected') {
     throw new ByokAccessError(
       403,
-      `Your ${desc.shortName} API key is currently disconnected. Open Account Settings -> API Configuration and click Reconnect Key (or switch to another connected provider).`,
+      ageEligibility.guardianManaged
+        ? `Your parent/guardian-managed ${desc.shortName} API key is currently disconnected. Have a parent or guardian reconnect it in Account Settings -> API Configuration.`
+        : `Your ${desc.shortName} API key is currently disconnected. Open Account Settings -> API Configuration and click Reconnect Key (or switch to another connected provider).`,
       { isApiKeyMissing: true }
     );
   }

@@ -28,7 +28,20 @@ export interface StudentComplianceState {
   declaredAge?: number;
   parentalConsentConfirmed: boolean;
   parentalConsentAt: string | null;
+  guardianByokAuthorized: boolean;
+  guardianByokAuthorizedAt: string | null;
   privacySettings: StudentPrivacySettings;
+}
+
+export function isMinorUnder15Compliance(compliance: StudentComplianceState): boolean {
+  return typeof compliance.declaredAge === 'number' && compliance.declaredAge < 15;
+}
+
+export function isMinor15To17Compliance(compliance: StudentComplianceState): boolean {
+  if (typeof compliance.declaredAge === 'number') {
+    return compliance.declaredAge >= 15 && compliance.declaredAge < 18;
+  }
+  return compliance.ageGroup === 'under_18';
 }
 
 export interface StudentAccountRecord {
@@ -222,13 +235,25 @@ export function normalizeComplianceState(raw?: Partial<StudentComplianceState> |
     ageGroup = raw.ageGroup;
   }
 
-  const parentalConsentConfirmed = Boolean(raw?.parentalConsentConfirmed);
+  const isEligibleForGuardianByokFlag =
+    ageGroup === 'under_18' && (age === undefined || (age >= 15 && age < 18));
+  const rawParentalConsent = Boolean(raw?.parentalConsentConfirmed);
+  const rawGuardianByok = Boolean(raw?.guardianByokAuthorized);
+  const parentalConsentConfirmed = rawParentalConsent || (isEligibleForGuardianByokFlag && rawGuardianByok);
+  const guardianByokAuthorized = Boolean(isEligibleForGuardianByokFlag && parentalConsentConfirmed && rawGuardianByok);
+
   return {
     ageGroup,
     declaredAge: age,
     parentalConsentConfirmed,
     parentalConsentAt: parentalConsentConfirmed
       ? (typeof raw?.parentalConsentAt === 'string' && raw.parentalConsentAt ? raw.parentalConsentAt : null)
+      : null,
+    guardianByokAuthorized,
+    guardianByokAuthorizedAt: guardianByokAuthorized
+      ? (typeof raw?.guardianByokAuthorizedAt === 'string' && raw.guardianByokAuthorizedAt
+          ? raw.guardianByokAuthorizedAt
+          : null)
       : null,
     privacySettings: {
       minimizeAiContext: raw?.privacySettings?.minimizeAiContext ?? (ageGroup === 'under_18'),
@@ -245,6 +270,7 @@ export function registerStudentAccount(params: {
   declaredAge?: unknown;
   ageGroup?: unknown;
   parentalConsentConfirmed?: unknown;
+  guardianByokAuthorized?: unknown;
 }): { ok: true; account: AuthenticatedStudent } | { ok: false; status: number; error: string } {
   const userCheck = validateUsernameFormat(params.username);
   if (!userCheck.valid) {
@@ -303,12 +329,15 @@ export function registerStudentAccount(params: {
       ? params.ageGroup
       : undefined;
 
-  const parentalConfirmed = Boolean(params.parentalConsentConfirmed);
+  const guardianAuthorizedInput = Boolean(params.guardianByokAuthorized);
+  const parentalConfirmed = Boolean(params.parentalConsentConfirmed) || guardianAuthorizedInput;
   const compliance = normalizeComplianceState({
     declaredAge: parsedAge,
     ageGroup: requestedAgeGroup,
     parentalConsentConfirmed: parentalConfirmed,
     parentalConsentAt: parentalConfirmed ? now : null,
+    guardianByokAuthorized: guardianAuthorizedInput,
+    guardianByokAuthorizedAt: guardianAuthorizedInput ? now : null,
   });
 
   store[targetStudentId] = {
@@ -421,6 +450,7 @@ export function updateStudentComplianceState(
     declaredAge?: unknown;
     ageGroup?: unknown;
     parentalConsentConfirmed?: unknown;
+    guardianByokAuthorized?: unknown;
     minimizeAiContext?: unknown;
     allowPersonalization?: unknown;
   }
@@ -464,10 +494,17 @@ export function updateStudentComplianceState(
     }
   }
 
+  const nextGuardianAuthInput =
+    updates.guardianByokAuthorized !== undefined
+      ? Boolean(updates.guardianByokAuthorized)
+      : prev.guardianByokAuthorized;
+
   const nextConsent =
     updates.parentalConsentConfirmed !== undefined
-      ? Boolean(updates.parentalConsentConfirmed)
-      : prev.parentalConsentConfirmed;
+      ? Boolean(updates.parentalConsentConfirmed) || nextGuardianAuthInput
+      : prev.parentalConsentConfirmed || nextGuardianAuthInput;
+
+  const nextGuardianAuth = nextConsent ? nextGuardianAuthInput : false;
 
   const now = new Date().toISOString();
   const nextCompliance = normalizeComplianceState({
@@ -475,6 +512,8 @@ export function updateStudentComplianceState(
     ageGroup: nextAgeGroup,
     parentalConsentConfirmed: nextConsent,
     parentalConsentAt: nextConsent ? prev.parentalConsentAt || now : null,
+    guardianByokAuthorized: nextGuardianAuth,
+    guardianByokAuthorizedAt: nextGuardianAuth ? prev.guardianByokAuthorizedAt || now : null,
     privacySettings: {
       minimizeAiContext:
         updates.minimizeAiContext !== undefined

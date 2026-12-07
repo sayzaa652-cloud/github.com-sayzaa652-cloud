@@ -139,7 +139,7 @@ export const AdminHealthDashboard: React.FC = () => {
         type: okCount === testedCount && testedCount > 0 ? 'success' : 'warning',
         text:
           testedCount === 0
-            ? 'Built-in academic fallback engine verified healthy (Free BYOK architecture uses no shared developer keys).'
+            ? 'Built-in academic fallback engine verified healthy (Student BYOK architecture uses no shared developer keys).'
             : `Checked ${testedCount} service(s): ${okCount} healthy.`,
       });
     } finally {

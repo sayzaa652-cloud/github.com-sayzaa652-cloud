@@ -51,6 +51,7 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
   const [ageGroupInput, setAgeGroupInput] = useState<StudentAgeGroup>('under_18');
   const [declaredAgeInput, setDeclaredAgeInput] = useState<string>('');
   const [parentalConsentInput, setParentalConsentInput] = useState<boolean>(false);
+  const [guardianByokAuthInput, setGuardianByokAuthInput] = useState<boolean>(false);
   const [minimizeContextInput, setMinimizeContextInput] = useState<boolean>(true);
   const [allowPersonalizationInput, setAllowPersonalizationInput] = useState<boolean>(true);
 
@@ -76,6 +77,7 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
     setAgeGroupInput(comp.ageGroup === 'adult_18_plus' ? 'adult_18_plus' : comp.ageGroup === 'under_18' ? 'under_18' : 'unverified');
     setDeclaredAgeInput(typeof comp.declaredAge === 'number' ? String(comp.declaredAge) : '');
     setParentalConsentInput(Boolean(comp.parentalConsentConfirmed));
+    setGuardianByokAuthInput(Boolean(comp.guardianByokAuthorized));
     setMinimizeContextInput(Boolean(comp.privacySettings?.minimizeAiContext));
     setAllowPersonalizationInput(comp.privacySettings?.allowPersonalization ?? true);
   };
@@ -143,13 +145,18 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
       resolvedAgeGroup = parsedAge < 18 ? 'under_18' : 'adult_18_plus';
     }
 
+    const isMinor15To17Save =
+      resolvedAgeGroup === 'under_18' && (parsedAge === null || parsedAge >= 15);
+    const guardianByokFlag = isMinor15To17Save && guardianByokAuthInput;
+
     setSavingSettings(true);
     try {
       const res = await authService.updateComplianceSettings({
         declaredAge: parsedAge,
         ageGroup: resolvedAgeGroup,
         parentalConsentConfirmed:
-          resolvedAgeGroup === 'under_18' ? parentalConsentInput : false,
+          resolvedAgeGroup === 'under_18' ? (parentalConsentInput || guardianByokFlag) : false,
+        guardianByokAuthorized: guardianByokFlag,
         minimizeAiContext: minimizeContextInput,
         allowPersonalization: allowPersonalizationInput,
       });
@@ -177,7 +184,9 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
         type: 'success',
         text:
           res.student.compliance.ageGroup === 'under_18'
-            ? 'Privacy settings saved. Under-18 safety protections are active and personal BYOK API keys remain disabled.'
+            ? res.student.compliance.guardianByokAuthorized
+              ? 'Privacy settings saved. Parent/guardian-managed Gemini & xAI Grok BYOK setup is authorized for ages 15–17 (with strict PII minimization active).'
+              : 'Privacy settings saved. Under-18 safety protections are active and personal BYOK API keys remain disabled.'
             : res.student.compliance.ageGroup === 'adult_18_plus'
             ? 'Privacy settings saved for your 18+ verified student account (eligible for optional free encrypted BYOK).'
             : 'Privacy preferences saved.',
@@ -386,7 +395,7 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
                   <div>
                     <span className="font-bold text-[#722F45] block">Under 18 (Ages 15–17)</span>
                     <span className="text-[11px] text-[#5A454C]">
-                      Personal BYOK API keys disabled. 100% free built-in tools active with extra PII masking.
+                      Ages 15–17 may use Gemini or xAI Grok via a parent/guardian-managed API account. Standard PathFinder access rules &amp; strict PII masking apply.
                     </span>
                   </div>
                 </label>
@@ -408,7 +417,7 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
                   <div>
                     <span className="font-bold text-[#722F45] block">18 Years or Older</span>
                     <span className="text-[11px] text-[#5A454C]">
-                      Eligible for optional Free BYOK (Gemini, xAI Grok, OpenAI, Anthropic, Mistral, Groq).
+                      Eligible to connect your own BYOK API key (Gemini, xAI Grok, OpenAI, Anthropic, Mistral, Groq) separately from PathFinder plans.
                     </span>
                   </div>
                 </label>
@@ -435,6 +444,7 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
                     const n = Number.parseInt(e.target.value, 10);
                     if (Number.isFinite(n) && n >= 5 && n <= 100) {
                       setAgeGroupInput(n < 18 ? 'under_18' : 'adult_18_plus');
+                      if (n < 15) setGuardianByokAuthInput(false);
                     }
                   }}
                   placeholder="e.g. 16"
@@ -445,24 +455,56 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
                 </p>
               </div>
 
-              <div className="p-3 rounded-xl bg-[#F9ECE0] border border-[#D5A3AE]/50 space-y-1">
+              <div className="p-3 rounded-xl bg-[#F9ECE0] border border-[#D5A3AE]/50 space-y-2">
                 <span className="block font-bold text-[#722F45]">
-                  Parental / Guardian Consent
+                  Parental / Guardian Consent &amp; API Authorization
                 </span>
                 <label className="flex items-start gap-2 cursor-pointer text-[11px] text-[#4A383E]">
                   <input
                     type="checkbox"
                     disabled={ageGroupInput !== 'under_18'}
-                    checked={ageGroupInput === 'under_18' ? parentalConsentInput : false}
-                    onChange={(e) => setParentalConsentInput(e.target.checked)}
+                    checked={ageGroupInput === 'under_18' ? (parentalConsentInput || guardianByokAuthInput) : false}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setParentalConsentInput(checked);
+                      if (!checked) setGuardianByokAuthInput(false);
+                    }}
                     className="mt-0.5 accent-[#722F45]"
                   />
                   <span>
                     {ageGroupInput === 'under_18'
-                      ? 'Parent or guardian approves under-18 study mode (personal BYOK keys stay blocked under 18).'
+                      ? 'Parent or guardian approves under-18 study mode and minor privacy safeguards.'
                       : 'Optional confirmation (required only for under-18 student accounts).'}
                   </span>
                 </label>
+
+                {ageGroupInput === 'under_18' && (
+                  (() => {
+                    const parsedVal = Number.parseInt(declaredAgeInput, 10);
+                    const blockedUnder15 = Number.isFinite(parsedVal) && parsedVal < 15;
+                    return blockedUnder15 ? (
+                      <p className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">
+                        Students under age 15 remain protected with all third-party BYOK keys disabled.
+                      </p>
+                    ) : (
+                      <label className="flex items-start gap-2 cursor-pointer text-[11px] text-[#4A383E] pt-1 border-t border-[#D5A3AE]/40">
+                        <input
+                          type="checkbox"
+                          checked={guardianByokAuthInput}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setGuardianByokAuthInput(checked);
+                            if (checked) setParentalConsentInput(true);
+                          }}
+                          className="mt-0.5 accent-[#722F45]"
+                        />
+                        <span>
+                          <strong>Guardian BYOK Setup (Ages 15–17):</strong> Parent or guardian authorizes connecting a parent/guardian-managed Google Gemini or xAI Grok API key (third-party API quotas and billing belong strictly to the guardian account and are separate from PathFinder AI subscription fees).
+                        </span>
+                      </label>
+                    );
+                  })()
+                )}
               </div>
             </div>
 

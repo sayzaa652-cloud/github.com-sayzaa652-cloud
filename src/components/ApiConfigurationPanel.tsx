@@ -64,8 +64,8 @@ const FEATURE_LABELS: Record<string, string> = {
 const TEN_STEP_GUIDE = [
   {
     step: 1,
-    title: 'Open Google AI Studio',
-    detail: 'Go to aistudio.google.com in your browser (18+ eligible accounts only).',
+    title: 'Open Google AI Studio (18+ Account / Parent Account)',
+    detail: 'Go to aistudio.google.com in your browser. Students aged 15–17 must use an account owned and managed by a parent or guardian.',
   },
   {
     step: 2,
@@ -140,8 +140,12 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     return 'under_18';
   });
   const [registerParentalConsent, setRegisterParentalConsent] = useState(false);
+  const [registerGuardianByokAuth, setRegisterGuardianByokAuth] = useState(false);
   const [linkCurrentWorkspace, setLinkCurrentWorkspace] = useState(true);
   const [isAuthBusy, setIsAuthBusy] = useState(false);
+  const [inlineGuardianConsent, setInlineGuardianConsent] = useState(false);
+  const [inlineGuardianByokAuth, setInlineGuardianByokAuth] = useState(false);
+  const [isGuardianAuthBusy, setIsGuardianAuthBusy] = useState(false);
 
   // Passcode update
   const [showPasscodeForm, setShowPasscodeForm] = useState(false);
@@ -159,7 +163,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
   const [isKeyBusy, setIsKeyBusy] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState(false);
 
-  // Setup guide collapsible state (only shown for verified 18+ adults)
+  // Setup guide collapsible state
   const [showGuide, setShowGuide] = useState<boolean>(
     () => authService.getCachedByokStatus()?.status !== 'connected'
   );
@@ -179,6 +183,10 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     const unsubscribe = authService.subscribe(({ session: s, byokStatus: b }) => {
       setSession(s);
       setByokStatus(b);
+      if (s.student?.compliance) {
+        setInlineGuardianConsent(Boolean(s.student.compliance.parentalConsentConfirmed));
+        setInlineGuardianByokAuth(Boolean(s.student.compliance.guardianByokAuthorized));
+      }
       if (b?.activeProvider && !apiKeyInput) {
         setSelectedProvider((prev) => prev || b.activeProvider);
       }
@@ -202,15 +210,40 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
   // Compliance check combining server session & local profile age
   const serverCompliance = session.student?.compliance;
   const localProfileIsMinor = typeof profile?.age === 'number' && profile.age < 18;
+  const effectiveNumericAge =
+    typeof profile?.age === 'number' ? profile.age : serverCompliance?.declaredAge;
+  const isUnder15 = typeof effectiveNumericAge === 'number' && effectiveNumericAge < 15;
   const isUnder18 =
     localProfileIsMinor ||
     serverCompliance?.ageGroup === 'under_18' ||
     (typeof serverCompliance?.declaredAge === 'number' && serverCompliance.declaredAge < 18);
+  const isMinor15To17 = isUnder18 && !isUnder15;
   const isAdultVerified =
     !localProfileIsMinor &&
     serverCompliance?.ageGroup === 'adult_18_plus' &&
     !(typeof serverCompliance?.declaredAge === 'number' && serverCompliance.declaredAge < 18);
-  const isByokPermittedForStudent = Boolean(session.authenticated && isAdultVerified);
+  const isGuardianAuthorizedMinor = Boolean(
+    session.authenticated &&
+      isMinor15To17 &&
+      serverCompliance?.parentalConsentConfirmed &&
+      serverCompliance?.guardianByokAuthorized
+  );
+  const isByokPermittedForStudent = Boolean(
+    session.authenticated && (isAdultVerified || isGuardianAuthorizedMinor)
+  );
+  const isProviderEligibleForStudent = (pid: ByokProviderId): boolean =>
+    isAdultVerified ||
+    (isGuardianAuthorizedMinor && (pid === 'google_gemini' || pid === 'xai_grok'));
+
+  useEffect(() => {
+    if (
+      isGuardianAuthorizedMinor &&
+      selectedProvider !== 'google_gemini' &&
+      selectedProvider !== 'xai_grok'
+    ) {
+      setSelectedProvider('google_gemini');
+    }
+  }, [isGuardianAuthorizedMinor, selectedProvider]);
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -236,6 +269,8 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
       const effectiveAgeGroup: StudentAgeGroup = localProfileIsMinor
         ? 'under_18'
         : registerAgeGroup;
+      const guardianByokAllowedAtSignup = effectiveAgeGroup === 'under_18' && !isUnder15;
+      const guardianByokConfirmed = guardianByokAllowedAtSignup && registerGuardianByokAuth;
 
       const res = await authService.register({
         username: cleanUser,
@@ -245,7 +280,10 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         declaredAge: typeof profile?.age === 'number' ? profile.age : undefined,
         ageGroup: effectiveAgeGroup,
         parentalConsentConfirmed:
-          effectiveAgeGroup === 'under_18' ? registerParentalConsent : false,
+          effectiveAgeGroup === 'under_18'
+            ? registerParentalConsent || guardianByokConfirmed
+            : false,
+        guardianByokAuthorized: guardianByokConfirmed,
       });
 
       if (!res.ok || !res.student) {
@@ -265,11 +303,54 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         type: 'success',
         text:
           res.student.compliance.ageGroup === 'adult_18_plus'
-            ? `Signed in as @${res.student.username} (18+ verified). PathFinder is 100% free — optionally connect your own AI provider key below.`
-            : `Signed in as @${res.student.username} with Under-18 safety protections active. Personal AI keys remain disabled under verified provider age terms; all built-in quizzes, notes, syllabi, and roadmaps are free and ready.`,
+            ? `Signed in as @${res.student.username} (18+ verified). Connect your own AI provider key below (API usage costs remain separate from PathFinder AI subscription fees).`
+            : res.student.compliance.guardianByokAuthorized
+            ? `Signed in as @${res.student.username} (Ages 15–17 with Parent/Guardian Authorization). Standard PathFinder subscription & access rules apply — a parent or guardian can connect a Google Gemini or xAI Grok API key below.`
+            : `Signed in as @${res.student.username} with Under-18 safety protections active. Standard PathFinder access rules apply for built-in tools; a parent/guardian can authorize Gemini or Grok below.`,
       });
     } finally {
       setIsAuthBusy(false);
+    }
+  };
+
+  const handleGuardianAuthorizationUpdate = async (authorize: boolean) => {
+    setPanelFeedback(null);
+    if (!session.authenticated) return;
+    if (authorize && (!inlineGuardianConsent || !inlineGuardianByokAuth)) {
+      setPanelFeedback({
+        type: 'error',
+        text: 'Please confirm both parent/guardian checkboxes to authorize a parent-managed Google Gemini or xAI Grok API key.',
+      });
+      return;
+    }
+
+    setIsGuardianAuthBusy(true);
+    try {
+      const res = await authService.updateComplianceSettings({
+        ageGroup: 'under_18',
+        parentalConsentConfirmed: authorize ? true : Boolean(serverCompliance?.parentalConsentConfirmed),
+        guardianByokAuthorized: authorize,
+      });
+      if (!res.ok || !res.student) {
+        setPanelFeedback({
+          type: 'error',
+          text: res.error || 'Could not update parent/guardian API authorization.',
+        });
+        return;
+      }
+      await refreshAllStatus();
+      onAuthWorkspaceChanged?.();
+      if (authorize && selectedProvider !== 'google_gemini' && selectedProvider !== 'xai_grok') {
+        setSelectedProvider('google_gemini');
+      }
+      setPanelFeedback({
+        type: authorize ? 'success' : 'warning',
+        text: authorize
+          ? 'Parent/guardian API setup authorization confirmed for ages 15–17. A parent or guardian may now enter and verify a Google Gemini or xAI Grok API key below.'
+          : 'Parent/guardian BYOK authorization revoked. Any saved keys have been disconnected automatically; built-in non-AI tools continue following your PathFinder account access rules.',
+      });
+    } finally {
+      setIsGuardianAuthBusy(false);
     }
   };
 
@@ -378,7 +459,17 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     if (!isByokPermittedForStudent) {
       setPanelFeedback({
         type: 'error',
-        text: 'Personal AI API keys are restricted to verified 18+ adult accounts.',
+        text: isMinor15To17
+          ? 'Parent/guardian consent and API setup authorization must be confirmed before saving a Google Gemini or xAI Grok API key.'
+          : 'API key setup requires verified 18+ eligibility or 15–17 parent/guardian authorization.',
+      });
+      return;
+    }
+
+    if (!isProviderEligibleForStudent(selectedProvider)) {
+      setPanelFeedback({
+        type: 'error',
+        text: `${selectedProviderMeta.shortName} requires an 18+ adult account. Ages 15–17 can connect Google Gemini or xAI Grok via a parent/guardian-managed account.`,
       });
       return;
     }
@@ -514,14 +605,18 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
   };
 
   const statusValue = activeSlot?.status || 'not_configured';
-  const statusBadge = !isAdultVerified && session.authenticated
+  const statusBadge = !isByokPermittedForStudent && session.authenticated
     ? {
-        label: isUnder18 ? 'Under-18 Protected Mode' : 'Age Verification Pending',
+        label: isUnder15
+          ? 'Under-15 Protected Mode'
+          : isMinor15To17
+          ? 'Ages 15–17 (Guardian Approval Needed)'
+          : 'Age Verification Pending',
         cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
       }
     : (byokStatus?.totalConnectedProviders ?? 0) > 0
     ? {
-        label: `Connected (${BYOK_PROVIDER_CATALOG[byokStatus?.activeProvider || 'google_gemini'].shortName})`,
+        label: `Connected (${BYOK_PROVIDER_CATALOG[byokStatus?.activeProvider || 'google_gemini'].shortName}${isGuardianAuthorizedMinor ? ' · Guardian Key' : ''})`,
         cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
       }
     : statusValue === 'disconnected'
@@ -535,7 +630,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         cls: 'bg-rose-50 text-rose-800 border-rose-200',
       }
     : {
-        label: 'Not Configured',
+        label: isGuardianAuthorizedMinor ? 'Guardian BYOK Ready' : 'Not Configured',
         cls: 'bg-[#F9ECE0] text-[#722F45] border-[#D5A3AE]',
       };
 
@@ -563,10 +658,10 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
             </span>
           </div>
           <h2 className="text-xl font-bold text-[#722F45] font-serif-accent mt-0.5">
-            Student Account, Free BYOK Providers &amp; Usage
+            Student Account, BYOK Providers &amp; Usage
           </h2>
           <p className="text-xs text-[#5A454C] mt-0.5">
-            100% Free in PathFinder — PathFinder never charges you and never uses shared developer keys. Verified 18+ adult students can optionally connect their own API keys with AES-256-GCM account isolation.
+            All students follow standard PathFinder AI subscription and access rules, and PathFinder never uses the developer&apos;s personal API key. Verified 18+ students—and ages 15–17 via a parent/guardian-managed Google Gemini or xAI Grok account—connect encrypted keys separately from PathFinder fees.
           </p>
         </div>
 
@@ -631,8 +726,12 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                     Isolated Session Active
                   </span>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white text-[#722F45] border border-[#D5A3AE]">
-                    {isUnder18
-                      ? 'Age Group: Under 18 (Safeguards Active)'
+                    {isUnder15
+                      ? 'Age Group: Under 15 (Protected Mode)'
+                      : isGuardianAuthorizedMinor
+                      ? 'Ages 15–17 (Guardian BYOK Authorized)'
+                      : isUnder18
+                      ? 'Ages 15–17 (Safeguards Active)'
                       : isAdultVerified
                       ? 'Age Group: 18+ Verified'
                       : 'Age Group: Unverified'}
@@ -837,17 +936,40 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                     </label>
                   </div>
                   {(registerAgeGroup === 'under_18' || localProfileIsMinor) && (
-                    <label className="flex items-start gap-2 text-[11px] text-[#4A383E] pt-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={registerParentalConsent}
-                        onChange={(e) => setRegisterParentalConsent(e.target.checked)}
-                        className="mt-0.5 accent-[#722F45]"
-                      />
-                      <span>
-                        Parent/guardian consent confirmed for age-appropriate platform AI study tools (personal AI API keys remain disabled under 18).
-                      </span>
-                    </label>
+                    <div className="space-y-1.5 pt-1">
+                      <label className="flex items-start gap-2 text-[11px] text-[#4A383E] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={registerParentalConsent || (!isUnder15 && registerGuardianByokAuth)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setRegisterParentalConsent(checked);
+                            if (!checked) setRegisterGuardianByokAuth(false);
+                          }}
+                          className="mt-0.5 accent-[#722F45]"
+                        />
+                        <span>
+                          Parent/guardian consent confirmed for under-18 study mode and strict minor privacy protections.
+                        </span>
+                      </label>
+                      {!isUnder15 && (
+                        <label className="flex items-start gap-2 text-[11px] text-[#4A383E] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={registerGuardianByokAuth}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setRegisterGuardianByokAuth(checked);
+                              if (checked) setRegisterParentalConsent(true);
+                            }}
+                            className="mt-0.5 accent-[#722F45]"
+                          />
+                          <span>
+                            Parent/Guardian Assisted Setup (Ages 15–17): Parent or guardian authorizes connecting a Google Gemini or xAI Grok API key owned and managed by the parent/guardian&apos;s adult account.
+                          </span>
+                        </label>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -918,7 +1040,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         )}
       </div>
 
-      {/* Step 2: Age-Compliant Access Enforcement */}
+      {/* Step 2: Age-Compliant Access Enforcement & Parent/Guardian Authorization (Ages 15-17) */}
       {session.authenticated && !isByokPermittedForStudent && (
         <div className="p-5 sm:p-6 rounded-2xl bg-[#FAF4EE] border border-[#D5A3AE] space-y-4">
           <div className="flex items-start gap-3">
@@ -927,17 +1049,82 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
             </div>
             <div className="space-y-1">
               <h3 className="text-sm sm:text-base font-bold text-[#722F45]">
-                {isUnder18
-                  ? 'Under-18 Safety & Official Provider Compliance Active (Ages 15–17)'
-                  : '18+ Eligibility Verification Required Before Connecting Personal API Keys'}
+                {isUnder15
+                  ? 'Protected Student Mode Active (Under Age 15)'
+                  : isMinor15To17
+                  ? 'Parent / Guardian Assisted API Setup Required (Ages 15–17)'
+                  : 'Eligibility Verification Required Before Connecting API Keys'}
               </h3>
               <p className="text-xs text-[#4A383E] leading-relaxed">
-                {isUnder18
-                  ? 'Official third-party AI API developer accounts require users to be 18+ or hold adult contractual billing capacity. To protect student safety and strictly honor provider terms, personal BYOK API key entry is disabled for under-18 accounts.'
-                  : 'Personal BYOK API keys require confirmed 18+ eligibility under official provider terms. Confirm your age bracket in Privacy & Age Settings before connecting a key, or use built-in learning modules immediately at zero cost.'}
+                {isUnder15
+                  ? 'Third-party AI API keys remain disabled for students under age 15. Built-in PathFinder quizzes, syllabi, study planner, smart notes, and roadmaps follow your standard PathFinder account access rules.'
+                  : isMinor15To17
+                  ? 'Students aged 15–17 can use Google Gemini or xAI Grok through an API account created and managed by their parent or guardian (never a shared PathFinder developer key). Standard PathFinder subscription and access rules apply; review provider policies below with a parent or guardian to enable Gemini and Grok setup. OpenAI, Anthropic, Mistral, and Groq remain restricted to 18+ accounts.'
+                  : 'Confirm 15–17 parent/guardian authorization (for Gemini or Grok) or 18+ eligibility in Privacy & Age Settings before connecting an API key, or continue using built-in learning tools under your PathFinder account access rules.'}
               </p>
             </div>
           </div>
+
+          {isMinor15To17 && (
+            <div className="p-4 rounded-xl bg-white border border-[#D5A3AE] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#722F45]">
+                  Parent / Guardian Authorization for Ages 15–17 (Google Gemini &amp; xAI Grok)
+                </span>
+                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
+                  Guardian-Managed BYOK
+                </span>
+              </div>
+              <p className="text-[11px] text-[#5A454C] leading-relaxed">
+                Because Google AI Studio and xAI Console API billing/contracts require an 18+ adult holder, a parent or guardian must create the Google Gemini or xAI Grok API key on their own adult account and supervise student usage. Third-party API quotas or charges belong solely to the parent/guardian&apos;s provider account. Student PII minimization remains strictly enforced.
+              </p>
+              <div className="space-y-2 text-xs text-[#2D2226]">
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={inlineGuardianConsent}
+                    onChange={(e) => {
+                      setInlineGuardianConsent(e.target.checked);
+                      if (!e.target.checked) setInlineGuardianByokAuth(false);
+                    }}
+                    className="mt-0.5 accent-[#722F45]"
+                  />
+                  <span>
+                    <strong>Parent / Guardian Consent:</strong> I am the parent or legal guardian approving under-18 study mode and minor privacy safeguards for this account.
+                  </span>
+                </label>
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={inlineGuardianByokAuth}
+                    onChange={(e) => {
+                      setInlineGuardianByokAuth(e.target.checked);
+                      if (e.target.checked) setInlineGuardianConsent(true);
+                    }}
+                    className="mt-0.5 accent-[#722F45]"
+                  />
+                  <span>
+                    <strong>Parent / Guardian API Setup Authorization:</strong> I authorize connecting a Google Gemini or xAI Grok API key owned and managed by my adult account, and accept responsibility for that provider account&apos;s terms and usage quotas.
+                  </span>
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <span className="text-[11px] text-[#6C555C]">
+                  Encrypted server-side per student account via AES-256-GCM; never stored in browser storage.
+                </span>
+                <button
+                  type="button"
+                  disabled={isGuardianAuthBusy || !inlineGuardianConsent || !inlineGuardianByokAuth}
+                  onClick={() => void handleGuardianAuthorizationUpdate(true)}
+                  className="px-4 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-50 text-white text-xs font-bold cursor-pointer shrink-0"
+                >
+                  {isGuardianAuthBusy
+                    ? 'Authorizing...'
+                    : 'Authorize Parent/Guardian Setup (Gemini & Grok)'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {providerMatrix && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -966,7 +1153,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#D5A3AE]/40 text-xs">
             <span className="text-[#5A454C]">
-              100% Free Alternatives Active Anytime: Daily Quizzes, Continuous 1-Year Weekly Quizzes, Study Planner, Smart Notes, Career Explorer, Roadmaps, Skill Gap Tracker, and All-28-State Degree Syllabi.
+              Non-AI Academic Modules Available Under Your Account Plan: Daily Quizzes, Continuous 1-Year Weekly Quizzes, Study Planner, Smart Notes, Career Explorer, Roadmaps, Skill Gap Tracker, and All-28-State Degree Syllabi.
             </span>
             {onOpenPrivacyDashboard && (
               <button
@@ -981,26 +1168,44 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         </div>
       )}
 
-      {/* Step 2B: Free Multi-Provider BYOK Vault + Usage Dashboard (Signed-in 18+ verified students only) */}
+      {/* Step 2B: Multi-Provider BYOK Vault + Usage Dashboard (18+ OR 15-17 Guardian-Authorized Gemini/Grok) */}
       {isByokPermittedForStudent && (
         <div className="space-y-5">
-          {/* Free BYOK Cost & Responsibility Disclosure */}
-          <div className="p-4 rounded-2xl bg-[#FAF4EE] border border-[#D5A3AE] flex items-start gap-3 text-xs">
-            <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="font-bold text-[#722F45]">
-                100% Free in PathFinder — You Connect &amp; Control Your Own AI Provider Key
-              </p>
-              <p className="text-[#4A383E] leading-relaxed">
-                PathFinder AI never charges fees to connect or use BYOK and never supplies centralized developer keys. Your keys are encrypted with AES-256-GCM bound strictly to your student account. Third-party API rate limits, quotas, and any billing (if enabled on your provider console) belong solely to your own provider account.
-              </p>
+          {/* BYOK Cost Separation & Responsibility Disclosure */}
+          <div className="p-4 rounded-2xl bg-[#FAF4EE] border border-[#D5A3AE] flex flex-col sm:flex-row sm:items-start justify-between gap-3 text-xs">
+            <div className="flex items-start gap-3">
+              <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-bold text-[#722F45]">
+                  {isGuardianAuthorizedMinor
+                    ? 'Ages 15–17 Parent/Guardian-Managed BYOK Active — Separate From PathFinder Subscription'
+                    : 'Own-Key AI Access — Third-Party API Costs Are Separate From PathFinder Fees'}
+                </p>
+                <p className="text-[#4A383E] leading-relaxed">
+                  {isGuardianAuthorizedMinor
+                    ? 'Parent/guardian consent and API setup authorization are active under standard PathFinder AI subscription and access rules. A parent or guardian may connect and manage a Google Gemini or xAI Grok key from their adult provider account. Keys are encrypted via AES-256-GCM per student account, minor PII minimization stays enabled, PathFinder never uses a developer personal key, and third-party API quotas or charges belong strictly to the guardian account separately from PathFinder fees.'
+                    : 'All students follow existing PathFinder AI subscription and access rules, and PathFinder never uses a developer personal API key. Your keys are encrypted with AES-256-GCM bound strictly to your student account. Third-party API rate limits, quotas, and token billing belong solely to your own provider account and remain separate from PathFinder AI subscription fees.'}
+                </p>
+              </div>
             </div>
+            {isGuardianAuthorizedMinor && (
+              <button
+                type="button"
+                disabled={isGuardianAuthBusy}
+                onClick={() => void handleGuardianAuthorizationUpdate(false)}
+                className="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-bold shrink-0 cursor-pointer self-start"
+              >
+                Revoke Guardian BYOK
+              </button>
+            )}
           </div>
 
           {/* Provider Selector Tabs */}
           <div className="space-y-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#8C4057] block">
-              Select Eligible AI Provider (18+ Free BYOK)
+              {isGuardianAuthorizedMinor
+                ? 'Select Authorized AI Provider (Ages 15–17 Guardian BYOK: Gemini or xAI Grok)'
+                : 'Select Eligible AI Provider (18+ Student BYOK)'}
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
               {BYOK_PROVIDER_ORDER.map((pid) => {
@@ -1009,27 +1214,41 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                 const isSelected = selectedProvider === pid;
                 const isActiveProvider = byokStatus?.activeProvider === pid;
                 const slotStatus = slot?.status || 'not_configured';
+                const providerAllowed = isProviderEligibleForStudent(pid);
 
                 return (
                   <button
                     key={pid}
                     type="button"
+                    disabled={!providerAllowed}
+                    title={
+                      !providerAllowed
+                        ? `${desc.shortName} requires 18+ account eligibility. Ages 15–17 can use Google Gemini or xAI Grok with parent/guardian authorization.`
+                        : desc.name
+                    }
                     onClick={() => {
+                      if (!providerAllowed) return;
                       setSelectedProvider(pid);
                       setApiKeyInput('');
                       setShowApiKey(false);
                       setConfirmDeleteKey(false);
                       setPanelFeedback(null);
                     }}
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#722F45] text-white border-[#722F45] shadow-xs'
-                        : 'bg-white hover:bg-[#F9ECE0] text-[#2D2226] border-[#D5A3AE]/70'
+                    className={`p-3 rounded-xl border text-left transition-all ${
+                      !providerAllowed
+                        ? 'bg-[#F5EFEA] text-[#8C7A80] border-[#E0D2CE] opacity-65 cursor-not-allowed'
+                        : isSelected
+                        ? 'bg-[#722F45] text-white border-[#722F45] shadow-xs cursor-pointer'
+                        : 'bg-white hover:bg-[#F9ECE0] text-[#2D2226] border-[#D5A3AE]/70 cursor-pointer'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1.5">
                       <span className="font-bold text-xs truncate">{desc.shortName}</span>
-                      {isActiveProvider && (
+                      {!providerAllowed ? (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-white text-[#722F45] border border-[#D5A3AE]/60 shrink-0">
+                          18+ Only
+                        </span>
+                      ) : isActiveProvider ? (
                         <span
                           className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
                             isSelected
@@ -1039,19 +1258,27 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                         >
                           Active
                         </span>
-                      )}
+                      ) : null}
                     </div>
                     <p
                       className={`text-[10px] mt-1 font-semibold ${
-                        isSelected ? 'text-[#F9ECE0]/90' : 'text-[#5A454C]'
+                        !providerAllowed
+                          ? 'text-[#7A666D]'
+                          : isSelected
+                          ? 'text-[#F9ECE0]/90'
+                          : 'text-[#5A454C]'
                       }`}
                     >
-                      {slotStatus === 'connected'
+                      {!providerAllowed
+                        ? 'Restricted under 18'
+                        : slotStatus === 'connected'
                         ? `Connected (${slot?.maskedKey?.slice(-4) || 'saved'})`
                         : slotStatus === 'disconnected'
                         ? 'Disconnected'
                         : slotStatus === 'invalid'
                         ? 'Invalid Key'
+                        : isGuardianAuthorizedMinor
+                        ? 'Guardian Eligible'
                         : 'Not Connected'}
                     </p>
                   </button>
@@ -1414,7 +1641,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         </div>
       )}
 
-      {/* Step 3: Provider-Specific Setup Guide (Shown ONLY for 18+ verified accounts) */}
+      {/* Step 3: Provider-Specific Setup Guide (18+ OR Parent/Guardian Assisted for Ages 15-17) */}
       {isByokPermittedForStudent && (
         <div className="rounded-2xl bg-[#F9ECE0] border border-[#D5A3AE]/60 overflow-hidden">
           <button
@@ -1426,10 +1653,14 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
               <BookOpen className="w-4 h-4 text-[#722F45] shrink-0" />
               <div>
                 <h3 className="text-xs sm:text-sm font-bold text-[#722F45]">
-                  How to Get &amp; Connect Your {selectedProviderMeta.shortName} API Key (18+ Guide)
+                  {isGuardianAuthorizedMinor
+                    ? `Parent / Guardian Assisted Setup Guide: ${selectedProviderMeta.shortName} (Ages 15–17)`
+                    : `How to Get & Connect Your ${selectedProviderMeta.shortName} API Key (18+ Guide)`}
                 </h3>
                 <p className="text-[11px] text-[#5A454C]">
-                  Step-by-step setup in {selectedProviderMeta.consoleName}, official age compliance, and separate billing responsibility.
+                  {isGuardianAuthorizedMinor
+                    ? `Parent or guardian creates and manages the ${selectedProviderMeta.shortName} key in ${selectedProviderMeta.consoleName} on their adult account.`
+                    : `Step-by-step setup in ${selectedProviderMeta.consoleName}, official age compliance, and separate billing responsibility.`}
                 </p>
               </div>
             </div>
@@ -1485,10 +1716,10 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                   <Info className="w-4 h-4 text-[#722F45] shrink-0 mt-0.5" />
                   <div className="space-y-1">
                     <p className="font-bold text-[#722F45]">
-                      Free in PathFinder &bull; Separate Provider Billing Responsibility
+                      Standard PathFinder Subscription Rules &bull; Separate Provider API Billing
                     </p>
                     <p className="leading-relaxed">
-                      PathFinder AI is 100% free and never charges you to connect or run AI features. {selectedProviderMeta.freeTierAndBillingNote}
+                      All students follow existing PathFinder AI subscription and access rules, and no developer personal key is used. {selectedProviderMeta.freeTierAndBillingNote}
                     </p>
                     <p className="leading-relaxed text-[#6C555C]">
                       Your API key is AES-256-GCM encrypted per studentId &amp; provider, isolated behind signed HttpOnly cookies, and never placed in browser storage.

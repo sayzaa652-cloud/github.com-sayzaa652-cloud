@@ -28,9 +28,10 @@ import {
 import {
   assertByokVaultKeyConfigured,
   ByokAccessError,
+  checkProviderByokAgeEligibility,
   deleteStudentByokKey,
   getStudentByokStatus,
-  hasAnyByokRecord,
+  reconcileByokVaultWithCompliance,
   resolveStudentActiveByokCredential,
   resolveStudentGeminiClient,
   sanitizeSecretString,
@@ -82,6 +83,13 @@ const voiceSessionRateLimiter = new SlidingWindowRateLimiter(12, 5 * 60 * 1000);
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
+// Prevent caching of authentication, encrypted BYOK status, privacy, and admin routes
+app.use(['/api/auth', '/api/byok', '/api/privacy', '/api/admin'], (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  next();
+});
+
 // Health check endpoint (never exposes developer or student secrets)
 app.get('/api/health', (req, res) => {
   const auth = getAuthenticatedStudent(req);
@@ -119,13 +127,11 @@ function sendMappedAiError(
   secretKey?: string,
   studentId?: string
 ) {
-  const compliance = studentId ? getStudentComplianceState(studentId) : null;
-  const isAgeRestricted = Boolean(
-    compliance &&
-      (compliance.ageGroup === 'under_18' ||
-        compliance.ageGroup === 'unverified' ||
-        (typeof compliance.declaredAge === 'number' && compliance.declaredAge < 18))
-  );
+  const activeProv = studentId ? getStudentByokStatus(studentId).activeProvider : 'google_gemini';
+  const ageEligibility = studentId
+    ? checkProviderByokAgeEligibility(studentId, activeProv)
+    : { allowed: true };
+  const isAgeRestricted = Boolean(studentId && !ageEligibility.allowed);
 
   if (err instanceof ByokAccessError) {
     return res.status(err.status).json({
@@ -159,7 +165,7 @@ function sendMappedAiError(
   if (isQuotaOrOverload) {
     return res.status(429).json({
       error:
-        'Your connected AI provider quota or rate limit was reached right now. Please check your provider account usage or retry later, or continue using free Quizzes, Notes, and Study Planner.',
+        'Your connected AI provider quota or rate limit was reached right now. Please check your provider account usage or retry later, or continue using built-in Quizzes, Notes, and Study Planner under your PathFinder account access rules.',
       isQuotaExceeded: true,
       isProviderUnavailable: true,
       fallbackAvailable: true,
@@ -173,7 +179,7 @@ function sendMappedAiError(
   if (isKeyInvalid) {
     return res.status(403).json({
       error: isAgeRestricted
-        ? 'Live AI is restricted for under-18 / unverified accounts under provider terms. Built-in Quizzes, Notes, Syllabi, and Study Planner remain 100% free and active.'
+        ? 'Live AI is restricted until 18+ eligibility or 15–17 parent/guardian Gemini/Grok authorization is confirmed in Account Settings. Built-in Quizzes, Notes, Syllabi, and Study Planner remain available under your PathFinder account access rules.'
         : 'Your connected AI API key was rejected or lacks permission. Please verify or replace it in Account Settings -> API Configuration.',
       isApiKeyInvalid: !isAgeRestricted,
       isAgeRestricted,
@@ -238,6 +244,7 @@ app.post('/api/auth/register', (req, res) => {
     declaredAge: body.declaredAge,
     ageGroup: body.ageGroup,
     parentalConsentConfirmed: body.parentalConsentConfirmed,
+    guardianByokAuthorized: body.guardianByokAuthorized,
   });
 
   if (!result.ok) {
@@ -536,7 +543,7 @@ app.post('/api/chat/stream', async (req, res) => {
 
     const stepItem = {
       id: 'provider_response',
-      label: `Answered via ${byokResult.providerName} (Free BYOK)`,
+      label: `Answered via ${byokResult.providerName} (Student BYOK)`,
       status: 'done',
     };
 
@@ -651,7 +658,7 @@ app.post('/api/chat', async (req, res) => {
       agentSteps: [
         {
           id: 'provider_response',
-          label: `Answered via ${byokResult.providerName} (Free BYOK)`,
+          label: `Answered via ${byokResult.providerName} (Student BYOK)`,
           status: 'done',
         },
       ],
@@ -2650,8 +2657,8 @@ ${avoidBlock}`;
     });
   } catch (err: any) {
     if (err instanceof ByokAccessError || err instanceof ByokProviderExecutionError) {
-      const comp = getStudentComplianceState(auth.studentId);
-      const isAgeRestricted = comp.ageGroup !== 'adult_18_plus';
+      const activeProv = getStudentByokStatus(auth.studentId).activeProvider;
+      const isAgeRestricted = !checkProviderByokAgeEligibility(auth.studentId, activeProv).allowed;
       const statusCode = err instanceof ByokAccessError ? err.status : err.statusCode;
       return res.status(statusCode).json({
         quiz: null,
@@ -3463,9 +3470,9 @@ app.get('/api/privacy/overview', (req, res) => {
         whereStored: 'Server JSON store (protected file permissions, salted hash only)',
       },
       {
-        category: 'Age Group & Parental Consent Status',
-        fields: 'Declared Age (optional), Age Group (Under 18 / 18+), Guardian Consent Flag',
-        purpose: 'Enforce age-appropriate AI provider compliance (block minor-restricted APIs and strip minor identifiers).',
+        category: 'Age Group & Parent/Guardian Authorization Status',
+        fields: 'Declared Age (optional), Age Group (Under 18 / 18+), Guardian Consent & Guardian BYOK Authorization Flags',
+        purpose: 'Enforce age-appropriate AI provider compliance (enable 15–17 parent/guardian-managed Gemini/Grok setup or 18+ BYOK, block 18+-only providers under 18, and strip minor identifiers).',
         whereStored: 'Server student account record + browser profile',
       },
       {
@@ -3475,9 +3482,9 @@ app.get('/api/privacy/overview', (req, res) => {
         whereStored: 'Server JSON store (scoped by studentId) & local browser workspace',
       },
       {
-        category: 'Personal AI Keys (18+ Optional Free BYOK)',
-        fields: 'AES-256-GCM encrypted provider key (Gemini, OpenAI, Anthropic, Mistral, or Groq) + masked last-4 digits + usage counts',
-        purpose: 'Allow verified 18+ adult students to connect their own provider keys at zero PathFinder fee and run AI under their own provider quota.',
+        category: 'Authorized AI Keys (15–17 Parent/Guardian Gemini/Grok or 18+ BYOK)',
+        fields: 'AES-256-GCM encrypted provider key (Gemini, xAI Grok, OpenAI, Anthropic, Mistral, or Groq) + masked last-4 digits + usage counts',
+        purpose: 'Allow verified 18+ students—and ages 15–17 with parent/guardian consent & authorization for Gemini or Grok—to connect an authorized key under their own or guardian provider quota, separate from PathFinder AI subscription rules.',
         whereStored: 'Server encrypted vault (AES-256-GCM per studentId/provider); never placed in browser storage',
       },
     ],
@@ -3493,10 +3500,8 @@ app.post('/api/privacy/settings', (req, res) => {
     return res.status(updated.status).json({ error: updated.error });
   }
 
-  // If account moves to under-18 or unverified and holds BYOK records, persist disconnected state across all slots
-  if (updated.account.compliance.ageGroup !== 'adult_18_plus' && hasAnyByokRecord(auth.studentId)) {
-    setStudentByokConnectionState(auth.studentId, 'disconnect', 'all');
-  }
+  // Reconcile stored BYOK slots with updated age/guardian authorization (auto-disconnects any newly ineligible slots)
+  reconcileByokVaultWithCompliance(auth.studentId);
 
   const providerMatrix = getStudentProviderMatrix(auth.studentId);
   return res.json({
@@ -3810,13 +3815,14 @@ async function startServer() {
             currentStatus.activeProvider !== 'google_gemini' &&
             !currentStatus.providers.google_gemini?.connected
           ) {
-            const comp = getStudentComplianceState(auth.studentId);
-            const isAgeRestricted = comp.ageGroup !== 'adult_18_plus';
+            const geminiEligibility = checkProviderByokAgeEligibility(auth.studentId, 'google_gemini');
+            const isAgeRestricted = !geminiEligibility.allowed;
             const activeDesc = BYOK_PROVIDER_CATALOG[currentStatus.activeProvider];
             sendToClient({
               type: 'error',
               error: isAgeRestricted
-                ? 'Live voice coaching is disabled for under-18 / unverified accounts under provider terms. Aptitude Prep and text quizzes remain 100% free and active.'
+                ? geminiEligibility.reason ||
+                  'Live voice coaching is restricted until 18+ verification or 15–17 parent/guardian Gemini authorization is confirmed in Account Settings. Aptitude Prep and text quizzes remain active under your PathFinder account access rules.'
                 : `Real-time Gemini Live audio streaming requires a Google Gemini key when using the live microphone session (your active ${activeDesc.shortName} key powers AI Chat, Study Mentor, Aptitude Prep, Weekly Quizzes, and Textbook Study Kits). Connect Google Gemini or switch provider in Account Settings -> API Configuration.`,
               isApiKeyMissing: !isAgeRestricted,
               isAgeRestricted,
@@ -3828,8 +3834,7 @@ async function startServer() {
           byok = resolveStudentGeminiClient(auth.studentId, 'english_voice_coach');
           activeByok = byok;
         } catch (err: any) {
-          const comp = getStudentComplianceState(auth.studentId);
-          const isAgeRestricted = comp.ageGroup !== 'adult_18_plus';
+          const isAgeRestricted = !checkProviderByokAgeEligibility(auth.studentId, 'google_gemini').allowed;
           if (err instanceof ByokAccessError) {
             sendToClient({
               type: 'error',

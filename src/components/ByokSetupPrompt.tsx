@@ -44,15 +44,28 @@ export const ByokSetupPrompt: React.FC<ByokSetupPromptProps> = ({
 
   if (!loaded && !session.authenticated && !byok) return null;
 
+  const comp = session.student?.compliance;
+  const declaredAge = comp?.declaredAge;
+  const isUnder15 = typeof declaredAge === 'number' && declaredAge < 15;
   const isUnder18 =
-    session.student?.compliance?.ageGroup === 'under_18' ||
-    (typeof session.student?.compliance?.declaredAge === 'number' &&
-      session.student.compliance.declaredAge < 18);
-  const isUnverified = session.authenticated && session.student?.compliance?.ageGroup === 'unverified';
+    comp?.ageGroup === 'under_18' ||
+    (typeof declaredAge === 'number' && declaredAge < 18);
+  const isMinor15To17 = isUnder18 && !isUnder15;
+  const isGuardianAuthorizedMinor = Boolean(
+    isMinor15To17 && comp?.parentalConsentConfirmed && comp?.guardianByokAuthorized
+  );
+  const isUnverified = session.authenticated && comp?.ageGroup === 'unverified';
   const hasCompliantPlatformAi = Boolean(providerStatus?.hasAnyLiveAiReady);
+  const activeIsMinorEligibleProvider =
+    byok?.activeProvider === 'google_gemini' || byok?.activeProvider === 'xai_grok';
 
   if (session.authenticated && hasCompliantPlatformAi) return null;
-  if (session.authenticated && !isUnder18 && !isUnverified && byok?.connected) {
+  if (
+    session.authenticated &&
+    !isUnverified &&
+    (!isUnder18 || (isGuardianAuthorizedMinor && activeIsMinorEligibleProvider)) &&
+    byok?.connected
+  ) {
     return null;
   }
 
@@ -61,27 +74,36 @@ export const ByokSetupPrompt: React.FC<ByokSetupPromptProps> = ({
 
   let title =
     byok?.activeProvider && byok.activeProvider !== 'google_gemini'
-      ? `${activeProviderShortName} API Key Not Connected (18+ Free BYOK)`
-      : 'Optional Free BYOK AI Key Not Connected (18+ Eligible)';
-  let body =
-    'PathFinder AI is 100% free and never charges you. Verified 18+ students can connect their own Google Gemini, xAI Grok, OpenAI, Anthropic, Mistral, or Groq API key in Account Settings -> API Configuration (provider billing/quotas belong strictly to your own account).';
+      ? `${activeProviderShortName} API Key Not Connected (${isGuardianAuthorizedMinor ? 'Guardian-Managed BYOK' : '18+ Student BYOK'})`
+      : isGuardianAuthorizedMinor
+      ? 'Parent/Guardian-Managed API Key Not Connected Yet (Ages 15–17)'
+      : 'Student BYOK API Key Not Connected (18+ Eligible)';
+  let body = isGuardianAuthorizedMinor
+    ? 'Parent/guardian authorization is active for ages 15–17. Have your parent or guardian enter their Google Gemini or xAI Grok API key in Account Settings -> API Configuration (provider usage quotas and billing belong to their account and are separate from PathFinder AI subscription fees).'
+    : 'PathFinder AI follows standard subscription and access rules and never uses a developer personal API key. Verified 18+ students (or ages 15–17 with parent/guardian authorization for Gemini or Grok) connect their own encrypted API key in Account Settings -> API Configuration (provider API billing/quotas are separate from PathFinder fees).';
   let buttonLabel = 'Open Account & AI Settings';
   let minorProtectedBanner = false;
 
   if (!session.authenticated) {
-    title = 'Sign In for Isolated Account & Free BYOK AI Access';
+    title = 'Sign In for Isolated Student Account & BYOK AI Setup';
     body =
-      'AI tools protect student privacy with isolated accounts and age compliance checks. Daily/Weekly Quizzes, Smart Notes, Syllabi, Career Explorer, and Study Planner work 100% free anytime.';
-  } else if (isUnder18) {
+      'AI features require your own connected Gemini or Grok key (or eligible 18+ provider key) with isolated accounts and age compliance checks. Daily/Weekly Quizzes, Smart Notes, Syllabi, Career Explorer, and Study Planner remain available under your PathFinder account access rules.';
+  } else if (isUnder15) {
     minorProtectedBanner = true;
-    title = 'Under-18 Safety & Privacy Mode Active (100% Free Built-In Tools Ready)';
+    title = 'Protected Student Mode Active (Ages Under 15)';
     body =
-      'Personal API keys (Gemini, xAI Grok, OpenAI, Anthropic, Mistral, Groq) are disabled for students aged 15–17 to respect official provider age and billing contract rules. Daily Quizzes, Weekly Quizzes, Smart Notes, All-28-State Syllabi, Roadmaps, Career Explorer, and Study Planner remain completely free and active.';
+      'Third-party developer API keys remain disabled under age 15. Daily Quizzes, Weekly Quizzes, Smart Notes, All-28-State Syllabi, Roadmaps, Career Explorer, and Study Planner remain available under your PathFinder account access rules.';
     buttonLabel = 'View Safety & Privacy Settings';
+  } else if (isMinor15To17 && !isGuardianAuthorizedMinor) {
+    minorProtectedBanner = true;
+    title = 'Under-18 Safety Mode Active — Parent/Guardian Can Authorize Gemini or Grok';
+    body =
+      'Students aged 15–17 can use Google Gemini or xAI Grok through an API account managed by their parent or guardian (never a developer personal key). Ask a parent or guardian to review terms and authorize setup in Account Settings, or use built-in Quizzes, Notes, Syllabi, and Roadmaps under your PathFinder access rules.';
+    buttonLabel = 'Parent / Guardian Setup & Settings';
   } else if (isUnverified) {
     title = 'Confirm Your Age Bracket in Privacy Settings';
     body =
-      'Select Under-18 Protected Mode or 18+ Verified Mode in Privacy & Age Settings. Built-in Quizzes, Notes, Syllabi, Career Explorer, and Study Planner remain 100% free right now.';
+      'Select Ages 15–17 (with parent/guardian) or 18+ Verified Mode in Privacy & Age Settings. Built-in Quizzes, Notes, Syllabi, Career Explorer, and Study Planner follow your standard PathFinder account access rules.';
     buttonLabel = 'Open Privacy & Age Settings';
   } else if (byok?.status === 'disconnected') {
     title = `Your ${activeProviderShortName} API Key Is Disconnected`;
