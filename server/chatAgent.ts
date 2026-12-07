@@ -3,7 +3,7 @@ import zlib from 'zlib';
 import type { Request, Response } from 'express';
 import {
   FunctionCallingConfigMode,
-  FunctionDeclaration,
+  type FunctionDeclaration,
   GoogleGenAI,
   ThinkingLevel,
   Type,
