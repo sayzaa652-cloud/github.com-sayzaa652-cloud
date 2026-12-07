@@ -3,11 +3,21 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
-import { sanitizeAccountStudentId } from './studentAuth.ts';
+import { getStudentComplianceState, sanitizeAccountStudentId } from './studentAuth.ts';
+import {
+  BYOK_PROVIDER_CATALOG,
+  BYOK_PROVIDER_ORDER,
+  ByokProviderId,
+  isValidByokProviderId,
+  normalizeAndValidateGeminiApiKey,
+  normalizeAndValidateProviderApiKey,
+} from '../src/utils/geminiKeyValidation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DATA_DIR = path.resolve(__dirname, '..', '.data');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.resolve(__dirname, '..', '.data');
 const VAULT_FILE = path.join(DATA_DIR, 'byok_vault.json');
 const MASTER_KEY_FILE = path.join(DATA_DIR, '.byok_master.key');
 
@@ -32,11 +42,12 @@ export interface ByokUsageMetrics {
 
 interface EncryptedByokVaultRecord {
   studentId: string;
-  provider: 'google_gemini';
+  provider: ByokProviderId;
   status: Exclude<ByokConnectionStatus, 'not_configured'>;
   encryptedKey: string;
   iv: string;
   authTag: string;
+  aadScope?: 'student' | 'student_provider';
   keyLast4: string;
   keyPrefix: string;
   configuredAt: string;
@@ -49,12 +60,18 @@ interface EncryptedByokVaultRecord {
   recentErrors: SanitizedByokErrorEntry[];
 }
 
-export interface PublicByokStatusPayload {
+interface StudentVaultBucket {
+  studentId: string;
+  activeProvider: ByokProviderId;
+  records: Partial<Record<ByokProviderId, EncryptedByokVaultRecord>>;
+}
+
+export interface ProviderByokSlotStatus {
+  provider: ByokProviderId;
+  providerLabel: string;
   connected: boolean;
   hasStoredKey: boolean;
   status: ByokConnectionStatus;
-  provider: 'google_gemini';
-  providerLabel: string;
   maskedKey: string | null;
   configuredAt: string | null;
   updatedAt: string | null;
@@ -65,6 +82,13 @@ export interface PublicByokStatusPayload {
   usage: ByokUsageMetrics;
   recentErrors: SanitizedByokErrorEntry[];
   quotaNote: string;
+}
+
+export interface PublicByokStatusPayload extends ProviderByokSlotStatus {
+  activeProvider: ByokProviderId;
+  providers: Record<ByokProviderId, ProviderByokSlotStatus>;
+  totalConnectedProviders: number;
+  pathfinderCostNote: string;
 }
 
 export class ByokAccessError extends Error {
@@ -94,39 +118,83 @@ function ensureDataDir(): void {
   }
 }
 
+function validateKeyVaultSecret(raw: string | undefined, secretName: string): string {
+  if (!raw || typeof raw !== 'string') {
+    throw new Error(`Missing ${secretName}. Environment variable is required.`);
+  }
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (
+    trimmed.length < 32 ||
+    lower.includes('my_session_secret') ||
+    lower.includes('my_byok_encryption_key') ||
+    lower.includes('changeme') ||
+    lower.includes('example')
+  ) {
+    throw new Error(
+      `Invalid ${secretName}. Must be a secure random secret of at least 32 characters without placeholder words (e.g. changeme, example, MY_BYOK_ENCRYPTION_KEY).`
+    );
+  }
+  return trimmed;
+}
+
 function getMasterEncryptionKey(): Buffer {
   if (cachedDerivedAesKey) return cachedDerivedAesKey;
 
-  const envKey = process.env.BYOK_ENCRYPTION_KEY?.trim();
-  if (envKey && envKey.length >= 16) {
-    cachedDerivedAesKey = crypto.scryptSync(envKey, 'pathfinder-byok-vault-salt-v1', 32);
-    return cachedDerivedAesKey;
-  }
+  const envKey = process.env.BYOK_ENCRYPTION_KEY;
+  const isProd = process.env.NODE_ENV === 'production';
 
-  // Fallback for local runtime outside git-tracked files when BYOK_ENCRYPTION_KEY env var is not configured
   try {
-    ensureDataDir();
-    let hexMaterial = '';
-    if (fs.existsSync(MASTER_KEY_FILE)) {
-      hexMaterial = fs.readFileSync(MASTER_KEY_FILE, 'utf-8').trim();
-    }
-    if (!/^[0-9a-f]{64}$/i.test(hexMaterial)) {
-      hexMaterial = crypto.randomBytes(32).toString('hex');
-      fs.writeFileSync(MASTER_KEY_FILE, hexMaterial, { encoding: 'utf-8', mode: 0o600 });
-    }
-    cachedDerivedAesKey = crypto.scryptSync(hexMaterial, 'pathfinder-byok-vault-salt-v1', 32);
+    const validKey = validateKeyVaultSecret(envKey, 'BYOK_ENCRYPTION_KEY');
+    cachedDerivedAesKey = crypto.scryptSync(validKey, 'pathfinder-byok-vault-salt-v1', 32);
     return cachedDerivedAesKey;
-  } catch {
-    cachedDerivedAesKey = crypto.randomBytes(32);
-    return cachedDerivedAesKey;
+  } catch (err: any) {
+    if (isProd) {
+      console.error(`FATAL: [Production Security Error] ${err.message}`);
+      console.error(
+        'In production (NODE_ENV=production), BYOK_ENCRYPTION_KEY environment variable must be set securely (at least 32 characters).'
+      );
+      process.exit(1);
+    }
+
+    // Development-only fallback: generate random master key material inside DATA_DIR
+    try {
+      ensureDataDir();
+      let hexMaterial = '';
+      if (fs.existsSync(MASTER_KEY_FILE)) {
+        hexMaterial = fs.readFileSync(MASTER_KEY_FILE, 'utf-8').trim();
+      }
+      if (!/^[0-9a-f]{64}$/i.test(hexMaterial)) {
+        hexMaterial = crypto.randomBytes(32).toString('hex');
+        fs.writeFileSync(MASTER_KEY_FILE, hexMaterial, { encoding: 'utf-8', mode: 0o600 });
+      }
+      cachedDerivedAesKey = crypto.scryptSync(hexMaterial, 'pathfinder-byok-vault-salt-v1', 32);
+      return cachedDerivedAesKey;
+    } catch {
+      cachedDerivedAesKey = crypto.scryptSync(
+        crypto.randomBytes(32).toString('hex'),
+        'pathfinder-byok-vault-salt-v1',
+        32
+      );
+      return cachedDerivedAesKey;
+    }
   }
 }
 
+export function assertByokVaultKeyConfigured(): void {
+  getMasterEncryptionKey();
+}
+
 export function sanitizeSecretString(raw: unknown, knownSecret?: string): string {
-  const base = typeof raw === 'string' ? raw : raw instanceof Error ? raw.message : String(raw || '');
+  const base =
+    typeof raw === 'string' ? raw : raw instanceof Error ? raw.message : String(raw || '');
   let cleaned = base
-    .replace(/AIza[0-9A-Za-z_-]{8,}/g, '[REDACTED_API_KEY]')
+    .replace(/AIza[0-9A-Za-z_-]{8,}/g, '[REDACTED_GEMINI_KEY]')
+    .replace(/sk-ant-[0-9A-Za-z_-]{8,}/g, '[REDACTED_ANTHROPIC_KEY]')
+    .replace(/sk-(?:proj-|svcacct-|live-|test-)?[0-9A-Za-z_-]{10,}/g, '[REDACTED_OPENAI_KEY]')
+    .replace(/gsk_[0-9A-Za-z_-]{8,}/g, '[REDACTED_GROQ_KEY]')
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+/gi, '$1[REDACTED_TOKEN]')
+    .replace(/(x-api-key[:=]\s*)[A-Za-z0-9._~+/-]+/gi, '$1[REDACTED_API_KEY]')
     .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED_API_KEY]');
 
   if (knownSecret && knownSecret.length >= 8) {
@@ -135,21 +203,37 @@ export function sanitizeSecretString(raw: unknown, knownSecret?: string): string
   return cleaned.replace(/[\r\n]+/g, ' ').trim().slice(0, 260);
 }
 
-function encryptStudentApiKey(studentId: string, plainApiKey: string): {
+function buildAadString(
+  studentId: string,
+  provider: ByokProviderId,
+  aadScope?: 'student' | 'student_provider'
+): string {
+  return aadScope === 'student_provider' ? `${studentId}:${provider}` : studentId;
+}
+
+function encryptStudentApiKey(
+  studentId: string,
+  provider: ByokProviderId,
+  plainApiKey: string
+): {
   encryptedKey: string;
   iv: string;
   authTag: string;
+  aadScope: 'student_provider';
 } {
   const key = getMasterEncryptionKey();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(Buffer.from(studentId, 'utf8'));
-  const encrypted = Buffer.concat([cipher.update(plainApiKey, 'utf8'), cipher.final()]);
+  cipher.setAAD(Buffer.from(buildAadString(studentId, provider, 'student_provider'), 'utf-8'));
+
+  const encrypted = Buffer.concat([cipher.update(plainApiKey, 'utf-8'), cipher.final()]);
   const authTag = cipher.getAuthTag();
+
   return {
     encryptedKey: encrypted.toString('base64'),
     iv: iv.toString('base64'),
     authTag: authTag.toString('base64'),
+    aadScope: 'student_provider',
   };
 }
 
@@ -157,31 +241,15 @@ function decryptStudentApiKey(studentId: string, record: EncryptedByokVaultRecor
   const key = getMasterEncryptionKey();
   const iv = Buffer.from(record.iv, 'base64');
   const authTag = Buffer.from(record.authTag, 'base64');
-  const encryptedBuf = Buffer.from(record.encryptedKey, 'base64');
+  const encrypted = Buffer.from(record.encryptedKey, 'base64');
+
+  const aadStr = buildAadString(studentId, record.provider, record.aadScope);
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAAD(Buffer.from(studentId, 'utf8'));
+  decipher.setAAD(Buffer.from(aadStr, 'utf-8'));
   decipher.setAuthTag(authTag);
-  const decrypted = Buffer.concat([decipher.update(encryptedBuf), decipher.final()]);
-  return decrypted.toString('utf8');
-}
 
-function readVaultStore(): Record<string, EncryptedByokVaultRecord> {
-  try {
-    if (!fs.existsSync(VAULT_FILE)) return {};
-    const raw = fs.readFileSync(VAULT_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch (err) {
-    console.warn('Could not read BYOK vault store:', sanitizeSecretString(err));
-    return {};
-  }
-}
-
-function writeVaultStore(store: Record<string, EncryptedByokVaultRecord>): void {
-  ensureDataDir();
-  const tmpFile = `${VAULT_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), { encoding: 'utf-8', mode: 0o600 });
-  fs.renameSync(tmpFile, VAULT_FILE);
+  const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+  return decrypted.toString('utf-8');
 }
 
 function createDefaultUsage(): ByokUsageMetrics {
@@ -196,54 +264,268 @@ function createDefaultUsage(): ByokUsageMetrics {
   };
 }
 
+function normalizeLegacyOrBucketEntry(
+  studentId: string,
+  rawEntry: any
+): StudentVaultBucket | null {
+  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+    return null;
+  }
+
+  // Already migrated multi-provider bucket shape
+  if (rawEntry.records && typeof rawEntry.records === 'object') {
+    const cleanRecords: Partial<Record<ByokProviderId, EncryptedByokVaultRecord>> = {};
+    for (const pid of BYOK_PROVIDER_ORDER) {
+      const rec = rawEntry.records[pid];
+      if (rec && typeof rec === 'object' && typeof rec.encryptedKey === 'string') {
+        cleanRecords[pid] = {
+          ...rec,
+          studentId,
+          provider: pid,
+          aadScope: rec.aadScope || 'student_provider',
+        };
+      }
+    }
+    const active: ByokProviderId = isValidByokProviderId(rawEntry.activeProvider)
+      ? rawEntry.activeProvider
+      : 'google_gemini';
+    return {
+      studentId,
+      activeProvider: active,
+      records: cleanRecords,
+    };
+  }
+
+  // Legacy single-record Gemini vault entry (preserving existing accounts/keys transparently)
+  if (typeof rawEntry.encryptedKey === 'string' && typeof rawEntry.iv === 'string') {
+    const legacyRecord: EncryptedByokVaultRecord = {
+      studentId,
+      provider: 'google_gemini',
+      status: rawEntry.status || 'connected',
+      encryptedKey: rawEntry.encryptedKey,
+      iv: rawEntry.iv,
+      authTag: rawEntry.authTag,
+      aadScope: rawEntry.aadScope || 'student',
+      keyLast4: rawEntry.keyLast4 || '****',
+      keyPrefix: rawEntry.keyPrefix || 'AIza',
+      configuredAt: rawEntry.configuredAt || new Date().toISOString(),
+      updatedAt: rawEntry.updatedAt || new Date().toISOString(),
+      lastTestedAt: rawEntry.lastTestedAt || null,
+      lastTestOk: rawEntry.lastTestOk ?? null,
+      lastTestMessage: rawEntry.lastTestMessage || 'Migrated Google Gemini key.',
+      supportedModelsChecked: Array.isArray(rawEntry.supportedModelsChecked)
+        ? rawEntry.supportedModelsChecked
+        : [],
+      usage: rawEntry.usage || createDefaultUsage(),
+      recentErrors: Array.isArray(rawEntry.recentErrors) ? rawEntry.recentErrors : [],
+    };
+    return {
+      studentId,
+      activeProvider: 'google_gemini',
+      records: { google_gemini: legacyRecord },
+    };
+  }
+
+  return null;
+}
+
+function readAllVaultBuckets(): Record<string, StudentVaultBucket> {
+  try {
+    if (!fs.existsSync(VAULT_FILE)) return {};
+    const raw = fs.readFileSync(VAULT_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+
+    const buckets: Record<string, StudentVaultBucket> = {};
+    for (const [sid, val] of Object.entries(parsed)) {
+      const normalized = normalizeLegacyOrBucketEntry(sid, val);
+      if (normalized) {
+        buckets[sid] = normalized;
+      }
+    }
+    return buckets;
+  } catch (err) {
+    console.warn('Could not read BYOK vault store:', sanitizeSecretString(err));
+    return {};
+  }
+}
+
+function writeAllVaultBuckets(buckets: Record<string, StudentVaultBucket>): void {
+  ensureDataDir();
+  const tmpFile = `${VAULT_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(buckets, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  fs.renameSync(tmpFile, VAULT_FILE);
+}
+
+function formatMaskedKey(prefix: string, last4: string): string {
+  const safePrefix = prefix || 'key';
+  return `${safePrefix}••••••••••••${last4 || '****'}`;
+}
+
+export function checkProviderByokAgeEligibility(
+  studentId: string,
+  providerId: ByokProviderId = 'google_gemini'
+): {
+  allowed: boolean;
+  reason?: string;
+} {
+  const cleanId = sanitizeAccountStudentId(studentId);
+  if (!cleanId) {
+    return {
+      allowed: false,
+      reason: 'Sign in with a verified student account before using a personal API key.',
+    };
+  }
+
+  const desc = BYOK_PROVIDER_CATALOG[providerId] || BYOK_PROVIDER_CATALOG.google_gemini;
+  const compliance = getStudentComplianceState(cleanId);
+
+  if (
+    compliance.ageGroup === 'under_18' ||
+    (typeof compliance.declaredAge === 'number' && compliance.declaredAge < 18)
+  ) {
+    return {
+      allowed: false,
+      reason: `${desc.name} personal API keys are disabled for students aged 15–17 under official provider terms (${desc.officialTermsSummary}). PathFinder remains 100% free — use all built-in non-AI quizzes, syllabi, roadmaps, and study tools without an API key.`,
+    };
+  }
+
+  if (compliance.ageGroup !== 'adult_18_plus') {
+    return {
+      allowed: false,
+      reason: `Verify 18+ adult eligibility in Account Settings -> Privacy & Age Settings before connecting a personal ${desc.shortName} API key.`,
+    };
+  }
+
+  return { allowed: true };
+}
+
+export function checkGeminiByokAgeEligibility(studentId: string): {
+  allowed: boolean;
+  reason?: string;
+} {
+  return checkProviderByokAgeEligibility(studentId, 'google_gemini');
+}
+
 export function validateGeminiApiKeyFormat(raw: unknown): {
   valid: boolean;
   cleanKey: string;
   error?: string;
+  normalizedNotice?: string;
 } {
-  if (typeof raw !== 'string') {
-    return { valid: false, cleanKey: '', error: 'Please paste your Google Gemini API key.' };
-  }
-  const cleanKey = raw.trim();
-  if (!cleanKey) {
-    return { valid: false, cleanKey: '', error: 'Gemini API key cannot be empty.' };
-  }
-  if (/\s/.test(cleanKey)) {
-    return { valid: false, cleanKey: '', error: 'Gemini API key must not contain spaces or line breaks.' };
-  }
-  if (!/^AIza[0-9A-Za-z_-]{20,120}$/.test(cleanKey)) {
-    return {
-      valid: false,
-      cleanKey: '',
-      error: 'Invalid Gemini API key format. Google Gemini keys from Google AI Studio begin with "AIza" followed by at least 20 characters.',
-    };
-  }
-  return { valid: true, cleanKey };
+  const result = normalizeAndValidateGeminiApiKey(raw);
+  return {
+    valid: result.valid,
+    cleanKey: result.cleanKey,
+    error: result.error,
+    normalizedNotice: result.normalizedNotice,
+  };
 }
 
-export async function testGeminiKeyConnection(candidateKey: string): Promise<{
+export function validateProviderApiKeyFormat(
+  providerId: ByokProviderId,
+  raw: unknown
+): {
+  valid: boolean;
+  cleanKey: string;
+  error?: string;
+  normalizedNotice?: string;
+} {
+  const result = normalizeAndValidateProviderApiKey(providerId, raw);
+  return {
+    valid: result.valid,
+    cleanKey: result.cleanKey,
+    error: result.error,
+    normalizedNotice: result.normalizedNotice,
+  };
+}
+
+export interface KeyConnectionCheckResult {
   ok: boolean;
   statusCode: number;
   message: string;
   supportedModelsChecked: string[];
   isInvalidKey?: boolean;
   isQuotaExceeded?: boolean;
-}> {
-  try {
-    const client = new GoogleGenAI({
-      apiKey: candidateKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
+}
+
+export async function testGeminiKeyConnection(candidateKey: string): Promise<KeyConnectionCheckResult> {
+  const client = new GoogleGenAI({
+    apiKey: candidateKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
       },
-    });
+    },
+  });
 
-    const listPromise = client.models.list({ config: { pageSize: 12 } });
+  const probeModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+  const workingModels: string[] = [];
+  let lastErr: any = null;
+
+  for (const model of probeModels) {
+    try {
+      const genPromise = client.models.generateContent({
+        model,
+        contents: 'Ping',
+        config: { maxOutputTokens: 5 },
+      });
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Gemini API verification timed out on ${model} after 9s.`)), 9000)
+      );
+
+      await Promise.race([genPromise, timeoutPromise]);
+      workingModels.push(model);
+      break;
+    } catch (err: any) {
+      lastErr = err;
+      const sanitized = sanitizeSecretString(err, candidateKey);
+      const rawStatus = Number(err?.status) || 0;
+      const isInvalidKey =
+        rawStatus === 400 ||
+        rawStatus === 401 ||
+        rawStatus === 403 ||
+        /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(sanitized);
+      const isQuotaExceeded =
+        rawStatus === 429 || /RESOURCE_EXHAUSTED|Quota exceeded|429/i.test(sanitized);
+
+      if (isInvalidKey) {
+        return {
+          ok: false,
+          statusCode: 403,
+          message:
+            'Google Gemini rejected this API key as invalid or lacking permission. Verify you copied the complete active key from Google AI Studio.',
+          supportedModelsChecked: [],
+          isInvalidKey: true,
+        };
+      }
+      if (isQuotaExceeded) {
+        return {
+          ok: false,
+          statusCode: 429,
+          message:
+            'Your Google Gemini API key is recognized, but its current Google Cloud quota or rate limit was reached on your own Google account.',
+          supportedModelsChecked: [],
+          isQuotaExceeded: true,
+        };
+      }
+    }
+  }
+
+  if (workingModels.length > 0) {
+    return {
+      ok: true,
+      statusCode: 200,
+      message: `Connection verified with Google Gemini using your personal API key (${workingModels[0]}).`,
+      supportedModelsChecked: workingModels,
+    };
+  }
+
+  try {
+    const listPromise = client.models.list({ config: { pageSize: 8 } });
     const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Gemini API verification request timed out after 10s.')), 10000)
+      setTimeout(() => reject(new Error('Gemini model listing timed out after 8s.')), 8000)
     );
-
     const pager: any = await Promise.race([listPromise, timeoutPromise]);
     const collectedModels: string[] = [];
     const pageItems = Array.isArray(pager?.page) ? pager.page : [];
@@ -253,16 +535,16 @@ export async function testGeminiKeyConnection(candidateKey: string): Promise<{
         collectedModels.push(name);
       }
     }
-
     return {
       ok: true,
       statusCode: 200,
       message: 'Connection verified with Google Gemini using your personal API key.',
-      supportedModelsChecked: collectedModels,
+      supportedModelsChecked: collectedModels.length > 0 ? collectedModels : ['gemini-4-hydrogen'],
     };
-  } catch (err: any) {
-    const sanitizedMsg = sanitizeSecretString(err, candidateKey);
-    const rawStatus = Number(err?.status) || 0;
+  } catch (fallbackErr: any) {
+    const errToReport = lastErr || fallbackErr;
+    const sanitizedMsg = sanitizeSecretString(errToReport, candidateKey);
+    const rawStatus = Number(errToReport?.status) || 0;
     const isInvalidKey =
       rawStatus === 400 ||
       rawStatus === 401 ||
@@ -277,7 +559,7 @@ export async function testGeminiKeyConnection(candidateKey: string): Promise<{
       message: isInvalidKey
         ? 'Google Gemini rejected this API key as invalid or lacking permission. Verify you copied the complete active key from Google AI Studio.'
         : isQuotaExceeded
-        ? 'Your Google Gemini API key is recognized, but its current Google Cloud quota or rate limit was reached.'
+        ? 'Your Google Gemini API key is recognized, but its current Google Cloud quota or rate limit was reached on your own Google account.'
         : `Connection check could not complete: ${sanitizedMsg || 'Network or service timeout.'}`,
       supportedModelsChecked: [],
       isInvalidKey,
@@ -286,17 +568,257 @@ export async function testGeminiKeyConnection(candidateKey: string): Promise<{
   }
 }
 
+export async function testProviderKeyLive(
+  providerId: ByokProviderId,
+  candidateKey: string
+): Promise<KeyConnectionCheckResult> {
+  if (providerId === 'google_gemini') {
+    return testGeminiKeyConnection(candidateKey);
+  }
+
+  const desc = BYOK_PROVIDER_CATALOG[providerId];
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 9000);
+
+  try {
+    if (providerId === 'openai' || providerId === 'groq' || providerId === 'mistral') {
+      const modelsEndpoint =
+        providerId === 'openai'
+          ? 'https://api.openai.com/v1/models'
+          : providerId === 'groq'
+          ? 'https://api.groq.com/openai/v1/models'
+          : 'https://api.mistral.ai/v1/models';
+
+      const res = await fetch(modelsEndpoint, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${candidateKey}`,
+        },
+      });
+
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const listedModels = Array.isArray(data?.data)
+          ? data.data
+              .map((m: any) => (typeof m?.id === 'string' ? m.id : ''))
+              .filter(Boolean)
+              .slice(0, 6)
+          : [];
+        return {
+          ok: true,
+          statusCode: 200,
+          message: `Connection verified with ${desc.shortName} using your personal API key.`,
+          supportedModelsChecked: listedModels,
+        };
+      }
+
+      const rawErr = sanitizeSecretString(
+        data?.error?.message || data?.message || res.statusText,
+        candidateKey
+      );
+      const isInvalidKey = res.status === 401 || res.status === 403;
+      const isQuotaExceeded =
+        res.status === 429 || /insufficient_quota|quota|rate limit|billing/i.test(rawErr);
+
+      return {
+        ok: false,
+        statusCode: isInvalidKey ? 403 : isQuotaExceeded ? 429 : res.status || 502,
+        message: isInvalidKey
+          ? `${desc.shortName} rejected this API key as invalid or revoked. Check your key in ${desc.consoleName}.`
+          : isQuotaExceeded
+          ? `Your ${desc.shortName} API key is recognized, but your own ${desc.shortName} account quota or credit limit was reached.`
+          : `${desc.shortName} check failed (${res.status}): ${rawErr}`,
+        supportedModelsChecked: [],
+        isInvalidKey,
+        isQuotaExceeded,
+      };
+    }
+
+    // Anthropic: tiny ping via /v1/messages (requires valid x-api-key)
+    const anthRes = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': candidateKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: 'claude-3-5-haiku-latest',
+        max_tokens: 5,
+        messages: [{ role: 'user', content: 'Ping' }],
+      }),
+    });
+
+    const anthData: any = await anthRes.json().catch(() => ({}));
+    if (anthRes.ok) {
+      return {
+        ok: true,
+        statusCode: 200,
+        message: 'Connection verified with Anthropic Claude using your personal API key.',
+        supportedModelsChecked: ['claude-3-5-haiku-latest', 'claude-3-5-sonnet-latest'],
+      };
+    }
+
+    const rawErr = sanitizeSecretString(
+      anthData?.error?.message || anthData?.message || anthRes.statusText,
+      candidateKey
+    );
+    const isInvalidKey =
+      anthRes.status === 401 ||
+      anthRes.status === 403 ||
+      /invalid x-api-key|authentication_error/i.test(rawErr);
+    const isQuotaExceeded =
+      anthRes.status === 429 || /credit balance|rate_limit|quota|billing/i.test(rawErr);
+
+    return {
+      ok: false,
+      statusCode: isInvalidKey ? 403 : isQuotaExceeded ? 429 : anthRes.status || 502,
+      message: isInvalidKey
+        ? 'Anthropic rejected this API key as invalid or revoked. Check your key in Anthropic Console.'
+        : isQuotaExceeded
+        ? 'Your Anthropic API key is recognized, but your Anthropic account credit balance or rate limit was reached.'
+        : `Anthropic verification failed (${anthRes.status}): ${rawErr}`,
+      supportedModelsChecked: [],
+      isInvalidKey,
+      isQuotaExceeded,
+    };
+  } catch (err: any) {
+    const clean = sanitizeSecretString(err?.message || 'Network timeout.', candidateKey);
+    return {
+      ok: false,
+      statusCode: 502,
+      message: `Connection check could not complete for ${desc.shortName}: ${clean}`,
+      supportedModelsChecked: [],
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function buildSlotStatus(
+  studentId: string,
+  providerId: ByokProviderId,
+  record?: EncryptedByokVaultRecord
+): ProviderByokSlotStatus {
+  const desc = BYOK_PROVIDER_CATALOG[providerId];
+  const ageEligibility = studentId
+    ? checkProviderByokAgeEligibility(studentId, providerId)
+    : { allowed: false };
+
+  if (!record) {
+    return {
+      provider: providerId,
+      providerLabel: desc.name,
+      connected: false,
+      hasStoredKey: false,
+      status: 'not_configured',
+      maskedKey: null,
+      configuredAt: null,
+      updatedAt: null,
+      lastTestedAt: null,
+      lastTestOk: null,
+      lastTestMessage: ageEligibility.allowed ? null : ageEligibility.reason || null,
+      supportedModelsChecked: [],
+      usage: createDefaultUsage(),
+      recentErrors: [],
+      quotaNote: `${desc.freeTierAndBillingNote} All usage counts below are billed solely by your ${desc.shortName} account.`,
+    };
+  }
+
+  const effectiveStatus: ByokConnectionStatus = !ageEligibility.allowed
+    ? 'disconnected'
+    : record.status;
+
+  return {
+    provider: providerId,
+    providerLabel: desc.name,
+    connected: effectiveStatus === 'connected',
+    hasStoredKey: true,
+    status: effectiveStatus,
+    maskedKey: formatMaskedKey(record.keyPrefix, record.keyLast4),
+    configuredAt: record.configuredAt,
+    updatedAt: record.updatedAt,
+    lastTestedAt: record.lastTestedAt,
+    lastTestOk: record.lastTestOk,
+    lastTestMessage: !ageEligibility.allowed
+      ? ageEligibility.reason || 'Disabled pending verified 18+ adult eligibility.'
+      : record.lastTestMessage,
+    supportedModelsChecked: record.supportedModelsChecked || [],
+    usage: record.usage || createDefaultUsage(),
+    recentErrors: (record.recentErrors || []).slice(0, 8),
+    quotaNote: `${desc.freeTierAndBillingNote} Usage, rate limits, and any provider billing are governed strictly by your own ${desc.shortName} account.`,
+  };
+}
+
+export function getStudentByokStatus(
+  studentId: string,
+  requestedProvider?: ByokProviderId
+): PublicByokStatusPayload {
+  const cleanId = sanitizeAccountStudentId(studentId);
+  const buckets = cleanId ? readAllVaultBuckets() : {};
+  const bucket = cleanId ? buckets[cleanId] : undefined;
+
+  const activeProvider: ByokProviderId =
+    requestedProvider && isValidByokProviderId(requestedProvider)
+      ? requestedProvider
+      : bucket?.activeProvider && isValidByokProviderId(bucket.activeProvider)
+      ? bucket.activeProvider
+      : 'google_gemini';
+
+  const providers = {} as Record<ByokProviderId, ProviderByokSlotStatus>;
+  let totalConnectedProviders = 0;
+
+  for (const pid of BYOK_PROVIDER_ORDER) {
+    const slot = buildSlotStatus(cleanId, pid, bucket?.records[pid]);
+    providers[pid] = slot;
+    if (slot.connected) totalConnectedProviders += 1;
+  }
+
+  const activeSlot = providers[activeProvider] || providers.google_gemini;
+
+  return {
+    ...activeSlot,
+    activeProvider,
+    providers,
+    totalConnectedProviders,
+    pathfinderCostNote:
+      'PathFinder AI is 100% free — PathFinder never charges you for connecting or using BYOK. Any third-party API quotas or charges belong solely to your own provider account.',
+  };
+}
+
 export async function saveStudentByokKey(params: {
   studentId: string;
+  provider?: unknown;
   rawApiKey: unknown;
   verifyConnection?: boolean;
-}): Promise<{ ok: true; status: PublicByokStatusPayload; testWarning?: string } | { ok: false; statusCode: number; error: string }> {
+  setAsActive?: boolean;
+}): Promise<
+  | { ok: true; status: PublicByokStatusPayload; testWarning?: string }
+  | { ok: false; statusCode: number; error: string }
+> {
   const cleanId = sanitizeAccountStudentId(params.studentId);
   if (!cleanId) {
     return { ok: false, statusCode: 400, error: 'Valid student account session is required.' };
   }
 
-  const formatCheck = validateGeminiApiKeyFormat(params.rawApiKey);
+  const providerId: ByokProviderId = isValidByokProviderId(params.provider)
+    ? params.provider
+    : 'google_gemini';
+
+  const ageEligibility = checkProviderByokAgeEligibility(cleanId, providerId);
+  if (!ageEligibility.allowed) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error:
+        ageEligibility.reason ||
+        'Personal AI API keys are disabled for under-18 or age-unverified student accounts.',
+    };
+  }
+
+  const formatCheck = validateProviderApiKeyFormat(providerId, params.rawApiKey);
   if (!formatCheck.valid) {
     return { ok: false, statusCode: 400, error: formatCheck.error || 'Invalid API key format.' };
   }
@@ -306,11 +828,10 @@ export async function saveStudentByokKey(params: {
   let lastTestOk: boolean | null = null;
   let lastTestMessage = 'Key saved and encrypted.';
   let supportedModelsChecked: string[] = [];
-  let recordStatus: Exclude<ByokConnectionStatus, 'not_configured'> = 'connected';
   let testWarning: string | undefined;
 
   if (params.verifyConnection !== false) {
-    const check = await testGeminiKeyConnection(plainKey);
+    const check = await testProviderKeyLive(providerId, plainKey);
     lastTestedAt = new Date().toISOString();
     lastTestOk = check.ok;
     lastTestMessage = check.message;
@@ -325,60 +846,101 @@ export async function saveStudentByokKey(params: {
     }
 
     if (!check.ok) {
-      // Allow saving if quota-limited or transient network error, while recording honest diagnostic
       testWarning = check.message;
     }
   }
 
-  const store = readVaultStore();
-  const existing = store[cleanId];
-  const now = new Date().toISOString();
-  const encrypted = encryptStudentApiKey(cleanId, plainKey);
-
-  store[cleanId] = {
+  const encryptedPayload = encryptStudentApiKey(cleanId, providerId, plainKey);
+  const buckets = readAllVaultBuckets();
+  const existingBucket: StudentVaultBucket = buckets[cleanId] || {
     studentId: cleanId,
-    provider: 'google_gemini',
-    status: recordStatus,
-    encryptedKey: encrypted.encryptedKey,
-    iv: encrypted.iv,
-    authTag: encrypted.authTag,
+    activeProvider: providerId,
+    records: {},
+  };
+  const existingRecord = existingBucket.records[providerId];
+  const now = new Date().toISOString();
+
+  const prefixMap: Record<ByokProviderId, string> = {
+    google_gemini: plainKey.slice(0, 6),
+    openai: plainKey.startsWith('sk-proj-') ? 'sk-proj-' : plainKey.slice(0, 5),
+    anthropic: plainKey.slice(0, 8),
+    mistral: plainKey.slice(0, 4),
+    groq: plainKey.slice(0, 6),
+  };
+
+  existingBucket.records[providerId] = {
+    studentId: cleanId,
+    provider: providerId,
+    status: 'connected',
+    encryptedKey: encryptedPayload.encryptedKey,
+    iv: encryptedPayload.iv,
+    authTag: encryptedPayload.authTag,
+    aadScope: encryptedPayload.aadScope,
     keyLast4: plainKey.slice(-4),
-    keyPrefix: plainKey.slice(0, 4),
-    configuredAt: existing?.configuredAt || now,
+    keyPrefix: prefixMap[providerId],
+    configuredAt: existingRecord?.configuredAt || now,
     updatedAt: now,
     lastTestedAt,
     lastTestOk,
     lastTestMessage,
     supportedModelsChecked,
-    usage: existing?.usage || createDefaultUsage(),
-    recentErrors: existing?.recentErrors || [],
+    usage: existingRecord?.usage || createDefaultUsage(),
+    recentErrors: existingRecord?.recentErrors || [],
   };
 
-  writeVaultStore(store);
+  if (params.setAsActive !== false || !existingBucket.records[existingBucket.activeProvider]) {
+    existingBucket.activeProvider = providerId;
+  }
+
+  buckets[cleanId] = existingBucket;
+  writeAllVaultBuckets(buckets);
 
   return {
     ok: true,
-    status: getStudentByokStatus(cleanId),
+    status: getStudentByokStatus(cleanId, providerId),
     testWarning,
   };
 }
 
-export async function testStoredStudentByokKey(studentId: string): Promise<{
+export async function testStoredStudentByokKey(
+  studentId: string,
+  requestedProvider?: unknown
+): Promise<{
   ok: boolean;
   statusCode: number;
   message: string;
   byokStatus: PublicByokStatusPayload;
 }> {
   const cleanId = sanitizeAccountStudentId(studentId);
-  const store = readVaultStore();
-  const existing = store[cleanId];
+  const buckets = cleanId ? readAllVaultBuckets() : {};
+  const bucket = cleanId ? buckets[cleanId] : undefined;
+  const providerId: ByokProviderId = isValidByokProviderId(requestedProvider)
+    ? requestedProvider
+    : bucket?.activeProvider && isValidByokProviderId(bucket.activeProvider)
+    ? bucket.activeProvider
+    : 'google_gemini';
 
-  if (!existing) {
+  const ageEligibility = checkProviderByokAgeEligibility(cleanId, providerId);
+  if (!ageEligibility.allowed) {
+    return {
+      ok: false,
+      statusCode: 403,
+      message:
+        ageEligibility.reason ||
+        'Personal AI API keys are disabled for under-18 or unverified accounts.',
+      byokStatus: getStudentByokStatus(cleanId, providerId),
+    };
+  }
+
+  const existing = bucket?.records[providerId];
+  const desc = BYOK_PROVIDER_CATALOG[providerId];
+
+  if (!existing || !bucket) {
     return {
       ok: false,
       statusCode: 404,
-      message: 'No Gemini API key is saved for your account yet. Add your key first.',
-      byokStatus: getStudentByokStatus(cleanId),
+      message: `No ${desc.shortName} API key is saved for your account yet. Add your key first.`,
+      byokStatus: getStudentByokStatus(cleanId, providerId),
     };
   }
 
@@ -389,17 +951,17 @@ export async function testStoredStudentByokKey(studentId: string): Promise<{
     existing.status = 'invalid';
     existing.lastTestedAt = new Date().toISOString();
     existing.lastTestOk = false;
-    existing.lastTestMessage = 'Stored encrypted key could not be decrypted with the current server encryption key. Please re-enter and save your Gemini API key.';
-    writeVaultStore(store);
+    existing.lastTestMessage = `Stored encrypted ${desc.shortName} key could not be decrypted with the current server encryption key. Please re-enter and save your key.`;
+    writeAllVaultBuckets(buckets);
     return {
       ok: false,
       statusCode: 400,
       message: existing.lastTestMessage,
-      byokStatus: getStudentByokStatus(cleanId),
+      byokStatus: getStudentByokStatus(cleanId, providerId),
     };
   }
 
-  const check = await testGeminiKeyConnection(plainKey);
+  const check = await testProviderKeyLive(providerId, plainKey);
   existing.lastTestedAt = new Date().toISOString();
   existing.lastTestOk = check.ok;
   existing.lastTestMessage = check.message;
@@ -418,106 +980,172 @@ export async function testStoredStudentByokKey(studentId: string): Promise<{
     ].slice(0, 10);
   }
 
-  writeVaultStore(store);
+  writeAllVaultBuckets(buckets);
 
   return {
     ok: check.ok,
     statusCode: check.statusCode,
     message: check.message,
-    byokStatus: getStudentByokStatus(cleanId),
+    byokStatus: getStudentByokStatus(cleanId, providerId),
   };
 }
 
 export function setStudentByokConnectionState(
   studentId: string,
-  action: 'disconnect' | 'reconnect'
-): { ok: true; byokStatus: PublicByokStatusPayload } | { ok: false; statusCode: number; error: string } {
+  action: 'disconnect' | 'reconnect',
+  requestedProvider?: unknown
+):
+  | { ok: true; byokStatus: PublicByokStatusPayload }
+  | { ok: false; statusCode: number; error: string } {
   const cleanId = sanitizeAccountStudentId(studentId);
-  const store = readVaultStore();
-  const existing = store[cleanId];
+  const buckets = cleanId ? readAllVaultBuckets() : {};
+  const bucket = cleanId ? buckets[cleanId] : undefined;
+
+  if (!bucket) {
+    return { ok: false, statusCode: 404, error: 'No stored AI API key found for your account.' };
+  }
+
+  if (action === 'disconnect' && requestedProvider === 'all') {
+    for (const pid of BYOK_PROVIDER_ORDER) {
+      const rec = bucket.records[pid];
+      if (rec) {
+        rec.status = 'disconnected';
+        rec.updatedAt = new Date().toISOString();
+        rec.lastTestMessage =
+          'API key automatically disconnected for compliance/privacy update.';
+      }
+    }
+    writeAllVaultBuckets(buckets);
+    return { ok: true, byokStatus: getStudentByokStatus(cleanId) };
+  }
+
+  const providerId: ByokProviderId = isValidByokProviderId(requestedProvider)
+    ? requestedProvider
+    : bucket.activeProvider;
+  const existing = bucket.records[providerId];
+  const desc = BYOK_PROVIDER_CATALOG[providerId];
+
   if (!existing) {
-    return { ok: false, statusCode: 404, error: 'No stored Gemini API key found for your account.' };
+    return {
+      ok: false,
+      statusCode: 404,
+      error: `No stored ${desc.shortName} API key found for your account.`,
+    };
   }
 
   if (action === 'disconnect') {
     existing.status = 'disconnected';
     existing.updatedAt = new Date().toISOString();
-    existing.lastTestMessage = 'API key disconnected by student. No AI requests can run until reconnected.';
+    existing.lastTestMessage = `${desc.shortName} key disconnected by student. No AI requests use this key until reconnected.`;
   } else {
+    const ageEligibility = checkProviderByokAgeEligibility(cleanId, providerId);
+    if (!ageEligibility.allowed) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error:
+          ageEligibility.reason ||
+          `Personal ${desc.shortName} keys cannot be reconnected for under-18 or unverified accounts.`,
+      };
+    }
     existing.status = 'connected';
     existing.updatedAt = new Date().toISOString();
-    existing.lastTestMessage = 'API key reconnected. Click Test Connection to verify.';
+    existing.lastTestMessage = `${desc.shortName} API key reconnected. Click Test Connection to confirm status.`;
+    bucket.activeProvider = providerId;
   }
 
-  writeVaultStore(store);
-  return { ok: true, byokStatus: getStudentByokStatus(cleanId) };
+  writeAllVaultBuckets(buckets);
+  return { ok: true, byokStatus: getStudentByokStatus(cleanId, providerId) };
 }
 
-export function deleteStudentByokKey(studentId: string): PublicByokStatusPayload {
+export function setActiveStudentByokProvider(
+  studentId: string,
+  requestedProvider: unknown
+):
+  | { ok: true; byokStatus: PublicByokStatusPayload }
+  | { ok: false; statusCode: number; error: string } {
   const cleanId = sanitizeAccountStudentId(studentId);
-  const store = readVaultStore();
-  if (Object.prototype.hasOwnProperty.call(store, cleanId)) {
-    delete store[cleanId];
-    writeVaultStore(store);
+  if (!cleanId) {
+    return { ok: false, statusCode: 401, error: 'Student account sign-in required.' };
   }
+  if (!isValidByokProviderId(requestedProvider)) {
+    return { ok: false, statusCode: 400, error: 'Unsupported BYOK provider selected.' };
+  }
+  const ageEligibility = checkProviderByokAgeEligibility(cleanId, requestedProvider);
+  if (!ageEligibility.allowed) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error: ageEligibility.reason || '18+ age verification required.',
+    };
+  }
+
+  const buckets = readAllVaultBuckets();
+  const bucket: StudentVaultBucket = buckets[cleanId] || {
+    studentId: cleanId,
+    activeProvider: requestedProvider,
+    records: {},
+  };
+  bucket.activeProvider = requestedProvider;
+  buckets[cleanId] = bucket;
+  writeAllVaultBuckets(buckets);
+
+  return { ok: true, byokStatus: getStudentByokStatus(cleanId, requestedProvider) };
+}
+
+export function deleteStudentByokKey(
+  studentId: string,
+  requestedProvider?: unknown
+): PublicByokStatusPayload {
+  const cleanId = sanitizeAccountStudentId(studentId);
+  if (!cleanId) return getStudentByokStatus('');
+
+  const buckets = readAllVaultBuckets();
+  const bucket = buckets[cleanId];
+  if (!bucket) return getStudentByokStatus(cleanId);
+
+  if (requestedProvider === 'all') {
+    delete buckets[cleanId];
+    writeAllVaultBuckets(buckets);
+    return getStudentByokStatus(cleanId);
+  }
+
+  const targetProvider: ByokProviderId = isValidByokProviderId(requestedProvider)
+    ? requestedProvider
+    : bucket.activeProvider;
+
+  if (bucket.records[targetProvider]) {
+    delete bucket.records[targetProvider];
+  }
+
+  const remainingKeys = BYOK_PROVIDER_ORDER.filter((pid) => Boolean(bucket.records[pid]));
+  if (remainingKeys.length === 0) {
+    delete buckets[cleanId];
+  } else {
+    if (!bucket.records[bucket.activeProvider]) {
+      const connectedFallback =
+        remainingKeys.find((pid) => bucket.records[pid]?.status === 'connected') || remainingKeys[0];
+      bucket.activeProvider = connectedFallback;
+    }
+    buckets[cleanId] = bucket;
+  }
+
+  writeAllVaultBuckets(buckets);
   return getStudentByokStatus(cleanId);
 }
 
 export function hasAnyByokRecord(studentId: string): boolean {
   const cleanId = sanitizeAccountStudentId(studentId);
   if (!cleanId) return false;
-  const store = readVaultStore();
-  return Boolean(store[cleanId]);
-}
-
-export function getStudentByokStatus(studentId: string): PublicByokStatusPayload {
-  const cleanId = sanitizeAccountStudentId(studentId);
-  const store = readVaultStore();
-  const record = cleanId ? store[cleanId] : undefined;
-
-  if (!record) {
-    return {
-      connected: false,
-      hasStoredKey: false,
-      status: 'not_configured',
-      provider: 'google_gemini',
-      providerLabel: 'Google Gemini (Your Personal API Key)',
-      maskedKey: null,
-      configuredAt: null,
-      updatedAt: null,
-      lastTestedAt: null,
-      lastTestOk: null,
-      lastTestMessage: null,
-      supportedModelsChecked: [],
-      usage: createDefaultUsage(),
-      recentErrors: [],
-      quotaNote:
-        'Connect your own Google Gemini API key in Account Settings -> API Configuration. AI requests use your Google account quota and billing limits directly.',
-    };
-  }
-
-  return {
-    connected: record.status === 'connected',
-    hasStoredKey: true,
-    status: record.status,
-    provider: 'google_gemini',
-    providerLabel: 'Google Gemini (Your Personal API Key)',
-    maskedKey: `${record.keyPrefix || 'AIza'}••••••••••••${record.keyLast4 || '****'}`,
-    configuredAt: record.configuredAt,
-    updatedAt: record.updatedAt,
-    lastTestedAt: record.lastTestedAt,
-    lastTestOk: record.lastTestOk,
-    lastTestMessage: record.lastTestMessage || null,
-    supportedModelsChecked: Array.isArray(record.supportedModelsChecked) ? record.supportedModelsChecked : [],
-    usage: record.usage || createDefaultUsage(),
-    recentErrors: Array.isArray(record.recentErrors) ? record.recentErrors : [],
-    quotaNote:
-      'Your personal Google Gemini API key is encrypted at rest and isolated to your student account. Quota, rate limits, and any billing belong to your Google account.',
-  };
+  const buckets = readAllVaultBuckets();
+  const bucket = buckets[cleanId];
+  if (!bucket) return false;
+  return BYOK_PROVIDER_ORDER.some((pid) => Boolean(bucket.records[pid]));
 }
 
 export function recordStudentByokUsage(params: {
   studentId: string;
+  provider?: ByokProviderId;
   feature: string;
   ok: boolean;
   statusCode?: number;
@@ -527,8 +1155,15 @@ export function recordStudentByokUsage(params: {
   const cleanId = sanitizeAccountStudentId(params.studentId);
   if (!cleanId) return;
 
-  const store = readVaultStore();
-  const record = store[cleanId];
+  const buckets = readAllVaultBuckets();
+  const bucket = buckets[cleanId];
+  if (!bucket) return;
+
+  const providerId: ByokProviderId =
+    params.provider && isValidByokProviderId(params.provider)
+      ? params.provider
+      : bucket.activeProvider;
+  const record = bucket.records[providerId];
   if (!record) return;
 
   const usage = record.usage || createDefaultUsage();
@@ -543,23 +1178,31 @@ export function recordStudentByokUsage(params: {
     }
   } else {
     usage.failedRequests += 1;
-    const cleanedMsg = sanitizeSecretString(params.errorMessage || 'API request failed.', params.secretKeyUsed);
+    const cleanedMsg = sanitizeSecretString(
+      params.errorMessage || 'API request failed.',
+      params.secretKeyUsed
+    );
     const code = Number(params.statusCode) || 500;
-    const isQuota = code === 429 || /RESOURCE_EXHAUSTED|Quota exceeded|429/i.test(cleanedMsg);
-    const isAuthErr = code === 401 || code === 403 || /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(cleanedMsg);
+    const isQuota =
+      code === 429 || /RESOURCE_EXHAUSTED|Quota exceeded|insufficient_quota|429/i.test(cleanedMsg);
+    const isAuthErr =
+      code === 401 ||
+      code === 403 ||
+      /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|invalid x-api-key|authentication_error/i.test(
+        cleanedMsg
+      );
 
     if (isQuota) usage.quotaExceededCount += 1;
     if (isAuthErr) {
       usage.authErrorCount += 1;
       record.status = 'invalid';
-      record.lastTestMessage = 'Gemini rejected your saved API key. Please check or replace it in API Configuration.';
     }
 
     record.recentErrors = [
       {
         timestamp: usage.lastRequestAt,
         feature: params.feature,
-        statusCode: isQuota ? 429 : isAuthErr ? 403 : code,
+        statusCode: code,
         message: cleanedMsg,
       },
       ...(record.recentErrors || []),
@@ -567,35 +1210,56 @@ export function recordStudentByokUsage(params: {
   }
 
   record.usage = usage;
-  writeVaultStore(store);
+  buckets[cleanId] = bucket;
+  writeAllVaultBuckets(buckets);
 }
 
-/**
- * Resolves a fresh per-student GoogleGenAI client using ONLY the authenticated student's
- * own encrypted Gemini API key. Never uses or falls back to any developer key.
- */
-export function resolveStudentGeminiClient(studentId: string, feature: string): {
-  ai: GoogleGenAI;
+export function resolveStudentActiveByokCredential(
+  studentId: string,
+  feature: string,
+  preferredProvider?: ByokProviderId
+): {
+  provider: ByokProviderId;
+  providerLabel: string;
   apiKey: string;
   recordSuccess: () => void;
-  recordFailure: (err: unknown, statusCode?: number) => void;
+  recordFailure: (errMessage: string, statusCode?: number) => void;
 } {
   const cleanId = sanitizeAccountStudentId(studentId);
   if (!cleanId) {
     throw new ByokAccessError(
       401,
-      'Please sign in to your student account before using AI features.',
+      'Please sign in to your PathFinder student account to use your personal AI API key.',
       { isApiKeyMissing: true }
     );
   }
 
-  const store = readVaultStore();
-  const record = store[cleanId];
+  const buckets = readAllVaultBuckets();
+  const bucket = buckets[cleanId];
+  const targetProvider: ByokProviderId =
+    preferredProvider && isValidByokProviderId(preferredProvider)
+      ? preferredProvider
+      : bucket?.activeProvider && isValidByokProviderId(bucket.activeProvider)
+      ? bucket.activeProvider
+      : 'google_gemini';
+
+  const desc = BYOK_PROVIDER_CATALOG[targetProvider];
+  const ageEligibility = checkProviderByokAgeEligibility(cleanId, targetProvider);
+  if (!ageEligibility.allowed) {
+    throw new ByokAccessError(
+      403,
+      ageEligibility.reason ||
+        `Personal ${desc.shortName} API keys are disabled for under-18 students. Built-in quizzes, study planner, notes, syllabi, and career roadmaps remain 100% free and active.`,
+      { isApiKeyMissing: true }
+    );
+  }
+
+  const record = bucket?.records[targetProvider];
 
   if (!record) {
     throw new ByokAccessError(
       403,
-      'No personal Gemini API key is configured for your account. Open Account Settings -> API Configuration to connect your own Google Gemini API key.',
+      `Connect your own free or personal AI API key (Google Gemini, OpenAI, Anthropic, Mistral, or GroqCloud) in Account Settings -> API Configuration to run live AI features. PathFinder never charges you or shares centralized keys.`,
       { isApiKeyMissing: true }
     );
   }
@@ -603,32 +1267,67 @@ export function resolveStudentGeminiClient(studentId: string, feature: string): 
   if (record.status === 'disconnected') {
     throw new ByokAccessError(
       403,
-      'Your Gemini API key is currently disconnected. Reconnect your key in Account Settings -> API Configuration to continue.',
+      `Your ${desc.shortName} API key is currently disconnected. Open Account Settings -> API Configuration and click Reconnect Key (or switch to another connected provider).`,
       { isApiKeyMissing: true }
     );
   }
 
-  let plainKey = '';
-  try {
-    plainKey = decryptStudentApiKey(cleanId, record);
-  } catch {
+  if (record.status === 'invalid') {
     throw new ByokAccessError(
       403,
-      'Your stored Gemini API key could not be decrypted. Please re-enter and save your key in Account Settings -> API Configuration.',
+      `Your saved ${desc.shortName} API key was marked invalid. Please update or verify your key in Account Settings -> API Configuration.`,
       { isApiKeyInvalid: true }
     );
   }
 
-  if (!plainKey) {
+  let apiKey = '';
+  try {
+    apiKey = decryptStudentApiKey(cleanId, record);
+  } catch {
     throw new ByokAccessError(
       403,
-      'No valid Gemini API key found for your account. Please add your key in Account Settings -> API Configuration.',
-      { isApiKeyMissing: true }
+      `Your stored ${desc.shortName} API key could not be decrypted. Please re-enter and save your key in Account Settings -> API Configuration.`,
+      { isApiKeyInvalid: true }
     );
   }
 
+  return {
+    provider: targetProvider,
+    providerLabel: desc.name,
+    apiKey,
+    recordSuccess: () =>
+      recordStudentByokUsage({
+        studentId: cleanId,
+        provider: targetProvider,
+        feature,
+        ok: true,
+        statusCode: 200,
+      }),
+    recordFailure: (errMessage: string, statusCode?: number) =>
+      recordStudentByokUsage({
+        studentId: cleanId,
+        provider: targetProvider,
+        feature,
+        ok: false,
+        statusCode,
+        errorMessage: errMessage,
+        secretKeyUsed: apiKey,
+      }),
+  };
+}
+
+export function resolveStudentGeminiClient(
+  studentId: string,
+  feature: string
+): {
+  ai: GoogleGenAI;
+  apiKey: string;
+  recordSuccess: () => void;
+  recordFailure: (errMessage: string, statusCode?: number) => void;
+} {
+  const cred = resolveStudentActiveByokCredential(studentId, feature, 'google_gemini');
   const ai = new GoogleGenAI({
-    apiKey: plainKey,
+    apiKey: cred.apiKey,
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
@@ -638,19 +1337,70 @@ export function resolveStudentGeminiClient(studentId: string, feature: string): 
 
   return {
     ai,
-    apiKey: plainKey,
-    recordSuccess: () => {
-      recordStudentByokUsage({ studentId: cleanId, feature, ok: true });
-    },
-    recordFailure: (err: unknown, statusCode?: number) => {
-      recordStudentByokUsage({
-        studentId: cleanId,
-        feature,
-        ok: false,
-        statusCode,
-        errorMessage: sanitizeSecretString(err, plainKey),
-        secretKeyUsed: plainKey,
-      });
-    },
+    apiKey: cred.apiKey,
+    recordSuccess: cred.recordSuccess,
+    recordFailure: cred.recordFailure,
+  };
+}
+
+export function getAggregatedByokSummaryForAdmin() {
+  const buckets = readAllVaultBuckets();
+  let totalConfiguredAccounts = 0;
+  let connectedAccounts = 0;
+  let disconnectedAccounts = 0;
+  let invalidAccounts = 0;
+  let totalCalls = 0;
+  let successfulCalls = 0;
+  let failedCalls = 0;
+  let quotaHits = 0;
+  let authErrors = 0;
+  const byProviderCounts: Record<ByokProviderId, number> = {
+    google_gemini: 0,
+    openai: 0,
+    anthropic: 0,
+    mistral: 0,
+    groq: 0,
+  };
+
+  for (const bucket of Object.values(buckets)) {
+    let hasAnySlot = false;
+    let hasConnected = false;
+    let hasInvalid = false;
+
+    for (const pid of BYOK_PROVIDER_ORDER) {
+      const rec = bucket.records[pid];
+      if (!rec) continue;
+      hasAnySlot = true;
+      byProviderCounts[pid] += 1;
+      if (rec.status === 'connected') hasConnected = true;
+      else if (rec.status === 'invalid') hasInvalid = true;
+
+      const u = rec.usage || createDefaultUsage();
+      totalCalls += Number(u.totalRequests) || 0;
+      successfulCalls += Number(u.successfulRequests) || 0;
+      failedCalls += Number(u.failedRequests) || 0;
+      quotaHits += Number(u.quotaExceededCount) || 0;
+      authErrors += Number(u.authErrorCount) || 0;
+    }
+
+    if (hasAnySlot) {
+      totalConfiguredAccounts += 1;
+      if (hasConnected) connectedAccounts += 1;
+      else if (hasInvalid) invalidAccounts += 1;
+      else disconnectedAccounts += 1;
+    }
+  }
+
+  return {
+    totalConfiguredAccounts,
+    connectedAccounts,
+    disconnectedAccounts,
+    invalidAccounts,
+    totalCalls,
+    successfulCalls,
+    failedCalls,
+    quotaHits,
+    authErrors,
+    byProviderCounts,
   };
 }

@@ -36,6 +36,8 @@ import { AIChatView } from './components/AIChatView';
 import { EnglishVoiceChatbot } from './components/EnglishVoiceChatbot';
 import { DegreeDiplomaAssessmentSection } from './components/DegreeDiplomaAssessmentSection';
 import { WeeklyQuizView } from './components/WeeklyQuizView';
+import { StudentPrivacyDashboard } from './components/StudentPrivacyDashboard';
+import { AdminHealthDashboard } from './components/AdminHealthDashboard';
 
 import { Assessment, StudentProfile, AssessmentResult, CareerInterestResult } from './types';
 import { storageService } from './services/storageService';
@@ -919,12 +921,24 @@ export default function App() {
                 }}
                 onRetakeQuiz={() => navigateToTab('quiz')}
                 onPortfolioImported={handleRefreshFromStorage}
+                onOpenPrivacyDashboard={() => navigateToTab('privacy')}
                 onStartNewProfile={() => {
                   setCreatingNewProfile(true);
                   setIsProfileModalOpen(true);
                 }}
               />
             )}
+
+            {activeTab === 'privacy' && (
+              <StudentPrivacyDashboard
+                profile={profile}
+                activeStudentId={activeStudentId}
+                onOpenAccountSettings={handleOpenApiSettings}
+                onWorkspaceUpdated={handleRefreshFromStorage}
+              />
+            )}
+
+            {activeTab === 'admin-health' && <AdminHealthDashboard />}
           </>
         )}
 
@@ -954,6 +968,8 @@ export default function App() {
               <button type="button" onClick={() => navigateToTab('roadmap')} className="hover:underline py-1 cursor-pointer">Learning Roadmap</button>
               <button type="button" onClick={() => navigateToTab('skill-gaps')} className="hover:underline py-1 cursor-pointer">Skill Gap Tracker</button>
               <button type="button" onClick={() => navigateToTab('mentor')} className="hover:underline py-1 cursor-pointer">Mentorship</button>
+              <button type="button" onClick={() => navigateToTab('privacy')} className="hover:underline py-1 cursor-pointer">Privacy Center</button>
+              <button type="button" onClick={() => navigateToTab('admin-health')} className="hover:underline py-1 cursor-pointer">AI Health Admin</button>
             </div>
           </div>
         </footer>

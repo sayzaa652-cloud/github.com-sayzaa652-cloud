@@ -48,9 +48,7 @@ export class SlidingWindowRateLimiter {
   }
 }
 
-export function getClientIpKey(req: { ip?: string; headers?: Record<string, string | string[] | undefined>; socket?: { remoteAddress?: string } }): string {
-  const fwd = req.headers?.['x-forwarded-for'];
-  const rawFwd = Array.isArray(fwd) ? fwd[0] : fwd;
-  const candidate = (typeof rawFwd === 'string' && rawFwd.split(',')[0]?.trim()) || req.ip || req.socket?.remoteAddress || 'unknown';
-  return candidate.replace(/[^a-zA-Z0-9.:_-]/g, '').slice(0, 64) || 'unknown';
+export function getClientIpKey(req: { ip?: string; socket?: { remoteAddress?: string } }): string {
+  const candidate = req.ip || req.socket?.remoteAddress || 'unknown';
+  return String(candidate).replace(/[^a-zA-Z0-9.:_-]/g, '').slice(0, 64) || 'unknown';
 }

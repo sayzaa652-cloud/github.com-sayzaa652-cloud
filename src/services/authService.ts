@@ -1,9 +1,24 @@
 export type ByokConnectionStatus = 'not_configured' | 'connected' | 'disconnected' | 'invalid';
+export type StudentAgeGroup = 'under_18' | 'adult_18_plus' | 'unverified';
+
+export interface StudentPrivacySettings {
+  minimizeAiContext: boolean;
+  allowPersonalization: boolean;
+}
+
+export interface StudentComplianceState {
+  ageGroup: StudentAgeGroup;
+  declaredAge?: number;
+  parentalConsentConfirmed: boolean;
+  parentalConsentAt: string | null;
+  privacySettings: StudentPrivacySettings;
+}
 
 export interface AuthenticatedStudent {
   studentId: string;
   username: string;
   displayName: string;
+  compliance: StudentComplianceState;
 }
 
 export interface AuthSessionState {
@@ -28,12 +43,14 @@ export interface ByokUsageMetrics {
   featureCounts: Record<string, number>;
 }
 
-export interface PublicByokStatusPayload {
+import type { ByokProviderId } from '../utils/geminiKeyValidation';
+
+export interface ProviderByokSlotStatus {
+  provider: ByokProviderId;
+  providerLabel: string;
   connected: boolean;
   hasStoredKey: boolean;
   status: ByokConnectionStatus;
-  provider: 'google_gemini';
-  providerLabel: string;
   maskedKey: string | null;
   configuredAt: string | null;
   updatedAt: string | null;
@@ -45,6 +62,138 @@ export interface PublicByokStatusPayload {
   recentErrors: SanitizedByokErrorEntry[];
   quotaNote: string;
 }
+
+export interface PublicByokStatusPayload extends ProviderByokSlotStatus {
+  activeProvider: ByokProviderId;
+  providers: Record<ByokProviderId, ProviderByokSlotStatus>;
+  totalConnectedProviders: number;
+  pathfinderCostNote: string;
+}
+
+export interface StudentProviderMatrixItem {
+  id: string;
+  name: string;
+  category: 'student_byok' | 'platform_managed' | 'institutional' | 'local_fallback';
+  permittedForStudent: boolean;
+  configuredOnPlatformOrAccount: boolean;
+  activeAndReady: boolean;
+  statusLabel: string;
+  reason: string;
+  under18PolicySummary: string;
+  models: string[];
+}
+
+export interface StudentProviderStatusResponse {
+  compliance: StudentComplianceState;
+  providers: StudentProviderMatrixItem[];
+  hasAnyLiveAiReady: boolean;
+  activeFallbackName: string;
+}
+
+export interface StudentPrivacyOverviewPayload {
+  student: {
+    studentId: string;
+    username: string;
+    displayName: string;
+  };
+  compliance: StudentComplianceState;
+  byokStatus: PublicByokStatusPayload;
+  providers: StudentProviderMatrixItem[];
+  hasAnyLiveAiReady: boolean;
+  activeFallbackName: string;
+  serverDataCounts: {
+    aptitudeAttempts: number;
+    weeklyQuizAttempts: number;
+    projectSubmissions: number;
+  };
+  securityStatus: {
+    passwordHashing: string;
+    sessionCookie: string;
+    apiKeyEncryption: string;
+    accountIsolation: string;
+    accountCreatedAt: string | null;
+    accountUpdatedAt: string | null;
+  };
+  dataCollectionPurposes: Array<{
+    category: string;
+    fields: string;
+    purpose: string;
+    whereStored: string;
+  }>;
+}
+
+export interface AdminSessionState {
+  authenticated: boolean;
+  configuredViaEnv: boolean;
+  hasClaimedAdmin: boolean;
+  needsSetup: boolean;
+}
+
+export interface AdminAiHealthReport {
+  generatedAt: string;
+  byokAggregate: {
+    totalConfiguredAccounts: number;
+    connectedAccounts: number;
+    disconnectedAccounts: number;
+    invalidAccounts: number;
+    totalCalls: number;
+    successfulCalls: number;
+    failedCalls: number;
+    quotaHits: number;
+    authErrors: number;
+    byProviderCounts: Record<ByokProviderId, number>;
+  };
+  providers: Array<{
+    id: string;
+    name: string;
+    category: string;
+    envConfigured: boolean;
+    requiresAdminAttestation: boolean;
+    institutionalAttested: boolean;
+    minAgeAllowed: number;
+    under18PermittedWithConsent: boolean;
+    under18PolicySummary: string;
+    officialComplianceNote: string;
+    defaultModel: string;
+    status: string;
+    availableModels: string[];
+    totalCalls: number;
+    successfulCalls: number;
+    failedCalls: number;
+    quotaHits: number;
+    authErrors: number;
+    lastCheckedAt: string | null;
+    lastHealthyAt: string | null;
+    lastErrorAt: string | null;
+    lastSanitizedMessage: string | null;
+  }>;
+  alerts: Array<{
+    id: string;
+    providerId: string;
+    severity: 'warning' | 'critical';
+    title: string;
+    message: string;
+    lastOccurredAt: string;
+    count: number;
+  }>;
+  recentErrors: Array<{
+    timestamp: string;
+    providerId: string;
+    operation: string;
+    statusCode: number;
+    message: string;
+  }>;
+}
+
+const DEFAULT_COMPLIANCE: StudentComplianceState = {
+  ageGroup: 'unverified',
+  parentalConsentConfirmed: false,
+  parentalConsentAt: null,
+  privacySettings: {
+    minimizeAiContext: true,
+    allowPersonalization: true,
+  },
+};
 
 type AuthListener = (snapshot: {
   session: AuthSessionState;
@@ -58,6 +207,29 @@ let cachedSession: AuthSessionState = {
 
 let cachedByokStatus: PublicByokStatusPayload | null = null;
 const listeners = new Set<AuthListener>();
+
+function normalizeStudentPayload(raw: any): AuthenticatedStudent {
+  return {
+    studentId: String(raw?.studentId || ''),
+    username: String(raw?.username || ''),
+    displayName: String(raw?.displayName || raw?.username || 'Student'),
+    compliance: raw?.compliance
+      ? {
+          ageGroup:
+            raw.compliance.ageGroup === 'under_18' || raw.compliance.ageGroup === 'adult_18_plus'
+              ? raw.compliance.ageGroup
+              : 'unverified',
+          declaredAge: typeof raw.compliance.declaredAge === 'number' ? raw.compliance.declaredAge : undefined,
+          parentalConsentConfirmed: Boolean(raw.compliance.parentalConsentConfirmed),
+          parentalConsentAt: raw.compliance.parentalConsentAt || null,
+          privacySettings: {
+            minimizeAiContext: Boolean(raw.compliance.privacySettings?.minimizeAiContext),
+            allowPersonalization: raw.compliance.privacySettings?.allowPersonalization ?? true,
+          },
+        }
+      : DEFAULT_COMPLIANCE,
+  };
+}
 
 function emitState(): void {
   const snapshot = {
@@ -108,11 +280,7 @@ export const authService = {
       if (res.ok && data?.authenticated && data?.student?.studentId) {
         cachedSession = {
           authenticated: true,
-          student: {
-            studentId: String(data.student.studentId),
-            username: String(data.student.username || ''),
-            displayName: String(data.student.displayName || data.student.username || 'Student'),
-          },
+          student: normalizeStudentPayload(data.student),
         };
       } else {
         cachedSession = { authenticated: false, student: null };
@@ -125,14 +293,15 @@ export const authService = {
     }
   },
 
-  async fetchByokStatus(): Promise<{
+  async fetchByokStatus(provider?: ByokProviderId): Promise<{
     ok: boolean;
     data?: PublicByokStatusPayload;
     requiresAuth?: boolean;
     error?: string;
   }> {
     try {
-      const res = await fetch('/api/byok/status', {
+      const qs = provider ? `?provider=${encodeURIComponent(provider)}` : '';
+      const res = await fetch(`/api/byok/status${qs}`, {
         method: 'GET',
         credentials: 'same-origin',
       });
@@ -174,6 +343,9 @@ export const authService = {
     passcode: string;
     displayName?: string;
     studentId?: string;
+    declaredAge?: number;
+    ageGroup?: StudentAgeGroup;
+    parentalConsentConfirmed?: boolean;
   }): Promise<{ ok: boolean; student?: AuthenticatedStudent; error?: string }> {
     try {
       const res = await fetch('/api/auth/register', {
@@ -188,11 +360,7 @@ export const authService = {
       }
       cachedSession = {
         authenticated: true,
-        student: {
-          studentId: String(data.student.studentId),
-          username: String(data.student.username || params.username),
-          displayName: String(data.student.displayName || params.displayName || params.username),
-        },
+        student: normalizeStudentPayload(data.student),
       };
       emitState();
       await this.fetchByokStatus();
@@ -219,11 +387,7 @@ export const authService = {
       }
       cachedSession = {
         authenticated: true,
-        student: {
-          studentId: String(data.student.studentId),
-          username: String(data.student.username || params.username),
-          displayName: String(data.student.displayName || params.username),
-        },
+        student: normalizeStudentPayload(data.student),
       };
       emitState();
       await this.fetchByokStatus();
@@ -269,7 +433,8 @@ export const authService = {
 
   async saveByokKey(
     apiKey: string,
-    verifyConnection = true
+    verifyConnection = true,
+    provider: ByokProviderId = 'google_gemini'
   ): Promise<{
     ok: boolean;
     status?: PublicByokStatusPayload;
@@ -282,14 +447,14 @@ export const authService = {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apiKey, verifyConnection }),
+        body: JSON.stringify({ apiKey, verifyConnection, provider }),
       });
       const data = await safeJson(res);
       if (res.status === 401 || data?.requiresAuth) {
         return { ok: false, requiresAuth: true, error: data?.error || 'Please sign in first.' };
       }
       if (!res.ok || !data?.status) {
-        return { ok: false, error: data?.error || 'Failed to save your Gemini API key.' };
+        return { ok: false, error: data?.error || 'Failed to save your API key.' };
       }
       cachedByokStatus = data.status as PublicByokStatusPayload;
       emitState();
@@ -303,7 +468,7 @@ export const authService = {
     }
   },
 
-  async testByokConnection(): Promise<{
+  async testByokConnection(provider?: ByokProviderId): Promise<{
     ok: boolean;
     message: string;
     byokStatus?: PublicByokStatusPayload;
@@ -313,6 +478,8 @@ export const authService = {
       const res = await fetch('/api/byok/test', {
         method: 'POST',
         credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(provider ? { provider } : {}),
       });
       const data = await safeJson(res);
       if (res.status === 401 || data?.requiresAuth) {
@@ -335,7 +502,33 @@ export const authService = {
     }
   },
 
-  async disconnectByokKey(): Promise<{
+  async setActiveByokProvider(provider: ByokProviderId): Promise<{
+    ok: boolean;
+    byokStatus?: PublicByokStatusPayload;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/byok/active', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider }),
+      });
+      const data = await safeJson(res);
+      if (!res.ok) {
+        return { ok: false, error: data?.error || 'Could not switch active BYOK provider.' };
+      }
+      if (data?.byokStatus) {
+        cachedByokStatus = data.byokStatus as PublicByokStatusPayload;
+        emitState();
+      }
+      return { ok: true, byokStatus: data?.byokStatus };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error while switching provider.' };
+    }
+  },
+
+  async disconnectByokKey(provider?: ByokProviderId): Promise<{
     ok: boolean;
     byokStatus?: PublicByokStatusPayload;
     error?: string;
@@ -344,6 +537,8 @@ export const authService = {
       const res = await fetch('/api/byok/disconnect', {
         method: 'POST',
         credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(provider ? { provider } : {}),
       });
       const data = await safeJson(res);
       if (!res.ok) {
@@ -359,7 +554,7 @@ export const authService = {
     }
   },
 
-  async reconnectByokKey(): Promise<{
+  async reconnectByokKey(provider?: ByokProviderId): Promise<{
     ok: boolean;
     byokStatus?: PublicByokStatusPayload;
     error?: string;
@@ -368,6 +563,8 @@ export const authService = {
       const res = await fetch('/api/byok/reconnect', {
         method: 'POST',
         credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(provider ? { provider } : {}),
       });
       const data = await safeJson(res);
       if (!res.ok) {
@@ -383,13 +580,14 @@ export const authService = {
     }
   },
 
-  async deleteByokKey(): Promise<{
+  async deleteByokKey(provider?: ByokProviderId): Promise<{
     ok: boolean;
     byokStatus?: PublicByokStatusPayload;
     error?: string;
   }> {
     try {
-      const res = await fetch('/api/byok/key', {
+      const qs = provider ? `?provider=${encodeURIComponent(provider)}` : '';
+      const res = await fetch(`/api/byok/key${qs}`, {
         method: 'DELETE',
         credentials: 'same-origin',
       });
@@ -405,6 +603,213 @@ export const authService = {
       return { ok: true, byokStatus: nextStatus };
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Network error.' };
+    }
+  },
+
+  // -------------------------------------------------------------------
+  // Compliance, Provider Status & Student Privacy Dashboard APIs
+  // -------------------------------------------------------------------
+  async fetchProviderStatus(): Promise<StudentProviderStatusResponse | null> {
+    try {
+      const res = await fetch('/api/providers/status', {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      if (!res.ok) return null;
+      return (await safeJson(res)) as StudentProviderStatusResponse;
+    } catch {
+      return null;
+    }
+  },
+
+  async fetchPrivacyOverview(): Promise<{
+    ok: boolean;
+    data?: StudentPrivacyOverviewPayload;
+    requiresAuth?: boolean;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/privacy/overview', {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      const data = await safeJson(res);
+      if (res.status === 401 || data?.requiresAuth) {
+        return { ok: false, requiresAuth: true, error: data?.error || 'Please sign in first.' };
+      }
+      if (!res.ok) {
+        return { ok: false, error: data?.error || 'Failed to load privacy overview.' };
+      }
+      return { ok: true, data: data as StudentPrivacyOverviewPayload };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Unable to load privacy overview.' };
+    }
+  },
+
+  async updateComplianceSettings(params: {
+    declaredAge?: number | null;
+    ageGroup?: StudentAgeGroup;
+    parentalConsentConfirmed?: boolean;
+    minimizeAiContext?: boolean;
+    allowPersonalization?: boolean;
+  }): Promise<{
+    ok: boolean;
+    student?: AuthenticatedStudent;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/privacy/settings', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const data = await safeJson(res);
+      if (!res.ok || !data?.student) {
+        return { ok: false, error: data?.error || 'Failed to update privacy settings.' };
+      }
+      cachedSession = {
+        authenticated: true,
+        student: normalizeStudentPayload(data.student),
+      };
+      if (data.byokStatus) {
+        cachedByokStatus = data.byokStatus as PublicByokStatusPayload;
+      }
+      emitState();
+      return { ok: true, student: cachedSession.student! };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error while updating settings.' };
+    }
+  },
+
+  async deleteAccountAndServerData(): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/privacy/account', {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      const data = await safeJson(res);
+      if (!res.ok) {
+        return { ok: false, error: data?.error || 'Could not delete student account.' };
+      }
+      cachedSession = { authenticated: false, student: null };
+      cachedByokStatus = null;
+      emitState();
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error during account deletion.' };
+    }
+  },
+
+  // -------------------------------------------------------------------
+  // Admin AI Health Monitoring APIs
+  // -------------------------------------------------------------------
+  async fetchAdminSession(): Promise<AdminSessionState> {
+    try {
+      const res = await fetch('/api/admin/session', {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      const data = await safeJson(res);
+      return {
+        authenticated: Boolean(data?.authenticated),
+        configuredViaEnv: Boolean(data?.configuredViaEnv),
+        hasClaimedAdmin: Boolean(data?.hasClaimedAdmin),
+        needsSetup: Boolean(data?.needsSetup),
+      };
+    } catch {
+      return {
+        authenticated: false,
+        configuredViaEnv: false,
+        hasClaimedAdmin: false,
+        needsSetup: false,
+      };
+    }
+  },
+
+  async claimAdminPasscode(passcode: string): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/admin/claim', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode }),
+      });
+      const data = await safeJson(res);
+      if (!res.ok) return { ok: false, error: data?.error || 'Could not configure admin access.' };
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error during admin setup.' };
+    }
+  },
+
+  async loginAdmin(passcode: string): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode }),
+      });
+      const data = await safeJson(res);
+      if (!res.ok) return { ok: false, error: data?.error || 'Invalid administrator passcode.' };
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error during admin sign-in.' };
+    }
+  },
+
+  async logoutAdmin(): Promise<void> {
+    try {
+      await fetch('/api/admin/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+    } catch {
+      // ignore
+    }
+  },
+
+  async fetchAdminAiHealth(): Promise<{
+    ok: boolean;
+    report?: AdminAiHealthReport;
+    requiresAdminAuth?: boolean;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/admin/ai-health', {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      const data = await safeJson(res);
+      if (res.status === 401 || data?.requiresAdminAuth) {
+        return { ok: false, requiresAdminAuth: true, error: data?.error || 'Admin sign-in required.' };
+      }
+      if (!res.ok) return { ok: false, error: data?.error || 'Failed to fetch AI health report.' };
+      return { ok: true, report: data as AdminAiHealthReport };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error fetching AI health.' };
+    }
+  },
+
+  async testAdminProviders(providerId?: string): Promise<{
+    ok: boolean;
+    results?: Array<{ providerId: string; ok: boolean; statusCode: number; message: string }>;
+    report?: AdminAiHealthReport;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch('/api/admin/providers/test', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(providerId ? { providerId } : {}),
+      });
+      const data = await safeJson(res);
+      if (!res.ok) return { ok: false, error: data?.error || 'Failed to run provider tests.' };
+      return { ok: true, results: data.results, report: data.report };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error testing providers.' };
     }
   },
 };

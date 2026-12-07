@@ -7,12 +7,29 @@ import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DATA_DIR = path.resolve(__dirname, '..', '.data');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.resolve(__dirname, '..', '.data');
 const ACCOUNTS_FILE = path.join(DATA_DIR, 'student_accounts.json');
 const SESSION_SECRET_FILE = path.join(DATA_DIR, '.session_secret');
 
 export const SESSION_COOKIE_NAME = 'pf_student_session';
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
+
+export type StudentAgeGroup = 'under_18' | 'adult_18_plus' | 'unverified';
+
+export interface StudentPrivacySettings {
+  minimizeAiContext: boolean;
+  allowPersonalization: boolean;
+}
+
+export interface StudentComplianceState {
+  ageGroup: StudentAgeGroup;
+  declaredAge?: number;
+  parentalConsentConfirmed: boolean;
+  parentalConsentAt: string | null;
+  privacySettings: StudentPrivacySettings;
+}
 
 export interface StudentAccountRecord {
   studentId: string;
@@ -20,6 +37,7 @@ export interface StudentAccountRecord {
   displayName: string;
   passcodeSalt: string;
   passcodeHash: string;
+  compliance?: StudentComplianceState;
   createdAt: string;
   updatedAt: string;
 }
@@ -28,6 +46,7 @@ export interface AuthenticatedStudent {
   studentId: string;
   username: string;
   displayName: string;
+  compliance: StudentComplianceState;
 }
 
 let cachedSessionSecret: Buffer | null = null;
@@ -38,34 +57,66 @@ function ensureDataDir(): void {
   }
 }
 
+function validateSecretValue(raw: string | undefined, secretName: string): string {
+  if (!raw || typeof raw !== 'string') {
+    throw new Error(`Missing ${secretName}. Environment variable is required.`);
+  }
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (
+    trimmed.length < 32 ||
+    lower.includes('my_session_secret') ||
+    lower.includes('my_byok_encryption_key') ||
+    lower.includes('changeme') ||
+    lower.includes('example')
+  ) {
+    throw new Error(
+      `Invalid ${secretName}. Must be a secure random secret of at least 32 characters without placeholder words (e.g. changeme, example, MY_SESSION_SECRET).`
+    );
+  }
+  return trimmed;
+}
+
 function getSessionSecret(): Buffer {
   if (cachedSessionSecret) return cachedSessionSecret;
 
-  const envSecret = process.env.SESSION_SECRET?.trim();
-  if (envSecret && envSecret.length >= 16) {
-    cachedSessionSecret = crypto.createHash('sha256').update(envSecret).digest();
-    return cachedSessionSecret;
-  }
+  const envSecret = process.env.SESSION_SECRET;
+  const isProd = process.env.NODE_ENV === 'production';
 
-  // Persist a local runtime secret outside git-tracked files so sessions survive dev restarts
-  // without hardcoding any fallback string in source code.
   try {
-    ensureDataDir();
-    if (fs.existsSync(SESSION_SECRET_FILE)) {
-      const hex = fs.readFileSync(SESSION_SECRET_FILE, 'utf-8').trim();
-      if (/^[0-9a-f]{64}$/i.test(hex)) {
-        cachedSessionSecret = Buffer.from(hex, 'hex');
-        return cachedSessionSecret;
-      }
+    const validSecret = validateSecretValue(envSecret, 'SESSION_SECRET');
+    cachedSessionSecret = crypto.createHash('sha256').update(validSecret).digest();
+    return cachedSessionSecret;
+  } catch (err: any) {
+    if (isProd) {
+      console.error(`FATAL: [Production Security Error] ${err.message}`);
+      console.error('In production (NODE_ENV=production), SESSION_SECRET environment variable must be set securely (at least 32 characters).');
+      process.exit(1);
     }
-    const generated = crypto.randomBytes(32);
-    fs.writeFileSync(SESSION_SECRET_FILE, generated.toString('hex'), { encoding: 'utf-8', mode: 0o600 });
-    cachedSessionSecret = generated;
-    return cachedSessionSecret;
-  } catch {
-    cachedSessionSecret = crypto.randomBytes(32);
-    return cachedSessionSecret;
+
+    // Development fallback: generate random secret and persist in DATA_DIR
+    try {
+      ensureDataDir();
+      if (fs.existsSync(SESSION_SECRET_FILE)) {
+        const hex = fs.readFileSync(SESSION_SECRET_FILE, 'utf-8').trim();
+        if (/^[0-9a-f]{64}$/i.test(hex)) {
+          cachedSessionSecret = Buffer.from(hex, 'hex');
+          return cachedSessionSecret;
+        }
+      }
+      const generated = crypto.randomBytes(32);
+      fs.writeFileSync(SESSION_SECRET_FILE, generated.toString('hex'), { encoding: 'utf-8', mode: 0o600 });
+      cachedSessionSecret = generated;
+      return cachedSessionSecret;
+    } catch {
+      cachedSessionSecret = crypto.randomBytes(32);
+      return cachedSessionSecret;
+    }
   }
+}
+
+export function assertSessionSecretConfigured(): void {
+  getSessionSecret();
 }
 
 export function sanitizeAccountStudentId(raw: unknown): string {
@@ -143,11 +194,45 @@ function verifyPasscode(passcode: string, saltHex: string, storedHashHex: string
   }
 }
 
+export function normalizeComplianceState(raw?: Partial<StudentComplianceState> | null): StudentComplianceState {
+  const age =
+    typeof raw?.declaredAge === 'number' &&
+    Number.isInteger(raw.declaredAge) &&
+    raw.declaredAge >= 5 &&
+    raw.declaredAge <= 100
+      ? raw.declaredAge
+      : undefined;
+
+  let ageGroup: StudentAgeGroup = 'unverified';
+  if (age !== undefined) {
+    ageGroup = age < 18 ? 'under_18' : 'adult_18_plus';
+  } else if (raw?.ageGroup === 'under_18' || raw?.ageGroup === 'adult_18_plus') {
+    ageGroup = raw.ageGroup;
+  }
+
+  const parentalConsentConfirmed = Boolean(raw?.parentalConsentConfirmed);
+  return {
+    ageGroup,
+    declaredAge: age,
+    parentalConsentConfirmed,
+    parentalConsentAt: parentalConsentConfirmed
+      ? (typeof raw?.parentalConsentAt === 'string' && raw.parentalConsentAt ? raw.parentalConsentAt : null)
+      : null,
+    privacySettings: {
+      minimizeAiContext: raw?.privacySettings?.minimizeAiContext ?? (ageGroup === 'under_18'),
+      allowPersonalization: raw?.privacySettings?.allowPersonalization ?? true,
+    },
+  };
+}
+
 export function registerStudentAccount(params: {
   username: unknown;
   passcode: unknown;
   displayName?: unknown;
   studentId?: unknown;
+  declaredAge?: unknown;
+  ageGroup?: unknown;
+  parentalConsentConfirmed?: unknown;
 }): { ok: true; account: AuthenticatedStudent } | { ok: false; status: number; error: string } {
   const userCheck = validateUsernameFormat(params.username);
   if (!userCheck.valid) {
@@ -194,12 +279,33 @@ export function registerStudentAccount(params: {
   const now = new Date().toISOString();
   const { saltHex, hashHex } = hashPasscode(passCheck.passcode);
 
+  const parsedAge =
+    typeof params.declaredAge === 'number' && Number.isInteger(params.declaredAge)
+      ? params.declaredAge
+      : typeof params.declaredAge === 'string' && /^\d+$/.test(params.declaredAge.trim())
+      ? Number.parseInt(params.declaredAge.trim(), 10)
+      : undefined;
+
+  const requestedAgeGroup: StudentAgeGroup | undefined =
+    params.ageGroup === 'under_18' || params.ageGroup === 'adult_18_plus' || params.ageGroup === 'unverified'
+      ? params.ageGroup
+      : undefined;
+
+  const parentalConfirmed = Boolean(params.parentalConsentConfirmed);
+  const compliance = normalizeComplianceState({
+    declaredAge: parsedAge,
+    ageGroup: requestedAgeGroup,
+    parentalConsentConfirmed: parentalConfirmed,
+    parentalConsentAt: parentalConfirmed ? now : null,
+  });
+
   store[targetStudentId] = {
     studentId: targetStudentId,
     username: userCheck.username,
     displayName,
     passcodeSalt: saltHex,
     passcodeHash: hashHex,
+    compliance,
     createdAt: now,
     updatedAt: now,
   };
@@ -211,6 +317,7 @@ export function registerStudentAccount(params: {
       studentId: targetStudentId,
       username: userCheck.username,
       displayName,
+      compliance,
     },
   };
 }
@@ -244,6 +351,7 @@ export function authenticateStudentCredentials(params: {
       studentId: matched.studentId,
       username: matched.username,
       displayName: matched.displayName,
+      compliance: normalizeComplianceState(matched.compliance),
     },
   };
 }
@@ -285,6 +393,133 @@ export function accountExistsForStudentId(studentId: string): boolean {
   if (!clean) return false;
   const store = readAccountsStore();
   return Boolean(store[clean]);
+}
+
+export function getStudentComplianceState(studentId: string): StudentComplianceState {
+  const clean = sanitizeAccountStudentId(studentId);
+  if (!clean) return normalizeComplianceState(null);
+  const store = readAccountsStore();
+  const existing = store[clean];
+  return normalizeComplianceState(existing?.compliance);
+}
+
+export function updateStudentComplianceState(
+  studentId: string,
+  updates: {
+    declaredAge?: unknown;
+    ageGroup?: unknown;
+    parentalConsentConfirmed?: unknown;
+    minimizeAiContext?: unknown;
+    allowPersonalization?: unknown;
+  }
+): { ok: true; account: AuthenticatedStudent } | { ok: false; status: number; error: string } {
+  const clean = sanitizeAccountStudentId(studentId);
+  const store = readAccountsStore();
+  const existing = store[clean];
+  if (!existing) {
+    return { ok: false, status: 404, error: 'Student account not found.' };
+  }
+
+  const prev = normalizeComplianceState(existing.compliance);
+  let nextAge = prev.declaredAge;
+  let nextAgeGroup = prev.ageGroup;
+
+  if (updates.declaredAge === null || updates.declaredAge === '') {
+    nextAge = undefined;
+  } else if (updates.declaredAge !== undefined) {
+    const rawStr = String(updates.declaredAge).trim();
+    if (!/^\d+$/.test(rawStr)) {
+      return { ok: false, status: 400, error: 'Age must be a whole number between 5 and 100.' };
+    }
+    const parsed = Number.parseInt(rawStr, 10);
+    if (parsed < 5 || parsed > 100) {
+      return { ok: false, status: 400, error: 'Age must be between 5 and 100 years.' };
+    }
+    nextAge = parsed;
+    nextAgeGroup = parsed < 18 ? 'under_18' : 'adult_18_plus';
+  }
+
+  if (
+    updates.declaredAge === undefined &&
+    (updates.ageGroup === 'under_18' || updates.ageGroup === 'adult_18_plus' || updates.ageGroup === 'unverified')
+  ) {
+    nextAgeGroup = updates.ageGroup;
+    if (nextAgeGroup === 'under_18' && nextAge !== undefined && nextAge >= 18) {
+      nextAge = undefined;
+    }
+    if (nextAgeGroup === 'adult_18_plus' && nextAge !== undefined && nextAge < 18) {
+      nextAge = undefined;
+    }
+  }
+
+  const nextConsent =
+    updates.parentalConsentConfirmed !== undefined
+      ? Boolean(updates.parentalConsentConfirmed)
+      : prev.parentalConsentConfirmed;
+
+  const now = new Date().toISOString();
+  const nextCompliance = normalizeComplianceState({
+    declaredAge: nextAge,
+    ageGroup: nextAgeGroup,
+    parentalConsentConfirmed: nextConsent,
+    parentalConsentAt: nextConsent ? prev.parentalConsentAt || now : null,
+    privacySettings: {
+      minimizeAiContext:
+        updates.minimizeAiContext !== undefined
+          ? Boolean(updates.minimizeAiContext)
+          : nextAgeGroup === 'under_18'
+          ? true
+          : prev.privacySettings.minimizeAiContext,
+      allowPersonalization:
+        updates.allowPersonalization !== undefined
+          ? Boolean(updates.allowPersonalization)
+          : prev.privacySettings.allowPersonalization,
+    },
+  });
+
+  store[clean] = {
+    ...existing,
+    compliance: nextCompliance,
+    updatedAt: now,
+  };
+  writeAccountsStore(store);
+
+  return {
+    ok: true,
+    account: {
+      studentId: existing.studentId,
+      username: existing.username,
+      displayName: existing.displayName,
+      compliance: nextCompliance,
+    },
+  };
+}
+
+export function deleteStudentAccountRecord(studentId: string): boolean {
+  const clean = sanitizeAccountStudentId(studentId);
+  if (!clean) return false;
+  const store = readAccountsStore();
+  if (!Object.prototype.hasOwnProperty.call(store, clean)) {
+    return false;
+  }
+  delete store[clean];
+  writeAccountsStore(store);
+  return true;
+}
+
+export function getRegisteredAccountSecurityMeta(studentId: string): {
+  createdAt: string | null;
+  updatedAt: string | null;
+  username: string | null;
+} {
+  const clean = sanitizeAccountStudentId(studentId);
+  const store = readAccountsStore();
+  const acc = clean ? store[clean] : undefined;
+  return {
+    createdAt: acc?.createdAt || null,
+    updatedAt: acc?.updatedAt || null,
+    username: acc?.username || null,
+  };
 }
 
 function createSignedSessionToken(account: AuthenticatedStudent): string {
@@ -339,6 +574,7 @@ export function verifySignedSessionToken(token: string): AuthenticatedStudent | 
       studentId: acc.studentId,
       username: acc.username,
       displayName: acc.displayName,
+      compliance: normalizeComplianceState(acc.compliance),
     };
   } catch {
     return null;

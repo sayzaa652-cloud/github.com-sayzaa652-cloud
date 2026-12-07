@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { KeyRound, AlertCircle } from 'lucide-react';
+import { KeyRound, AlertCircle, ShieldCheck } from 'lucide-react';
 import {
   authService,
   AuthSessionState,
   PublicByokStatusPayload,
+  StudentProviderStatusResponse,
 } from '../services/authService';
 
 interface ByokSetupPromptProps {
@@ -12,8 +13,9 @@ interface ByokSetupPromptProps {
 }
 
 /**
- * Displays a concise pre-flight notice inside AI views when the student
- * has not yet signed in or connected their personal Google Gemini API key.
+ * Displays an age-appropriate pre-flight notice inside AI views when live AI is
+ * pending setup, age-protected (under 18), or temporarily unavailable.
+ * Never prompts under-18 students to create or submit personal Gemini API keys.
  */
 export const ByokSetupPrompt: React.FC<ByokSetupPromptProps> = ({
   onOpenApiSettings,
@@ -25,6 +27,7 @@ export const ByokSetupPrompt: React.FC<ByokSetupPromptProps> = ({
   const [byok, setByok] = useState<PublicByokStatusPayload | null>(() =>
     authService.getCachedByokStatus()
   );
+  const [providerStatus, setProviderStatus] = useState<StudentProviderStatusResponse | null>(null);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -32,40 +35,77 @@ export const ByokSetupPrompt: React.FC<ByokSetupPromptProps> = ({
       setSession(s);
       setByok(b);
     });
-    authService.refreshSessionAndByok().finally(() => setLoaded(true));
+    Promise.all([
+      authService.refreshSessionAndByok(),
+      authService.fetchProviderStatus().then((m) => setProviderStatus(m)),
+    ]).finally(() => setLoaded(true));
     return unsub;
   }, []);
 
   if (!loaded && !session.authenticated && !byok) return null;
-  if (session.authenticated && byok?.status === 'connected') return null;
 
-  let title = 'Personal Google Gemini API Key Not Configured';
+  const isUnder18 =
+    session.student?.compliance?.ageGroup === 'under_18' ||
+    (typeof session.student?.compliance?.declaredAge === 'number' &&
+      session.student.compliance.declaredAge < 18);
+  const isUnverified = session.authenticated && session.student?.compliance?.ageGroup === 'unverified';
+  const hasCompliantPlatformAi = Boolean(providerStatus?.hasAnyLiveAiReady);
+
+  if (session.authenticated && hasCompliantPlatformAi) return null;
+  if (session.authenticated && !isUnder18 && !isUnverified && (byok?.connected || (byok?.totalConnectedProviders ?? 0) > 0)) {
+    return null;
+  }
+
+  let title = 'Optional Free BYOK AI Key Not Connected (18+ Eligible)';
   let body =
-    'Every student uses their own Google Gemini API key in Account Settings → API Configuration. No shared developer key is used.';
+    'PathFinder AI is 100% free and never charges you. Verified 18+ students can optionally connect their own Google Gemini, OpenAI, Anthropic, Mistral, or Groq API key in Account Settings -> API Configuration (provider billing/quotas belong strictly to your own account).';
+  let buttonLabel = 'Open Account & AI Settings';
+  let minorProtectedBanner = false;
 
   if (!session.authenticated) {
-    title = 'Sign In & Connect Your Personal Gemini API Key';
+    title = 'Sign In for Isolated Account & Free BYOK AI Access';
     body =
-      'AI features run strictly with your own authenticated student account and encrypted Google Gemini API key.';
+      'AI tools protect student privacy with isolated accounts and age compliance checks. Daily/Weekly Quizzes, Smart Notes, Syllabi, Career Explorer, and Study Planner work 100% free anytime.';
+  } else if (isUnder18) {
+    minorProtectedBanner = true;
+    title = 'Under-18 Safety & Privacy Mode Active (100% Free Built-In Tools Ready)';
+    body =
+      'Personal API keys (Gemini, OpenAI, Anthropic, Mistral, Groq) are disabled for students aged 15–17 to respect official provider age and billing contract rules. Daily Quizzes, Weekly Quizzes, Smart Notes, All-28-State Syllabi, Roadmaps, Career Explorer, and Study Planner remain completely free and active.';
+    buttonLabel = 'View Safety & Privacy Settings';
+  } else if (isUnverified) {
+    title = 'Confirm Your Age Bracket in Privacy Settings';
+    body =
+      'Select Under-18 Protected Mode or 18+ Verified Mode in Privacy & Age Settings. Built-in Quizzes, Notes, Syllabi, Career Explorer, and Study Planner remain 100% free right now.';
+    buttonLabel = 'Open Privacy & Age Settings';
   } else if (byok?.status === 'disconnected') {
-    title = 'Your Google Gemini API Key Is Disconnected';
+    title = `Your ${byok.providerLabel || 'AI'} API Key Is Disconnected`;
     body =
-      'Reconnect your saved Gemini key (or save a new one) in Account Settings → API Configuration to resume AI features.';
+      'Reconnect your saved key, switch to another connected provider, or save a new key in Account Settings -> API Configuration to resume live AI tools.';
   } else if (byok?.status === 'invalid') {
-    title = 'Saved Gemini API Key Needs Attention';
+    title = `Saved ${byok.providerLabel || 'AI'} Key Needs Attention`;
     body =
       byok.lastTestMessage ||
-      'Your saved Gemini key could not be verified. Update or test it in Account Settings → API Configuration.';
+      'Your saved API key could not be verified. Test or update it in Account Settings -> API Configuration.';
   }
 
   return (
     <div
-      className={`p-3.5 rounded-2xl bg-[#FFF9F2] border border-[#D5A3AE] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${className}`}
+      className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+        minorProtectedBanner
+          ? 'bg-emerald-50/70 border-emerald-200'
+          : 'bg-[#FFF9F2] border-[#D5A3AE]'
+      } ${className}`}
     >
       <div className="flex items-start gap-2.5">
-        <AlertCircle className="w-4 h-4 text-[#722F45] shrink-0 mt-0.5" />
+        {minorProtectedBanner ? (
+          <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+        ) : (
+          <AlertCircle className="w-4 h-4 text-[#722F45] shrink-0 mt-0.5" />
+        )}
         <div>
-          <p className="font-bold text-[#722F45]">{title}</p>
+          <p className={`font-bold ${minorProtectedBanner ? 'text-emerald-900' : 'text-[#722F45]'}`}>
+            {title}
+          </p>
           <p className="text-[11px] text-[#5A454C] mt-0.5 leading-snug">{body}</p>
         </div>
       </div>
@@ -76,8 +116,12 @@ export const ByokSetupPrompt: React.FC<ByokSetupPromptProps> = ({
           onClick={onOpenApiSettings}
           className="px-3.5 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer self-start sm:self-center"
         >
-          <KeyRound className="w-3.5 h-3.5" />
-          <span>Open API Configuration</span>
+          {minorProtectedBanner || isUnverified ? (
+            <ShieldCheck className="w-3.5 h-3.5" />
+          ) : (
+            <KeyRound className="w-3.5 h-3.5" />
+          )}
+          <span>{buttonLabel}</span>
         </button>
       )}
     </div>

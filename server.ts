@@ -11,26 +11,53 @@ import { GoogleGenAI, LiveServerMessage, Modality, ThinkingLevel, Type } from '@
 import { handleChatStreamRequest, runChatAgent, sanitizeStudentContext } from './server/chatAgent.ts';
 import { SlidingWindowRateLimiter, getClientIpKey } from './server/rateLimiter.ts';
 import {
+  assertSessionSecretConfigured,
   authenticateStudentCredentials,
   changeStudentPasscode,
   clearStudentSessionCookie,
+  deleteStudentAccountRecord,
   getAuthenticatedStudent,
+  getRegisteredAccountSecurityMeta,
+  getStudentComplianceState,
   registerStudentAccount,
   requireAuthenticatedStudent,
   sanitizeAccountStudentId,
   setStudentSessionCookie,
+  updateStudentComplianceState,
   validateSameOriginForMutation,
 } from './server/studentAuth.ts';
 import {
+  assertByokVaultKeyConfigured,
   ByokAccessError,
   deleteStudentByokKey,
   getStudentByokStatus,
+  hasAnyByokRecord,
   resolveStudentGeminiClient,
   sanitizeSecretString,
   saveStudentByokKey,
+  setActiveStudentByokProvider,
   setStudentByokConnectionState,
   testStoredStudentByokKey,
 } from './server/byokVault.ts';
+import {
+  claimInitialAdminPasscode,
+  clearAdminSessionCookie,
+  getAdminConfigurationState,
+  isAdminAuthenticated,
+  requireAuthenticatedAdmin,
+  setAdminSessionCookie,
+  verifyAdminPasscode,
+} from './server/adminAuth.ts';
+import {
+  AI_PROVIDER_REGISTRY,
+  AiProviderId,
+  ByokProviderExecutionError,
+  executeStudentByokCompletion,
+  getAdminAiHealthReport,
+  getStudentProviderMatrix,
+  testPlatformProviderConnection,
+} from './server/aiProviderManager.ts';
+import { isValidByokProviderId } from './src/utils/geminiKeyValidation.ts';
 import { fetchYouTubePlaylistVideos, verifyYouTubeVideoById } from './server/youtubePlaylist.ts';
 
 dotenv.config();
@@ -39,11 +66,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
 // Sliding-window rate limiters for auth, BYOK operations, and AI usage
 const authRateLimiter = new SlidingWindowRateLimiter(20, 15 * 60 * 1000);
+const authUsernameRateLimiter = new SlidingWindowRateLimiter(10, 15 * 60 * 1000);
 const byokMutationRateLimiter = new SlidingWindowRateLimiter(15, 5 * 60 * 1000);
 const aiRequestRateLimiter = new SlidingWindowRateLimiter(45, 60 * 1000);
 const voiceSessionRateLimiter = new SlidingWindowRateLimiter(12, 5 * 60 * 1000);
@@ -63,18 +92,61 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+function applyStudentPrivacyContext(studentId: string, rawContext: unknown) {
+  const compliance = getStudentComplianceState(studentId);
+  const safe = sanitizeStudentContext(rawContext) ?? {};
+  const isUnder18OrUnverified = compliance.ageGroup !== 'adult_18_plus';
+  const minimizePii = isUnder18OrUnverified || compliance.privacySettings.minimizeAiContext;
+  return {
+    compliance,
+    isUnder18OrUnverified,
+    minimizePii,
+    safeContext: {
+      ...safe,
+      name: minimizePii ? 'Student' : safe.name,
+      careerGoals: compliance.privacySettings.allowPersonalization ? safe.careerGoals : '',
+      assessmentSummary: compliance.privacySettings.allowPersonalization ? safe.assessmentSummary : [],
+      isMinor: isUnder18OrUnverified,
+    },
+  };
+}
+
 function sendMappedAiError(
   res: express.Response,
   err: unknown,
   fallbackMessage: string,
-  secretKey?: string
+  secretKey?: string,
+  studentId?: string
 ) {
+  const compliance = studentId ? getStudentComplianceState(studentId) : null;
+  const isAgeRestricted = Boolean(
+    compliance &&
+      (compliance.ageGroup === 'under_18' ||
+        compliance.ageGroup === 'unverified' ||
+        (typeof compliance.declaredAge === 'number' && compliance.declaredAge < 18))
+  );
+
   if (err instanceof ByokAccessError) {
     return res.status(err.status).json({
       error: err.message,
-      isApiKeyMissing: err.isApiKeyMissing,
+      isApiKeyMissing: isAgeRestricted ? false : err.isApiKeyMissing,
       isApiKeyInvalid: err.isApiKeyInvalid,
       isQuotaExceeded: err.isQuotaExceeded,
+      isAgeRestricted,
+      isProviderUnavailable: true,
+      fallbackAvailable: true,
+      nonAiToolsAvailable: true,
+    });
+  }
+  if (err instanceof ByokProviderExecutionError) {
+    return res.status(err.statusCode).json({
+      error: err.message,
+      isApiKeyInvalid: err.isApiKeyInvalid,
+      isQuotaExceeded: err.isQuotaExceeded,
+      isAgeRestricted,
+      isProviderUnavailable: true,
+      fallbackAvailable: true,
+      nonAiToolsAvailable: true,
     });
   }
   const cleanMsg = sanitizeSecretString(err, secretKey) || fallbackMessage;
@@ -82,27 +154,41 @@ function sendMappedAiError(
   const isQuotaOrOverload =
     rawStatus === 429 ||
     rawStatus === 503 ||
-    /Quota exceeded|RESOURCE_EXHAUSTED|429|503|overloaded|high demand/i.test(cleanMsg);
+    /Quota exceeded|RESOURCE_EXHAUSTED|insufficient_quota|429|503|overloaded|high demand/i.test(cleanMsg);
   if (isQuotaOrOverload) {
     return res.status(429).json({
       error:
-        'Your Google Gemini API key quota or rate limit was reached right now. Please wait a few seconds and retry, or inspect your quota in Account Settings -> API Configuration.',
+        'Your connected AI provider quota or rate limit was reached right now. Please check your provider account usage or retry later, or continue using free Quizzes, Notes, and Study Planner.',
       isQuotaExceeded: true,
+      isProviderUnavailable: true,
+      fallbackAvailable: true,
+      nonAiToolsAvailable: true,
     });
   }
   const isKeyInvalid =
     rawStatus === 403 ||
     rawStatus === 401 ||
-    /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(cleanMsg);
+    /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|invalid x-api-key|authentication_error/i.test(cleanMsg);
   if (isKeyInvalid) {
     return res.status(403).json({
-      error:
-        'Your Google Gemini API key was rejected or lacks permission. Please verify or replace it in Account Settings -> API Configuration.',
-      isApiKeyInvalid: true,
+      error: isAgeRestricted
+        ? 'Live AI is restricted for under-18 / unverified accounts under provider terms. Built-in Quizzes, Notes, Syllabi, and Study Planner remain 100% free and active.'
+        : 'Your connected AI API key was rejected or lacks permission. Please verify or replace it in Account Settings -> API Configuration.',
+      isApiKeyInvalid: !isAgeRestricted,
+      isAgeRestricted,
+      isProviderUnavailable: true,
+      fallbackAvailable: true,
+      nonAiToolsAvailable: true,
     });
   }
   const status = rawStatus === 400 ? 400 : 500;
-  return res.status(status).json({ error: cleanMsg });
+  return res.status(status).json({
+    error: cleanMsg,
+    isAgeRestricted,
+    isProviderUnavailable: true,
+    fallbackAvailable: true,
+    nonAiToolsAvailable: true,
+  });
 }
 
 // -------------------------------------------------------------
@@ -120,21 +206,37 @@ app.post('/api/auth/register', (req, res) => {
   if (!validateSameOriginForMutation(req)) {
     return res.status(403).json({ error: 'Cross-origin request rejected.' });
   }
-  const ipKey = `auth:${getClientIpKey(req)}`;
-  const rl = authRateLimiter.check(ipKey);
-  if (!rl.allowed) {
-    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const rawUser = String(body.username || body.identifier || '').trim().toLowerCase();
+
+  const ipKey = `auth_ip:${getClientIpKey(req)}`;
+  const ipRl = authRateLimiter.check(ipKey);
+  if (!ipRl.allowed) {
+    res.setHeader('Retry-After', String(ipRl.retryAfterSeconds));
     return res.status(429).json({
-      error: `Too many authentication attempts. Please retry in ${rl.retryAfterSeconds} seconds.`,
+      error: `Too many authentication attempts. Please retry in ${ipRl.retryAfterSeconds} seconds.`,
     });
   }
 
-  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (rawUser) {
+    const userKey = `auth_user:${rawUser}`;
+    const userRl = authUsernameRateLimiter.check(userKey);
+    if (!userRl.allowed) {
+      res.setHeader('Retry-After', String(userRl.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Too many attempts for this username. Please retry in ${userRl.retryAfterSeconds} seconds.`,
+      });
+    }
+  }
+
   const result = registerStudentAccount({
     username: body.username,
     passcode: body.passcode,
     displayName: body.displayName,
     studentId: body.studentId,
+    declaredAge: body.declaredAge,
+    ageGroup: body.ageGroup,
+    parentalConsentConfirmed: body.parentalConsentConfirmed,
   });
 
   if (!result.ok) {
@@ -152,16 +254,29 @@ app.post('/api/auth/login', (req, res) => {
   if (!validateSameOriginForMutation(req)) {
     return res.status(403).json({ error: 'Cross-origin request rejected.' });
   }
-  const ipKey = `auth:${getClientIpKey(req)}`;
-  const rl = authRateLimiter.check(ipKey);
-  if (!rl.allowed) {
-    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const rawUser = String(body.username || body.identifier || '').trim().toLowerCase();
+
+  const ipKey = `auth_ip:${getClientIpKey(req)}`;
+  const ipRl = authRateLimiter.check(ipKey);
+  if (!ipRl.allowed) {
+    res.setHeader('Retry-After', String(ipRl.retryAfterSeconds));
     return res.status(429).json({
-      error: `Too many sign-in attempts. Please retry in ${rl.retryAfterSeconds} seconds.`,
+      error: `Too many sign-in attempts. Please retry in ${ipRl.retryAfterSeconds} seconds.`,
     });
   }
 
-  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (rawUser) {
+    const userKey = `auth_user:${rawUser}`;
+    const userRl = authUsernameRateLimiter.check(userKey);
+    if (!userRl.allowed) {
+      res.setHeader('Retry-After', String(userRl.retryAfterSeconds));
+      return res.status(429).json({
+        error: `Too many sign-in attempts for this username. Please retry in ${userRl.retryAfterSeconds} seconds.`,
+      });
+    }
+  }
+
   const result = authenticateStudentCredentials({
     identifier: body.username || body.identifier,
     passcode: body.passcode,
@@ -293,8 +408,8 @@ app.delete('/api/byok/key', (req, res) => {
   return res.json({ deleted: true, status, byokStatus: status });
 });
 
-// Streaming Student AI Agent Endpoint (SSE, Student BYOK Only)
-app.post('/api/chat/stream', (req, res) => {
+// Streaming Student AI Agent Endpoint (SSE, Student BYOK or Compliant Platform Fallback)
+app.post('/api/chat/stream', async (req, res) => {
   const auth = requireAuthenticatedStudent(req, res);
   if (!auth) return;
 
@@ -303,24 +418,29 @@ app.post('/api/chat/stream', (req, res) => {
     res.setHeader('Retry-After', String(rl.retryAfterSeconds));
     return res.status(429).json({
       error: `Too many AI requests in a short window. Please wait ${rl.retryAfterSeconds} seconds.`,
+      isProviderUnavailable: true,
+      nonAiToolsAvailable: true,
     });
   }
 
-  let byok: ReturnType<typeof resolveStudentGeminiClient>;
-  try {
-    byok = resolveStudentGeminiClient(auth.studentId, 'ai_chat_agent');
-  } catch (err) {
-    return sendMappedAiError(res, err, 'API key configuration required.');
-  }
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const { safeContext } = applyStudentPrivacyContext(auth.studentId, body.studentContext);
+  req.body = { ...body, studentContext: safeContext };
 
-  void handleChatStreamRequest(req, res, byok.ai, byok.apiKey, auth.studentId, {
-    onSuccess: byok.recordSuccess,
-    onFailure: byok.recordFailure,
-    sanitizeError: (e) => sanitizeSecretString(e, byok.apiKey),
-  });
+  try {
+    const byok = resolveStudentGeminiClient(auth.studentId, 'ai_chat_agent');
+    void handleChatStreamRequest(req, res, byok.ai, byok.apiKey, auth.studentId, {
+      onSuccess: byok.recordSuccess,
+      onFailure: (err, status) => byok.recordFailure(String(err), status),
+      sanitizeError: (e) => sanitizeSecretString(e, byok.apiKey),
+    });
+    return;
+  } catch (err) {
+    return sendMappedAiError(res, err, 'API key configuration required.', undefined, auth.studentId);
+  }
 });
 
-// Conversational Student AI Agent Endpoint (JSON, Student BYOK Only)
+// Conversational Student AI Agent Endpoint (JSON, Student BYOK or Compliant Platform Fallback)
 app.post('/api/chat', async (req, res) => {
   const auth = requireAuthenticatedStudent(req, res);
   if (!auth) return;
@@ -330,27 +450,29 @@ app.post('/api/chat', async (req, res) => {
     res.setHeader('Retry-After', String(rl.retryAfterSeconds));
     return res.status(429).json({
       error: `Too many AI requests. Please retry in ${rl.retryAfterSeconds} seconds.`,
+      isProviderUnavailable: true,
+      nonAiToolsAvailable: true,
     });
   }
 
   let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const { messages, studentContext, preferredLanguage = 'auto', agentMode = 'student_mentor' } = body;
+
+  if (!messages || !Array.isArray(messages) || messages.length === 0) {
+    return res.status(400).json({ error: 'Messages array is required.' });
+  }
+
+  if (messages.length > 60) {
+    return res.status(400).json({ error: 'Conversation message payload exceeds allowed limit.' });
+  }
+
+  const safeAgentMode = agentMode === 'news_research' ? 'news_research' : 'student_mentor';
+  const safePreferredLanguage = sanitizeShortText(preferredLanguage, 40) || 'auto';
+  const { safeContext: safeStudentContext } = applyStudentPrivacyContext(auth.studentId, studentContext);
+
   try {
-    const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const { messages, studentContext, preferredLanguage = 'auto', agentMode = 'student_mentor' } = body;
-
-    if (!messages || !Array.isArray(messages) || messages.length === 0) {
-      return res.status(400).json({ error: 'Messages array is required.' });
-    }
-
-    if (messages.length > 60) {
-      return res.status(400).json({ error: 'Conversation message payload exceeds allowed limit.' });
-    }
-
     byok = resolveStudentGeminiClient(auth.studentId, 'ai_chat_agent');
-
-    const safeAgentMode = agentMode === 'news_research' ? 'news_research' : 'student_mentor';
-    const safePreferredLanguage = sanitizeShortText(preferredLanguage, 40) || 'auto';
-    const safeStudentContext = sanitizeStudentContext(studentContext);
 
     const result = await runChatAgent({
       ai: byok.ai,
@@ -362,7 +484,7 @@ app.post('/api/chat', async (req, res) => {
       agentMode: safeAgentMode,
     });
 
-    byok.recordSuccess();
+    if (byok) byok.recordSuccess();
 
     return res.json({
       reply: result.reply,
@@ -377,9 +499,10 @@ app.post('/api/chat', async (req, res) => {
     });
   } catch (err: any) {
     const cleanErr = sanitizeSecretString(err, byok?.apiKey);
-    console.error('Server /api/chat error:', cleanErr);
     if (byok) byok.recordFailure(cleanErr, err?.status);
-    return sendMappedAiError(res, err, 'An error occurred while generating response.', byok?.apiKey);
+
+    console.error('Server /api/chat error:', cleanErr);
+    return sendMappedAiError(res, err, 'An error occurred while generating response.', byok?.apiKey, auth.studentId);
   }
 });
 
@@ -427,63 +550,64 @@ app.post('/api/mentor', async (req, res) => {
   const rl = aiRequestRateLimiter.check(`ai:${auth.studentId}`);
   if (!rl.allowed) {
     res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-    return res.status(429).json({ error: `Too many AI requests. Retry in ${rl.retryAfterSeconds}s.` });
+    return res.status(429).json({
+      error: `Too many AI requests. Retry in ${rl.retryAfterSeconds}s.`,
+      isProviderUnavailable: true,
+      nonAiToolsAvailable: true,
+    });
   }
 
   let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
-  try {
-    const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const {
-      topicName,
-      subject,
-      userQuestion,
-      selectedMode,
-      conversationHistory = [],
-      studentName = 'Student',
-      studentContext = {},
-    } = body;
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const {
+    topicName,
+    subject,
+    userQuestion,
+    selectedMode,
+    conversationHistory = [],
+    studentName = 'Student',
+    studentContext = {},
+  } = body;
 
-    if (!userQuestion || typeof userQuestion !== 'string' || !userQuestion.trim()) {
-      return res.status(400).json({ error: 'User question is required.' });
-    }
+  if (!userQuestion || typeof userQuestion !== 'string' || !userQuestion.trim()) {
+    return res.status(400).json({ error: 'User question is required.' });
+  }
 
-    byok = resolveStudentGeminiClient(auth.studentId, 'study_mentor');
+  const cleanQuestion = userQuestion.trim().slice(0, 2000);
+  const { resolvedMode, overrodeHints } = resolveServerMentorMode(cleanQuestion, selectedMode);
+  const { safeContext, isUnder18OrUnverified } = applyStudentPrivacyContext(auth.studentId, studentContext);
+  const isMinor =
+    isUnder18OrUnverified ||
+    Boolean(safeContext?.isMinor) ||
+    Boolean((studentContext as any)?.isMinor || (studentContext as any)?.isMinorProtected);
+  const cleanContextSubject =
+    safeContext?.specialization ||
+    sanitizeShortText(subject || topicName, 100);
+  const cleanEducation = safeContext?.educationLevel || '';
+  const cleanName = isMinor
+    ? 'Student'
+    : safeContext?.name || sanitizeShortText((studentContext as any)?.studentName || studentName, 60) || 'Student';
 
-    const cleanQuestion = userQuestion.trim().slice(0, 2000);
-    const { resolvedMode, overrodeHints } = resolveServerMentorMode(cleanQuestion, selectedMode);
-
-    const safeContext = sanitizeStudentContext(studentContext);
-    const isMinor =
-      Boolean(safeContext?.isMinor) ||
-      Boolean((studentContext as any)?.isMinor || (studentContext as any)?.isMinorProtected);
-    const cleanContextSubject =
-      safeContext?.specialization ||
-      sanitizeShortText(subject || topicName, 100);
-    const cleanEducation = safeContext?.educationLevel || '';
-    const cleanName = isMinor
-      ? 'Student'
-      : safeContext?.name || sanitizeShortText((studentContext as any)?.studentName || studentName, 60) || 'Student';
-
-    const modeDirectives: Record<'explain' | 'socratic_hint' | 'concept_explainer', string> = {
-      explain: `ACTIVE MODE: EXPLAIN (Direct Teaching Mode)
+  const modeDirectives: Record<'explain' | 'socratic_hint' | 'concept_explainer', string> = {
+    explain: `ACTIVE MODE: EXPLAIN (Direct Teaching Mode)
 - Answer the student's question DIRECTLY and thoroughly right away in clear, student-friendly language.
 - Provide definitions, key points, bulleted study notes, or summaries as requested, plus concrete real-world examples.
 - NEVER withhold the explanation or force the student to answer a question before explaining.
 - After giving the complete explanation, you may optionally put ONE short, low-pressure understanding-check question in "optionalCheckQuestion" (never make it a condition for receiving the answer).`,
 
-      concept_explainer: `ACTIVE MODE: STEP-BY-STEP (Numbered Explanation / Solution Mode)
+    concept_explainer: `ACTIVE MODE: STEP-BY-STEP (Numbered Explanation / Solution Mode)
 - Provide a clear, structured, NUMBERED explanation or solution (1., 2., 3., ...), NOT a sequence of interrogation questions.
 - Explain each step clearly and show the reasoning or worked stages directly so the student can follow from start to finish.
 - If the student asks to "solve this step by step" without providing the actual problem/equation (and none appears in recent history), briefly outline the numbered solving method and politely ask them to share the specific problem or equation.
 - Optionally include ONE gentle check-in question in "optionalCheckQuestion" after the full steps.`,
 
-      socratic_hint: `ACTIVE MODE: HINTS (Guided Clues Mode)
+    socratic_hint: `ACTIVE MODE: HINTS (Guided Clues Mode)
 - The student asked for hints/guided help. Give 2-3 genuinely useful, concrete clues, starting formulas, or structural pointers WITHOUT requiring the student to reply first and without dumping the complete final solution if they asked for a hint on a problem.
 - Do NOT respond with vague generic questions like "What is the main concept?" or "What have you tried?". Give actual subject-relevant hints!
 - If the student says "Give me a hint for this maths problem" without pasting the problem, give practical starting hints for solving maths problems (identifying given values vs unknown, choosing the relevant formula, checking signs/units) and invite them to paste the exact equation for a targeted clue.`,
-    };
+  };
 
-    const systemInstruction = `You are PathFinder's AI Study Mentor — a knowledgeable, clear, and supportive academic tutor across all subjects (Commerce, Finance, Economics, Management, Science, Biology, Physics, Chemistry, Mathematics, Computer Science, Humanities, and Study Skills).
+  const systemInstruction = `You are PathFinder's AI Study Mentor — a knowledgeable, clear, and supportive academic tutor across all subjects (Commerce, Finance, Economics, Management, Science, Biology, Physics, Chemistry, Mathematics, Computer Science, Humanities, and Study Skills).
 
 STUDENT CONTEXT (Optional — NEVER block or withhold an answer if missing):
 - Name: ${cleanName}
@@ -499,59 +623,109 @@ CRITICAL MENTORING RULES:
 
 ${modeDirectives[resolvedMode]}`;
 
-    const recentTurns = Array.isArray(conversationHistory)
-      ? conversationHistory.slice(-8).map((m: any) => ({
-          role: m?.sender === 'ai_mentor' || m?.role === 'model' || m?.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: String(m?.text || m?.content || '').slice(0, 1500) }],
-        }))
-      : [];
+  try {
+    const currentStatus = getStudentByokStatus(auth.studentId);
+    const useGeminiNative =
+      currentStatus.activeProvider === 'google_gemini' ||
+      (!currentStatus.connected && currentStatus.providers.google_gemini?.connected);
 
-    const contents = [
-      ...recentTurns,
-      { role: 'user', parts: [{ text: cleanQuestion }] },
-    ];
+    let jsonText = '';
+    let providerUsed: string = 'google_gemini';
 
-    const jsonText = await generateStructuredJsonWithRetry(byok.ai, contents, {
-      systemInstruction,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          answerText: { type: Type.STRING },
-          rationale: { type: Type.STRING },
-          optionalCheckQuestion: { type: Type.STRING },
+    if (useGeminiNative) {
+      byok = resolveStudentGeminiClient(auth.studentId, 'study_mentor');
+
+      const recentTurns = Array.isArray(conversationHistory)
+        ? conversationHistory.slice(-8).map((m: any) => ({
+            role: m?.sender === 'ai_mentor' || m?.role === 'model' || m?.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: String(m?.text || m?.content || '').slice(0, 1500) }],
+          }))
+        : [];
+
+      const contents = [
+        ...recentTurns,
+        { role: 'user', parts: [{ text: cleanQuestion }] },
+      ];
+
+      jsonText = await generateStructuredJsonWithRetry(byok.ai, contents, {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            answerText: { type: Type.STRING },
+            rationale: { type: Type.STRING },
+            optionalCheckQuestion: { type: Type.STRING },
+          },
+          required: ['answerText', 'rationale', 'optionalCheckQuestion'],
         },
-        required: ['answerText', 'rationale', 'optionalCheckQuestion'],
-      },
-    });
+      });
+    } else {
+      const mentorMessages = [
+        ...(Array.isArray(conversationHistory)
+          ? conversationHistory.slice(-8).map((m: any) => ({
+              role:
+                m?.sender === 'ai_mentor' || m?.role === 'model' || m?.role === 'assistant'
+                  ? ('assistant' as const)
+                  : ('user' as const),
+              content: String(m?.text || m?.content || '').slice(0, 1200),
+            }))
+          : []),
+        { role: 'user' as const, content: cleanQuestion },
+      ];
 
-    const parsed = JSON.parse(jsonText);
-    const answerText = String(parsed?.answerText || '').trim();
+      const byokResult = await executeStudentByokCompletion({
+        studentId: auth.studentId,
+        operation: 'study_mentor',
+        systemInstruction: `${systemInstruction}\nReturn valid JSON with keys: answerText, rationale, optionalCheckQuestion.`,
+        messages: mentorMessages,
+        expectJson: true,
+        maxTokens: 2000,
+      });
+      jsonText = byokResult.text;
+      providerUsed = byokResult.providerId;
+    }
+
+    let answerText = '';
+    let rationale = '';
+    let optionalCheckQuestion = '';
+    try {
+      const parsed = JSON.parse(jsonText);
+      answerText = String(parsed?.answerText || '').trim();
+      rationale = String(parsed?.rationale || '').trim();
+      optionalCheckQuestion = String(parsed?.optionalCheckQuestion || '').trim();
+    } catch {
+      answerText = String(jsonText || '').trim();
+    }
+
     if (!answerText) {
       throw new Error('Model returned an empty mentor response.');
     }
 
-    byok.recordSuccess();
+    if (byok) byok.recordSuccess();
 
     return res.json({
       reply: answerText,
       resolvedMode,
       overrodeHints,
-      rationale: String(parsed?.rationale || '').trim(),
-      optionalCheckQuestion: String(parsed?.optionalCheckQuestion || '').trim(),
+      rationale,
+      optionalCheckQuestion,
+      providerUsed,
     });
   } catch (err: any) {
     const cleanErr = sanitizeSecretString(err, byok?.apiKey);
-    console.error('Server /api/mentor error:', cleanErr);
     if (byok) byok.recordFailure(cleanErr, err?.status);
-    return sendMappedAiError(res, err, 'Unable to connect to AI Study Mentor right now.', byok?.apiKey);
+    console.error('Server /api/mentor error:', cleanErr);
+    return sendMappedAiError(res, err, 'Unable to connect to AI Study Mentor right now.', byok?.apiKey, auth.studentId);
   }
 });
 
 // -------------------------------------------------------------
 // APTITUDE PREPARATION PERSISTENCE & GENERATION ENDPOINTS
 // -------------------------------------------------------------
-const APTITUDE_DATA_DIR = path.resolve(__dirname, '.data');
+const APTITUDE_DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.resolve(__dirname, '.data');
 const APTITUDE_STORE_FILE = path.join(APTITUDE_DATA_DIR, 'aptitude_attempts.json');
 
 function sanitizeStudentId(raw: unknown): string {
@@ -783,9 +957,9 @@ app.post('/api/aptitude/extract-cv', async (req, res) => {
     });
   }
 
-  let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
+  const byokRef: { current: ReturnType<typeof resolveStudentGeminiClient> | null } = { current: null };
   try {
-    byok = resolveStudentGeminiClient(auth.studentId, 'aptitude_cv_extract');
+    byokRef.current = resolveStudentGeminiClient(auth.studentId, 'aptitude_cv_extract');
     const { rawText, base64Data, mimeType, fileName } = req.body || {};
 
     const cleanFileName = sanitizeShortText(fileName, 120).toLowerCase();
@@ -885,47 +1059,87 @@ ${redactedText ? `\nResume Content:\n${redactedText}` : ''}`;
     let parsed: any = null;
 
     try {
-      const contentsForModel: any =
-        parts.length === 0
-          ? promptText
-          : [...parts, { text: promptText }];
+      const currentStatus = getStudentByokStatus(auth.studentId);
+      const useGeminiNative =
+        parts.length > 0 ||
+        currentStatus.activeProvider === 'google_gemini' ||
+        (!currentStatus.connected && currentStatus.providers.google_gemini?.connected);
 
-      const jsonText = await generateStructuredJsonWithRetry(
-        byok.ai,
-        contentsForModel,
-        {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              skills: { type: Type.ARRAY, items: { type: Type.STRING } },
-              qualifications: { type: Type.ARRAY, items: { type: Type.STRING } },
-              estimatedExperienceYears: { type: Type.NUMBER },
-              targetRoles: { type: Type.ARRAY, items: { type: Type.STRING } },
+      let jsonText = '';
+      if (useGeminiNative) {
+        const geminiClient = resolveStudentGeminiClient(auth.studentId, 'aptitude_cv_extract');
+        byokRef.current = geminiClient;
+        const contentsForModel: any =
+          parts.length === 0 ? promptText : [...parts, { text: promptText }];
+        jsonText = await generateStructuredJsonWithRetry(
+          geminiClient.ai,
+          contentsForModel,
+          {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                skills: { type: Type.ARRAY, items: { type: Type.STRING } },
+                qualifications: { type: Type.ARRAY, items: { type: Type.STRING } },
+                estimatedExperienceYears: { type: Type.NUMBER },
+                targetRoles: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ['skills', 'qualifications', 'estimatedExperienceYears', 'targetRoles'],
             },
-            required: ['skills', 'qualifications', 'estimatedExperienceYears', 'targetRoles'],
-          },
-        }
-      );
-      parsed = JSON.parse(jsonText);
-      byok.recordSuccess();
-    } catch (modelErr: any) {
-      const cleanErr = sanitizeSecretString(modelErr, byok.apiKey);
-      const isAuthFailure = /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(cleanErr);
-      if (isAuthFailure) {
-        throw modelErr;
+          }
+        );
+        geminiClient.recordSuccess();
+      } else {
+        const byokResult = await executeStudentByokCompletion({
+          studentId: auth.studentId,
+          operation: 'aptitude_cv_extract',
+          systemInstruction:
+            'Return a valid JSON object with keys: skills (array of strings), qualifications (array of strings), estimatedExperienceYears (number), targetRoles (array of strings). Never output personal PII.',
+          messages: [{ role: 'user', content: promptText }],
+          expectJson: true,
+        });
+        jsonText = byokResult.text;
       }
-      console.warn('AI CV extraction model failed, using rule-based extraction fallback:', cleanErr);
-      if (cleanRawText) {
-        const localSkills = extractLocalResumeSkills(cleanRawText);
-        if (localSkills.length > 0) {
-          byok.recordFailure(cleanErr, modelErr?.status);
-          parsed = {
-            skills: localSkills,
-            qualifications: [],
-            estimatedExperienceYears: 0,
-            targetRoles: [],
-          };
+      parsed = JSON.parse(jsonText);
+    } catch (modelErr: any) {
+      if (modelErr instanceof ByokAccessError || modelErr instanceof ByokProviderExecutionError) {
+        if (cleanRawText) {
+          const localSkills = extractLocalResumeSkills(cleanRawText);
+          if (localSkills.length > 0) {
+            parsed = {
+              skills: localSkills,
+              qualifications: [],
+              estimatedExperienceYears: 0,
+              targetRoles: [],
+            };
+          } else {
+            throw modelErr;
+          }
+        } else {
+          throw modelErr;
+        }
+      } else {
+        const cleanErr = sanitizeSecretString(modelErr, byokRef.current?.apiKey);
+        const isAuthFailure = /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(cleanErr);
+        if (isAuthFailure) {
+          throw modelErr;
+        }
+        console.warn('AI CV extraction model failed, using rule-based extraction fallback:', cleanErr);
+        if (cleanRawText) {
+          const localSkills = extractLocalResumeSkills(cleanRawText);
+          if (localSkills.length > 0) {
+            if (byokRef.current) byokRef.current.recordFailure(cleanErr, modelErr?.status);
+            parsed = {
+              skills: localSkills,
+              qualifications: [],
+              estimatedExperienceYears: 0,
+              targetRoles: [],
+            };
+          } else {
+            throw modelErr;
+          }
+        } else {
+          throw modelErr;
         }
       }
       if (!parsed) throw modelErr;
@@ -941,10 +1155,10 @@ ${redactedText ? `\nResume Content:\n${redactedText}` : ''}`;
       targetRoles: stripPotentialPiiFromItems(parsed.targetRoles, 6),
     });
   } catch (err: any) {
-    const cleanErr = sanitizeSecretString(err, byok?.apiKey);
+    const cleanErr = sanitizeSecretString(err, byokRef.current?.apiKey);
     console.error('Server /api/aptitude/extract-cv error:', cleanErr);
-    if (byok) byok.recordFailure(cleanErr, err?.status);
-    return sendMappedAiError(res, err, 'Could not extract skills from the uploaded CV.', byok?.apiKey);
+    if (byokRef.current) byokRef.current.recordFailure(cleanErr, err?.status);
+    return sendMappedAiError(res, err, 'Could not extract skills from the uploaded CV.', byokRef.current?.apiKey, auth.studentId);
   }
 });
 
@@ -971,31 +1185,52 @@ app.post('/api/aptitude/suggest-jd-skills', async (req, res) => {
       return res.status(400).json({ error: 'Please paste a job description (at least 15 characters) first.' });
     }
 
-    byok = resolveStudentGeminiClient(auth.studentId, 'aptitude_jd_skills');
+    const currentStatus = getStudentByokStatus(auth.studentId);
+    const useGeminiNative =
+      currentStatus.activeProvider === 'google_gemini' ||
+      (!currentStatus.connected && currentStatus.providers.google_gemini?.connected);
 
-    const jsonText = await generateStructuredJsonWithRetry(
-      byok.ai,
-      `Extract 5 to 14 concise, practical, job-relevant skills or tools required for this job description${jobRole ? ` (Role: ${jobRole})` : ''}. Return short skill labels only (e.g., "Microsoft Excel", "SQL", "GST", "Accounts Payable", "Financial Analysis", "Communication", "MIS Reporting").\n\nJob Description:\n${jobDescription}`,
-      {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            skills: { type: Type.ARRAY, items: { type: Type.STRING } },
+    let jsonText = '';
+    if (useGeminiNative) {
+      byok = resolveStudentGeminiClient(auth.studentId, 'aptitude_jd_skills');
+      jsonText = await generateStructuredJsonWithRetry(
+        byok.ai,
+        `Extract 5 to 14 concise, practical, job-relevant skills or tools required for this job description${jobRole ? ` (Role: ${jobRole})` : ''}. Return short skill labels only (e.g., "Microsoft Excel", "SQL", "GST", "Accounts Payable", "Financial Analysis", "Communication", "MIS Reporting").\n\nJob Description:\n${jobDescription}`,
+        {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              skills: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: ['skills'],
           },
-          required: ['skills'],
-        },
-      }
-    );
+        }
+      );
+      byok.recordSuccess();
+    } else {
+      const byokResult = await executeStudentByokCompletion({
+        studentId: auth.studentId,
+        operation: 'aptitude_jd_skills',
+        systemInstruction: 'Return JSON object with key "skills" containing an array of 5 to 14 short skill strings.',
+        messages: [
+          {
+            role: 'user',
+            content: `Extract 5 to 14 concise, practical, job-relevant skills or tools required for this job description${jobRole ? ` (Role: ${jobRole})` : ''}. Return short skill labels only.\n\nJob Description:\n${jobDescription}`,
+          },
+        ],
+        expectJson: true,
+      });
+      jsonText = byokResult.text;
+    }
 
     const parsed = JSON.parse(jsonText);
-    byok.recordSuccess();
     return res.json({ skills: stripPotentialPiiFromItems(parsed.skills, 16) });
   } catch (err: any) {
     const cleanErr = sanitizeSecretString(err, byok?.apiKey);
     console.error('Server /api/aptitude/suggest-jd-skills error:', cleanErr);
     if (byok) byok.recordFailure(cleanErr, err?.status);
-    return sendMappedAiError(res, err, 'Could not extract skill suggestions from job description.', byok?.apiKey);
+    return sendMappedAiError(res, err, 'Could not extract skill suggestions from job description.', byok?.apiKey, auth.studentId);
   }
 });
 
@@ -1040,8 +1275,6 @@ app.post('/api/aptitude/generate', async (req, res) => {
       });
     }
     const questionCount = Math.min(20, Math.max(3, Math.round(parsedCount)));
-
-    byok = resolveStudentGeminiClient(auth.studentId, 'aptitude_generate');
 
     const studentId = auth.studentId;
     const company = sanitizeShortText(body.company, 80);
@@ -1158,46 +1391,70 @@ ${selectedTopic ? `- SPECIFIC TOPIC FOCUS: "${selectedTopic}"` : ''}
 ${previousWeakTopics.length > 0 ? `- Include practice on these weak areas when aligned with selected categories: ${previousWeakTopics.join(', ')}` : ''}
 ${seenStems.length > 0 ? `\nDO NOT REPEAT ANY OF THESE SEEN QUESTIONS:\n${seenStems.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}` : ''}`;
 
-    const jsonText = await generateStructuredJsonWithRetry(byok.ai, promptText, {
-      systemInstruction,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            id: { type: Type.STRING },
-            question: { type: Type.STRING },
-            dataContext: { type: Type.STRING },
-            optionA: { type: Type.STRING },
-            optionB: { type: Type.STRING },
-            optionC: { type: Type.STRING },
-            optionD: { type: Type.STRING },
-            correctAnswer: { type: Type.STRING },
-            explanation: { type: Type.STRING },
-            category: { type: Type.STRING },
-            topic: { type: Type.STRING },
-            difficulty: { type: Type.STRING },
-          },
-          required: [
-            'id',
-            'question',
-            'dataContext',
-            'optionA',
-            'optionB',
-            'optionC',
-            'optionD',
-            'correctAnswer',
-            'explanation',
-            'category',
-            'topic',
-            'difficulty',
-          ],
-        },
-      },
-    });
+    const currentStatus = getStudentByokStatus(auth.studentId);
+    const useGeminiNative =
+      currentStatus.activeProvider === 'google_gemini' ||
+      (!currentStatus.connected && currentStatus.providers.google_gemini?.connected);
 
-    const rawArray = JSON.parse(jsonText);
+    let jsonText = '';
+    if (useGeminiNative) {
+      byok = resolveStudentGeminiClient(auth.studentId, 'aptitude_generate');
+      jsonText = await generateStructuredJsonWithRetry(byok.ai, promptText, {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              id: { type: Type.STRING },
+              question: { type: Type.STRING },
+              dataContext: { type: Type.STRING },
+              optionA: { type: Type.STRING },
+              optionB: { type: Type.STRING },
+              optionC: { type: Type.STRING },
+              optionD: { type: Type.STRING },
+              correctAnswer: { type: Type.STRING },
+              explanation: { type: Type.STRING },
+              category: { type: Type.STRING },
+              topic: { type: Type.STRING },
+              difficulty: { type: Type.STRING },
+            },
+            required: [
+              'id',
+              'question',
+              'dataContext',
+              'optionA',
+              'optionB',
+              'optionC',
+              'optionD',
+              'correctAnswer',
+              'explanation',
+              'category',
+              'topic',
+              'difficulty',
+            ],
+          },
+        },
+      });
+    } else {
+      const byokResult = await executeStudentByokCompletion({
+        studentId: auth.studentId,
+        operation: 'aptitude_generate',
+        systemInstruction: `${systemInstruction}\nReturn a JSON object { "questions": [ { "id", "question", "dataContext", "optionA", "optionB", "optionC", "optionD", "correctAnswer", "explanation", "category", "topic", "difficulty" } ] }.`,
+        messages: [{ role: 'user', content: promptText }],
+        expectJson: true,
+        maxTokens: 3200,
+      });
+      jsonText = byokResult.text;
+    }
+
+    const parsedJson = JSON.parse(jsonText);
+    const rawArray = Array.isArray(parsedJson)
+      ? parsedJson
+      : Array.isArray(parsedJson?.questions)
+      ? parsedJson.questions
+      : [];
     if (!Array.isArray(rawArray) || rawArray.length === 0) {
       throw new Error('Model returned an empty aptitude question set. Please try again.');
     }
@@ -1242,7 +1499,7 @@ ${seenStems.length > 0 ? `\nDO NOT REPEAT ANY OF THESE SEEN QUESTIONS:\n${seenSt
       };
     });
 
-    byok.recordSuccess();
+    if (byok) byok.recordSuccess();
 
     return res.json({
       questions,
@@ -1254,7 +1511,7 @@ ${seenStems.length > 0 ? `\nDO NOT REPEAT ANY OF THESE SEEN QUESTIONS:\n${seenSt
     const cleanErr = sanitizeSecretString(err, byok?.apiKey);
     console.error('Server /api/aptitude/generate error:', cleanErr);
     if (byok) byok.recordFailure(cleanErr, err?.status);
-    return sendMappedAiError(res, err, 'Failed to generate aptitude questions.', byok?.apiKey);
+    return sendMappedAiError(res, err, 'Failed to generate aptitude questions.', byok?.apiKey, auth.studentId);
   }
 });
 
@@ -1703,7 +1960,7 @@ Set datesClear to true ONLY if every extracted subject has a clear, unambiguous 
     const cleanErr = sanitizeSecretString(err, byok?.apiKey);
     console.error('Server /api/study/extract-timetable error:', cleanErr);
     if (byok) byok.recordFailure(cleanErr, err?.status);
-    return sendMappedAiError(res, err, 'Could not parse the uploaded timetable.', byok?.apiKey);
+    return sendMappedAiError(res, err, 'Could not parse the uploaded timetable.', byok?.apiKey, auth.studentId);
   }
 });
 
@@ -2028,8 +2285,6 @@ app.post('/api/weekly-quiz/ai-cycle', async (req, res) => {
       });
     }
 
-    byok = resolveStudentGeminiClient(auth.studentId, 'weekly_quiz_ai');
-
     const monthNumber = Math.floor((weekNumber - 1) / 4) + 1;
     const weekInMonth = ((weekNumber - 1) % 4) + 1;
     const isDiploma = targetLevel === 'Diploma';
@@ -2081,37 +2336,61 @@ STRICT RULES:
 - Include a concise 1–2 sentence factual explanation for every question.
 ${avoidBlock}`;
 
-    const jsonText = await generateStructuredJsonWithRetry(byok.ai, prompt, {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            question: { type: Type.STRING },
-            optionA: { type: Type.STRING },
-            optionB: { type: Type.STRING },
-            optionC: { type: Type.STRING },
-            optionD: { type: Type.STRING },
-            correctOptionId: { type: Type.STRING },
-            explanation: { type: Type.STRING },
-            category: { type: Type.STRING },
-          },
-          required: [
-            'question',
-            'optionA',
-            'optionB',
-            'optionC',
-            'optionD',
-            'correctOptionId',
-            'explanation',
-            'category',
-          ],
-        },
-      },
-    });
+    const useGeminiNative =
+      byokStatus.activeProvider === 'google_gemini' ||
+      (!byokStatus.connected && byokStatus.providers.google_gemini?.connected);
 
-    const parsed = JSON.parse(jsonText);
+    let jsonText = '';
+    if (useGeminiNative) {
+      byok = resolveStudentGeminiClient(auth.studentId, 'weekly_quiz_ai');
+      jsonText = await generateStructuredJsonWithRetry(byok.ai, prompt, {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              question: { type: Type.STRING },
+              optionA: { type: Type.STRING },
+              optionB: { type: Type.STRING },
+              optionC: { type: Type.STRING },
+              optionD: { type: Type.STRING },
+              correctOptionId: { type: Type.STRING },
+              explanation: { type: Type.STRING },
+              category: { type: Type.STRING },
+            },
+            required: [
+              'question',
+              'optionA',
+              'optionB',
+              'optionC',
+              'optionD',
+              'correctOptionId',
+              'explanation',
+              'category',
+            ],
+          },
+        },
+      });
+    } else {
+      const byokResult = await executeStudentByokCompletion({
+        studentId: auth.studentId,
+        operation: 'weekly_quiz_ai',
+        systemInstruction:
+          'Return a JSON object { "questions": [ { "question", "optionA", "optionB", "optionC", "optionD", "correctOptionId", "explanation", "category" } ] } with exactly 6 items.',
+        messages: [{ role: 'user', content: prompt }],
+        expectJson: true,
+        maxTokens: 2400,
+      });
+      jsonText = byokResult.text;
+    }
+
+    const parsedRaw = JSON.parse(jsonText);
+    const parsed = Array.isArray(parsedRaw)
+      ? parsedRaw
+      : Array.isArray(parsedRaw?.questions)
+      ? parsedRaw.questions
+      : [];
     if (!Array.isArray(parsed) || parsed.length < 6) {
       return res.json({ quiz: null, cached: false, aiAvailable: true });
     }
@@ -2149,7 +2428,7 @@ ${avoidBlock}`;
       return res.json({ quiz: null, cached: false, aiAvailable: true });
     }
 
-    byok.recordSuccess();
+    if (byok) byok.recordSuccess();
 
     const cachedQuiz = {
       id: quizId || (isDiploma ? `week-${weekNumber}-diploma-${branchKey}` : `week-${weekNumber}-${targetLevel.toLowerCase()}`),
@@ -2175,11 +2454,16 @@ ${avoidBlock}`;
     });
   } catch (err: any) {
     if (err instanceof ByokAccessError) {
+      const comp = getStudentComplianceState(auth.studentId);
+      const isAgeRestricted = comp.ageGroup !== 'adult_18_plus';
       return res.status(err.status).json({
         quiz: null,
         cached: false,
         aiAvailable: false,
-        isApiKeyMissing: err.isApiKeyMissing,
+        isApiKeyMissing: isAgeRestricted ? false : err.isApiKeyMissing,
+        isAgeRestricted,
+        isProviderUnavailable: true,
+        fallbackAvailable: true,
         error: err.message,
       });
     }
@@ -2404,7 +2688,7 @@ app.post('/api/degree/extract-document-text', async (req, res) => {
     const cleanErr = sanitizeSecretString(err, byok?.apiKey);
     console.error('Degree document extraction failed:', cleanErr);
     if (byok) byok.recordFailure(cleanErr, err?.status);
-    return sendMappedAiError(res, err, 'Could not extract document text.', byok?.apiKey);
+    return sendMappedAiError(res, err, 'Could not extract document text.', byok?.apiKey, auth.studentId);
   }
 });
 
@@ -2460,8 +2744,6 @@ app.post('/api/degree/generate-study-kit', async (req, res) => {
         error: 'Please select a chapter/unit, select a textbook, upload a PDF, or paste chapter content first.',
       });
     }
-
-    byok = resolveStudentGeminiClient(auth.studentId, 'degree_study_kit');
 
     const extraParts: any[] = [];
     if (typeof fileDataBase64 === 'string' && fileDataBase64.trim().length > 10) {
@@ -2526,96 +2808,116 @@ Generate a complete, well-structured Chapter Study Kit containing:
 - keyTakeaways: 4 to 5 exam-ready revision bullet points.
 - quiz: 5 to 6 chapter-wise Multiple Choice Questions (question, 4 options, correctIndex 0-3, explanation) strictly testing "${cleanChapter || cleanSubject}".`;
 
-    const contents = extraParts.length > 0 ? [...extraParts, { text: promptText }] : promptText;
+    const currentStatus = getStudentByokStatus(auth.studentId);
+    const useGeminiNative =
+      extraParts.length > 0 ||
+      currentStatus.activeProvider === 'google_gemini' ||
+      (!currentStatus.connected && currentStatus.providers.google_gemini?.connected);
 
-    const jsonText = await generateDegreeJsonWithRetry(byok.ai, contents, {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          chapterSummary: { type: Type.STRING },
-          introduction: { type: Type.STRING },
-          beginnerExplanation: { type: Type.STRING },
-          importantConcepts: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                term: { type: Type.STRING },
-                meaning: { type: Type.STRING },
+    let jsonText = '';
+    if (useGeminiNative) {
+      byok = resolveStudentGeminiClient(auth.studentId, 'degree_study_kit');
+      const contents = extraParts.length > 0 ? [...extraParts, { text: promptText }] : promptText;
+      jsonText = await generateDegreeJsonWithRetry(byok.ai, contents, {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            chapterSummary: { type: Type.STRING },
+            introduction: { type: Type.STRING },
+            beginnerExplanation: { type: Type.STRING },
+            importantConcepts: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  term: { type: Type.STRING },
+                  meaning: { type: Type.STRING },
+                },
+                required: ['term', 'meaning'],
               },
-              required: ['term', 'meaning'],
+            },
+            mainConcepts: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  summary: { type: Type.STRING },
+                  keyPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+                },
+                required: ['title', 'summary', 'keyPoints'],
+              },
+            },
+            stepByStep: { type: Type.ARRAY, items: { type: Type.STRING } },
+            formulas: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  label: { type: Type.STRING },
+                  expression: { type: Type.STRING },
+                  explanation: { type: Type.STRING },
+                },
+                required: ['label', 'expression', 'explanation'],
+              },
+            },
+            solvedExamples: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  problemOrScenario: { type: Type.STRING },
+                  steps: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  solution: { type: Type.STRING },
+                },
+                required: ['title', 'problemOrScenario', 'steps', 'solution'],
+              },
+            },
+            realLifeApplications: { type: Type.ARRAY, items: { type: Type.STRING } },
+            keyTakeaways: { type: Type.ARRAY, items: { type: Type.STRING } },
+            quiz: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  question: { type: Type.STRING },
+                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  correctIndex: { type: Type.INTEGER },
+                  explanation: { type: Type.STRING },
+                },
+                required: ['question', 'options', 'correctIndex', 'explanation'],
+              },
             },
           },
-          mainConcepts: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING },
-                summary: { type: Type.STRING },
-                keyPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
-              },
-              required: ['title', 'summary', 'keyPoints'],
-            },
-          },
-          stepByStep: { type: Type.ARRAY, items: { type: Type.STRING } },
-          formulas: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                label: { type: Type.STRING },
-                expression: { type: Type.STRING },
-                explanation: { type: Type.STRING },
-              },
-              required: ['label', 'expression', 'explanation'],
-            },
-          },
-          solvedExamples: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING },
-                problemOrScenario: { type: Type.STRING },
-                steps: { type: Type.ARRAY, items: { type: Type.STRING } },
-                solution: { type: Type.STRING },
-              },
-              required: ['title', 'problemOrScenario', 'steps', 'solution'],
-            },
-          },
-          realLifeApplications: { type: Type.ARRAY, items: { type: Type.STRING } },
-          keyTakeaways: { type: Type.ARRAY, items: { type: Type.STRING } },
-          quiz: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                question: { type: Type.STRING },
-                options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                correctIndex: { type: Type.INTEGER },
-                explanation: { type: Type.STRING },
-              },
-              required: ['question', 'options', 'correctIndex', 'explanation'],
-            },
-          },
+          required: [
+            'chapterSummary',
+            'introduction',
+            'beginnerExplanation',
+            'importantConcepts',
+            'mainConcepts',
+            'stepByStep',
+            'formulas',
+            'solvedExamples',
+            'realLifeApplications',
+            'keyTakeaways',
+            'quiz',
+          ],
         },
-        required: [
-          'chapterSummary',
-          'introduction',
-          'beginnerExplanation',
-          'importantConcepts',
-          'mainConcepts',
-          'stepByStep',
-          'formulas',
-          'solvedExamples',
-          'realLifeApplications',
-          'keyTakeaways',
-          'quiz',
-        ],
-      },
-    });
+      });
+    } else {
+      const byokResult = await executeStudentByokCompletion({
+        studentId: auth.studentId,
+        operation: 'degree_study_kit',
+        systemInstruction:
+          'Return strictly valid JSON with keys: chapterSummary, introduction, beginnerExplanation, importantConcepts ([{term, meaning}]), mainConcepts ([{title, summary, keyPoints}]), stepByStep (string[]), formulas ([{label, expression, explanation}]), solvedExamples ([{title, problemOrScenario, steps, solution}]), realLifeApplications (string[]), keyTakeaways (string[]), quiz ([{question, options (4), correctIndex (0-3), explanation}]).',
+        messages: [{ role: 'user', content: promptText }],
+        expectJson: true,
+        maxTokens: 3500,
+      });
+      jsonText = byokResult.text;
+    }
 
     const parsed = JSON.parse(jsonText);
 
@@ -2656,7 +2958,7 @@ Generate a complete, well-structured Chapter Study Kit containing:
         };
       });
 
-    byok.recordSuccess();
+    if (byok) byok.recordSuccess();
 
     return res.json({
       studyKit: {
@@ -2704,7 +3006,7 @@ Generate a complete, well-structured Chapter Study Kit containing:
     const cleanErr = sanitizeSecretString(err, byok?.apiKey);
     console.error('Degree study kit generation failed:', cleanErr);
     if (byok) byok.recordFailure(cleanErr, err?.status);
-    return sendMappedAiError(res, err, 'Failed to generate structured textbook study kit.', byok?.apiKey);
+    return sendMappedAiError(res, err, 'Failed to generate structured textbook study kit.', byok?.apiKey, auth.studentId);
   }
 });
 
@@ -2815,11 +3117,7 @@ app.post('/api/student-data/migrate', (req, res) => {
   });
 });
 
-app.delete('/api/student-data', (req, res) => {
-  const auth = requireAuthenticatedStudent(req, res, req.query.studentId || req.body?.studentId);
-  if (!auth) return;
-  const studentId = auth.studentId;
-
+function purgeStudentServerRecords(studentId: string, includeByok: boolean): number {
   let deletedRecords = 0;
 
   const aptitudeStore = readAptitudeStore();
@@ -2845,14 +3143,235 @@ app.delete('/api/student-data', (req, res) => {
     writeWeeklyQuizStore(weeklyStore);
   }
 
-  if (req.query.includeByok === 'true' || req.body?.includeByok === true) {
-    deleteStudentByokKey(studentId);
+  if (includeByok) {
+    deleteStudentByokKey(studentId, 'all');
   }
+
+  return deletedRecords;
+}
+
+app.delete('/api/student-data', (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res, req.query.studentId || req.body?.studentId);
+  if (!auth) return;
+  const studentId = auth.studentId;
+  const includeByok = req.query.includeByok === 'true' || req.body?.includeByok === true;
+  const deletedRecords = purgeStudentServerRecords(studentId, includeByok);
 
   return res.json({
     deleted: true,
     studentId,
     deletedRecords,
+  });
+});
+
+// -------------------------------------------------------------
+// PROVIDER MATRIX, STUDENT PRIVACY & COMPLIANCE ROUTES
+// -------------------------------------------------------------
+app.get('/api/providers/status', (req, res) => {
+  const auth = getAuthenticatedStudent(req);
+  return res.json(getStudentProviderMatrix(auth?.studentId || null));
+});
+
+app.get('/api/privacy/overview', (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res, req.query.studentId);
+  if (!auth) return;
+
+  const studentId = auth.studentId;
+  const aptitudeStore = readAptitudeStore();
+  const projectStore = readProjectSubmissionsStore();
+  const weeklyStore = readWeeklyQuizStore();
+  const securityMeta = getRegisteredAccountSecurityMeta(studentId);
+  const byokStatus = getStudentByokStatus(studentId);
+  const providerMatrix = getStudentProviderMatrix(studentId);
+
+  return res.json({
+    student: {
+      studentId: auth.studentId,
+      username: auth.username,
+      displayName: auth.displayName,
+    },
+    compliance: providerMatrix.compliance,
+    byokStatus,
+    providers: providerMatrix.providers,
+    hasAnyLiveAiReady: providerMatrix.hasAnyLiveAiReady,
+    activeFallbackName: providerMatrix.activeFallbackName,
+    serverDataCounts: {
+      aptitudeAttempts: Array.isArray(aptitudeStore[studentId]) ? aptitudeStore[studentId].length : 0,
+      weeklyQuizAttempts: Array.isArray(weeklyStore.attemptsByStudent[studentId])
+        ? weeklyStore.attemptsByStudent[studentId].length
+        : 0,
+      projectSubmissions: Array.isArray(projectStore[studentId]) ? projectStore[studentId].length : 0,
+    },
+    securityStatus: {
+      passwordHashing: 'scrypt (per-user 16-byte random salt)',
+      sessionCookie: 'HMAC-SHA256 signed HttpOnly cookie with SameSite protection',
+      apiKeyEncryption: 'AES-256-GCM bound to studentId AAD',
+      accountIsolation: 'Server-enforced session ownership checks per studentId',
+      accountCreatedAt: securityMeta.createdAt,
+      accountUpdatedAt: securityMeta.updatedAt,
+    },
+    dataCollectionPurposes: [
+      {
+        category: 'Account Credentials & Session',
+        fields: 'Username, Display Name, Salted Scrypt Passcode Hash',
+        purpose: 'Authenticate your private student session and isolate your API key & progress from other students.',
+        whereStored: 'Server JSON store (protected file permissions, salted hash only)',
+      },
+      {
+        category: 'Age Group & Parental Consent Status',
+        fields: 'Declared Age (optional), Age Group (Under 18 / 18+), Guardian Consent Flag',
+        purpose: 'Enforce age-appropriate AI provider compliance (block minor-restricted APIs and strip minor identifiers).',
+        whereStored: 'Server student account record + browser profile',
+      },
+      {
+        category: 'Academic Progress & Assessments',
+        fields: 'Aptitude mock attempts, Weekly quiz scores, Project milestone submissions',
+        purpose: 'Track study history, weak topics, and non-repeating test generation for your account.',
+        whereStored: 'Server JSON store (scoped by studentId) & local browser workspace',
+      },
+      {
+        category: 'Personal AI Keys (18+ Optional Free BYOK)',
+        fields: 'AES-256-GCM encrypted provider key (Gemini, OpenAI, Anthropic, Mistral, or Groq) + masked last-4 digits + usage counts',
+        purpose: 'Allow verified 18+ adult students to connect their own provider keys at zero PathFinder fee and run AI under their own provider quota.',
+        whereStored: 'Server encrypted vault (AES-256-GCM per studentId/provider); never placed in browser storage',
+      },
+    ],
+  });
+});
+
+app.post('/api/privacy/settings', (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res, req.body?.studentId);
+  if (!auth) return;
+
+  const updated = updateStudentComplianceState(auth.studentId, req.body || {});
+  if (!updated.ok) {
+    return res.status(updated.status).json({ error: updated.error });
+  }
+
+  // If account moves to under-18 or unverified and holds BYOK records, persist disconnected state across all slots
+  if (updated.account.compliance.ageGroup !== 'adult_18_plus' && hasAnyByokRecord(auth.studentId)) {
+    setStudentByokConnectionState(auth.studentId, 'disconnect', 'all');
+  }
+
+  const providerMatrix = getStudentProviderMatrix(auth.studentId);
+  return res.json({
+    ok: true,
+    student: updated.account,
+    compliance: updated.account.compliance,
+    byokStatus: getStudentByokStatus(auth.studentId),
+    providers: providerMatrix.providers,
+  });
+});
+
+app.delete('/api/privacy/account', (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res, req.query.studentId || req.body?.studentId);
+  if (!auth) return;
+
+  const studentId = auth.studentId;
+  const deletedRecords = purgeStudentServerRecords(studentId, true);
+  const deletedAccount = deleteStudentAccountRecord(studentId);
+  clearStudentSessionCookie(req, res);
+
+  return res.json({
+    deleted: true,
+    accountDeleted: deletedAccount,
+    deletedServerRecords: deletedRecords,
+  });
+});
+
+// -------------------------------------------------------------
+// ADMIN AUTHENTICATION & AI HEALTH MONITORING ROUTES
+// -------------------------------------------------------------
+app.get('/api/admin/session', (req, res) => {
+  const configState = getAdminConfigurationState();
+  return res.json({
+    authenticated: isAdminAuthenticated(req),
+    ...configState,
+  });
+});
+
+app.post('/api/admin/claim', (req, res) => {
+  if (!validateSameOriginForMutation(req)) {
+    return res.status(403).json({ error: 'Cross-origin request rejected.' });
+  }
+  const rl = authRateLimiter.check(`admin_claim:${getClientIpKey(req)}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many setup attempts. Retry in ${rl.retryAfterSeconds} seconds.`,
+    });
+  }
+
+  const result = claimInitialAdminPasscode(req.body?.passcode);
+  if (!result.ok) {
+    return res.status(result.status).json({ error: result.error });
+  }
+  setAdminSessionCookie(req, res);
+  return res.status(201).json({
+    authenticated: true,
+    ...getAdminConfigurationState(),
+  });
+});
+
+app.post('/api/admin/login', (req, res) => {
+  if (!validateSameOriginForMutation(req)) {
+    return res.status(403).json({ error: 'Cross-origin request rejected.' });
+  }
+  const rl = authRateLimiter.check(`admin_login:${getClientIpKey(req)}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many administrator login attempts. Retry in ${rl.retryAfterSeconds} seconds.`,
+    });
+  }
+
+  const configState = getAdminConfigurationState();
+  if (configState.needsSetup) {
+    return res.status(400).json({
+      error: 'Administrator passcode has not been set up yet. Complete first-time Admin Setup first.',
+      needsSetup: true,
+    });
+  }
+
+  if (!verifyAdminPasscode(req.body?.passcode)) {
+    return res.status(401).json({ error: 'Invalid administrator passcode.' });
+  }
+
+  setAdminSessionCookie(req, res);
+  return res.json({
+    authenticated: true,
+    ...getAdminConfigurationState(),
+  });
+});
+
+app.post('/api/admin/logout', (req, res) => {
+  if (!validateSameOriginForMutation(req)) {
+    return res.status(403).json({ error: 'Cross-origin request rejected.' });
+  }
+  clearAdminSessionCookie(req, res);
+  return res.json({ authenticated: false });
+});
+
+app.get('/api/admin/ai-health', (req, res) => {
+  if (!requireAuthenticatedAdmin(req, res)) return;
+  return res.json(getAdminAiHealthReport());
+});
+
+app.post('/api/admin/providers/test', async (req, res) => {
+  if (!requireAuthenticatedAdmin(req, res)) return;
+  const requestedId = typeof req.body?.providerId === 'string' ? req.body.providerId : null;
+  const targetIds: AiProviderId[] = requestedId
+    ? ([requestedId] as AiProviderId[])
+    : AI_PROVIDER_REGISTRY.filter((p) => p.category !== 'student_byok').map((p) => p.id);
+
+  const results = [];
+  for (const id of targetIds) {
+    results.push(await testPlatformProviderConnection(id));
+  }
+
+  return res.json({
+    results,
+    report: getAdminAiHealthReport(),
   });
 });
 
@@ -2910,6 +3429,9 @@ app.get('/api/youtube/verify', async (req, res) => {
 
 // Mount Vite middleware in development or static files in production, and attach Gemini Live WebSocket bridge
 async function startServer() {
+  assertSessionSecretConfigured();
+  assertByokVaultKeyConfigured();
+
   if (!isProd) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -3028,29 +3550,39 @@ async function startServer() {
           byok = resolveStudentGeminiClient(auth.studentId, 'english_voice_coach');
           activeByok = byok;
         } catch (err: any) {
+          const comp = getStudentComplianceState(auth.studentId);
+          const isAgeRestricted = comp.ageGroup !== 'adult_18_plus';
           if (err instanceof ByokAccessError) {
             sendToClient({
               type: 'error',
               error: err.message,
-              isApiKeyMissing: err.isApiKeyMissing,
+              isApiKeyMissing: isAgeRestricted ? false : err.isApiKeyMissing,
               isApiKeyInvalid: err.isApiKeyInvalid,
+              isAgeRestricted,
+              isProviderUnavailable: true,
             });
           } else {
             sendToClient({
               type: 'error',
               error: 'Your Google Gemini API key is not connected. Open Account Settings -> API Configuration to add your key.',
-              isApiKeyMissing: true,
+              isApiKeyMissing: !isAgeRestricted,
+              isAgeRestricted,
+              isProviderUnavailable: true,
             });
           }
           clientWs.close(1008, 'API key missing');
           return;
         }
 
+        const compliance = getStudentComplianceState(auth.studentId);
         const mode = ALLOWED_MODES.has(msg.mode) ? msg.mode : 'conversation';
         const level = ALLOWED_LEVELS.has(msg.level) ? msg.level : 'intermediate';
         const voiceName = ALLOWED_VOICES.has(msg.voiceName) ? msg.voiceName : 'Zephyr';
         const topic = sanitizeShortText(msg.topic, 150);
-        const isMinor = Boolean(msg.isMinor);
+        const isMinor =
+          Boolean(msg.isMinor) ||
+          compliance.ageGroup !== 'adult_18_plus' ||
+          compliance.privacySettings.minimizeAiContext;
         const studentName = isMinor ? '' : sanitizeShortText(msg.studentName, 60);
         const category = sanitizeShortText(msg.category, 60);
         const company = sanitizeShortText(msg.company, 80);

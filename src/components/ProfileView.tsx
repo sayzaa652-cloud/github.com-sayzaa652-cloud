@@ -19,6 +19,7 @@ interface ProfileViewProps {
   onRetakeQuiz: () => void;
   onPortfolioImported?: () => void;
   onStartNewProfile?: () => void;
+  onOpenPrivacyDashboard?: () => void;
 }
 
 interface PendingImportState {
@@ -43,7 +44,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onRetakeAssessment,
   onRetakeQuiz,
   onPortfolioImported,
-  onStartNewProfile
+  onStartNewProfile,
+  onOpenPrivacyDashboard
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const studentId = useMemo(() => storageService.getOrCreateStudentId(profile), [profile]);
@@ -727,6 +729,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       <ApiConfigurationPanel
         profile={profile}
         activeStudentId={studentId}
+        onOpenPrivacyDashboard={onOpenPrivacyDashboard}
         onAuthWorkspaceChanged={() => {
           setInventoryRefreshKey((k) => k + 1);
           onPortfolioImported?.();
@@ -1139,6 +1142,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenPrivacyDashboard && (
+              <button
+                type="button"
+                onClick={onOpenPrivacyDashboard}
+                className="px-3.5 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Open Privacy Dashboard</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleExport}
