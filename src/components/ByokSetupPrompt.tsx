@@ -52,13 +52,19 @@ export const ByokSetupPrompt: React.FC<ByokSetupPromptProps> = ({
   const hasCompliantPlatformAi = Boolean(providerStatus?.hasAnyLiveAiReady);
 
   if (session.authenticated && hasCompliantPlatformAi) return null;
-  if (session.authenticated && !isUnder18 && !isUnverified && (byok?.connected || (byok?.totalConnectedProviders ?? 0) > 0)) {
+  if (session.authenticated && !isUnder18 && !isUnverified && byok?.connected) {
     return null;
   }
 
-  let title = 'Optional Free BYOK AI Key Not Connected (18+ Eligible)';
+  const activeProviderShortName =
+    byok?.providerLabel || 'selected AI provider';
+
+  let title =
+    byok?.activeProvider && byok.activeProvider !== 'google_gemini'
+      ? `${activeProviderShortName} API Key Not Connected (18+ Free BYOK)`
+      : 'Optional Free BYOK AI Key Not Connected (18+ Eligible)';
   let body =
-    'PathFinder AI is 100% free and never charges you. Verified 18+ students can optionally connect their own Google Gemini, OpenAI, Anthropic, Mistral, or Groq API key in Account Settings -> API Configuration (provider billing/quotas belong strictly to your own account).';
+    'PathFinder AI is 100% free and never charges you. Verified 18+ students can connect their own Google Gemini, xAI Grok, OpenAI, Anthropic, Mistral, or Groq API key in Account Settings -> API Configuration (provider billing/quotas belong strictly to your own account).';
   let buttonLabel = 'Open Account & AI Settings';
   let minorProtectedBanner = false;
 
@@ -70,7 +76,7 @@ export const ByokSetupPrompt: React.FC<ByokSetupPromptProps> = ({
     minorProtectedBanner = true;
     title = 'Under-18 Safety & Privacy Mode Active (100% Free Built-In Tools Ready)';
     body =
-      'Personal API keys (Gemini, OpenAI, Anthropic, Mistral, Groq) are disabled for students aged 15–17 to respect official provider age and billing contract rules. Daily Quizzes, Weekly Quizzes, Smart Notes, All-28-State Syllabi, Roadmaps, Career Explorer, and Study Planner remain completely free and active.';
+      'Personal API keys (Gemini, xAI Grok, OpenAI, Anthropic, Mistral, Groq) are disabled for students aged 15–17 to respect official provider age and billing contract rules. Daily Quizzes, Weekly Quizzes, Smart Notes, All-28-State Syllabi, Roadmaps, Career Explorer, and Study Planner remain completely free and active.';
     buttonLabel = 'View Safety & Privacy Settings';
   } else if (isUnverified) {
     title = 'Confirm Your Age Bracket in Privacy Settings';
@@ -78,14 +84,17 @@ export const ByokSetupPrompt: React.FC<ByokSetupPromptProps> = ({
       'Select Under-18 Protected Mode or 18+ Verified Mode in Privacy & Age Settings. Built-in Quizzes, Notes, Syllabi, Career Explorer, and Study Planner remain 100% free right now.';
     buttonLabel = 'Open Privacy & Age Settings';
   } else if (byok?.status === 'disconnected') {
-    title = `Your ${byok.providerLabel || 'AI'} API Key Is Disconnected`;
+    title = `Your ${activeProviderShortName} API Key Is Disconnected`;
     body =
       'Reconnect your saved key, switch to another connected provider, or save a new key in Account Settings -> API Configuration to resume live AI tools.';
   } else if (byok?.status === 'invalid') {
-    title = `Saved ${byok.providerLabel || 'AI'} Key Needs Attention`;
+    title = `Saved ${activeProviderShortName} Key Needs Attention`;
     body =
       byok.lastTestMessage ||
       'Your saved API key could not be verified. Test or update it in Account Settings -> API Configuration.';
+  } else if ((byok?.totalConnectedProviders ?? 0) > 0) {
+    title = `${activeProviderShortName} Key Not Connected`;
+    body = `Your active AI provider is set to ${activeProviderShortName}, which has no key connected yet. Add your ${activeProviderShortName} key or switch back to a connected provider in Account Settings -> API Configuration.`;
   }
 
   return (

@@ -7,7 +7,7 @@ import { getStudentComplianceState, sanitizeAccountStudentId } from './studentAu
 import {
   BYOK_PROVIDER_CATALOG,
   BYOK_PROVIDER_ORDER,
-  ByokProviderId,
+  type ByokProviderId,
   isValidByokProviderId,
   normalizeAndValidateGeminiApiKey,
   normalizeAndValidateProviderApiKey,
@@ -142,42 +142,50 @@ function getMasterEncryptionKey(): Buffer {
   if (cachedDerivedAesKey) return cachedDerivedAesKey;
 
   const envKey = process.env.BYOK_ENCRYPTION_KEY;
-  const isProd = process.env.NODE_ENV === 'production';
+  const trimmed = typeof envKey === 'string' ? envKey.trim() : '';
+  const lower = trimmed.toLowerCase();
+  const isPlaceholder =
+    lower.includes('my_session_secret') ||
+    lower.includes('my_byok_encryption_key') ||
+    lower.includes('changeme') ||
+    lower.includes('example');
 
-  try {
-    const validKey = validateKeyVaultSecret(envKey, 'BYOK_ENCRYPTION_KEY');
-    cachedDerivedAesKey = crypto.scryptSync(validKey, 'pathfinder-byok-vault-salt-v1', 32);
+  if (trimmed && !isPlaceholder) {
+    if (trimmed.length < 32) {
+      console.warn('BYOK_ENCRYPTION_KEY is shorter than 32 characters; stretching via scrypt for AES-256-GCM encryption.');
+    }
+    cachedDerivedAesKey = crypto.scryptSync(trimmed, 'pathfinder-byok-vault-salt-v1', 32);
     return cachedDerivedAesKey;
-  } catch (err: any) {
-    if (isProd) {
-      console.error(`FATAL: [Production Security Error] ${err.message}`);
-      console.error(
-        'In production (NODE_ENV=production), BYOK_ENCRYPTION_KEY environment variable must be set securely (at least 32 characters).'
-      );
-      process.exit(1);
-    }
+  }
 
-    // Development-only fallback: generate random master key material inside DATA_DIR
-    try {
-      ensureDataDir();
-      let hexMaterial = '';
-      if (fs.existsSync(MASTER_KEY_FILE)) {
-        hexMaterial = fs.readFileSync(MASTER_KEY_FILE, 'utf-8').trim();
-      }
-      if (!/^[0-9a-f]{64}$/i.test(hexMaterial)) {
-        hexMaterial = crypto.randomBytes(32).toString('hex');
-        fs.writeFileSync(MASTER_KEY_FILE, hexMaterial, { encoding: 'utf-8', mode: 0o600 });
-      }
-      cachedDerivedAesKey = crypto.scryptSync(hexMaterial, 'pathfinder-byok-vault-salt-v1', 32);
-      return cachedDerivedAesKey;
-    } catch {
-      cachedDerivedAesKey = crypto.scryptSync(
-        crypto.randomBytes(32).toString('hex'),
-        'pathfinder-byok-vault-salt-v1',
-        32
-      );
-      return cachedDerivedAesKey;
+  if (process.env.NODE_ENV === 'production') {
+    console.warn(
+      trimmed
+        ? 'Placeholder BYOK_ENCRYPTION_KEY detected in environment; using server-generated persisted random master key.'
+        : 'BYOK_ENCRYPTION_KEY not set in environment; using server-generated persisted random master key.'
+    );
+  }
+
+  // Generate cryptographically random master key material inside DATA_DIR (with in-memory fallback)
+  try {
+    ensureDataDir();
+    let hexMaterial = '';
+    if (fs.existsSync(MASTER_KEY_FILE)) {
+      hexMaterial = fs.readFileSync(MASTER_KEY_FILE, 'utf-8').trim();
     }
+    if (!/^[0-9a-f]{64}$/i.test(hexMaterial)) {
+      hexMaterial = crypto.randomBytes(32).toString('hex');
+      fs.writeFileSync(MASTER_KEY_FILE, hexMaterial, { encoding: 'utf-8', mode: 0o600 });
+    }
+    cachedDerivedAesKey = crypto.scryptSync(hexMaterial, 'pathfinder-byok-vault-salt-v1', 32);
+    return cachedDerivedAesKey;
+  } catch {
+    cachedDerivedAesKey = crypto.scryptSync(
+      crypto.randomBytes(32).toString('hex'),
+      'pathfinder-byok-vault-salt-v1',
+      32
+    );
+    return cachedDerivedAesKey;
   }
 }
 
@@ -190,6 +198,7 @@ export function sanitizeSecretString(raw: unknown, knownSecret?: string): string
     typeof raw === 'string' ? raw : raw instanceof Error ? raw.message : String(raw || '');
   let cleaned = base
     .replace(/AIza[0-9A-Za-z_-]{8,}/g, '[REDACTED_GEMINI_KEY]')
+    .replace(/xai-[0-9A-Za-z_-]{8,}/g, '[REDACTED_XAI_KEY]')
     .replace(/sk-ant-[0-9A-Za-z_-]{8,}/g, '[REDACTED_ANTHROPIC_KEY]')
     .replace(/sk-(?:proj-|svcacct-|live-|test-)?[0-9A-Za-z_-]{10,}/g, '[REDACTED_OPENAI_KEY]')
     .replace(/gsk_[0-9A-Za-z_-]{8,}/g, '[REDACTED_GROQ_KEY]')
@@ -197,10 +206,46 @@ export function sanitizeSecretString(raw: unknown, knownSecret?: string): string
     .replace(/(x-api-key[:=]\s*)[A-Za-z0-9._~+/-]+/gi, '$1[REDACTED_API_KEY]')
     .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED_API_KEY]');
 
-  if (knownSecret && knownSecret.length >= 8) {
+  if (knownSecret && knownSecret.length >= 4) {
     cleaned = cleaned.split(knownSecret).join('[REDACTED_API_KEY]');
   }
-  return cleaned.replace(/[\r\n]+/g, ' ').trim().slice(0, 260);
+  return cleaned.replace(/[\r\n]+/g, ' ').trim().slice(0, 320);
+}
+
+function extractUpstreamApiErrorMessage(
+  rawErr: unknown,
+  fallback: string,
+  candidateKey?: string
+): string {
+  const rawText =
+    typeof rawErr === 'string'
+      ? rawErr
+      : rawErr instanceof Error
+      ? rawErr.message
+      : rawErr && typeof rawErr === 'object'
+      ? JSON.stringify(rawErr)
+      : '';
+
+  let extracted = rawText;
+  const trimmed = rawText.trim();
+  const jsonStart = trimmed.indexOf('{');
+  if (jsonStart >= 0) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(jsonStart));
+      const innerMsg = parsed?.error?.message || parsed?.message;
+      const innerStatus = parsed?.error?.status;
+      if (typeof innerMsg === 'string' && innerMsg.trim()) {
+        extracted =
+          typeof innerStatus === 'string' && innerStatus.trim()
+            ? `${innerMsg.trim()} [${innerStatus.trim()}]`
+            : innerMsg.trim();
+      }
+    } catch {
+      // Keep original text if not JSON
+    }
+  }
+
+  return sanitizeSecretString(extracted || fallback, candidateKey) || fallback;
 }
 
 function buildAadString(
@@ -358,7 +403,7 @@ function writeAllVaultBuckets(buckets: Record<string, StudentVaultBucket>): void
 }
 
 function formatMaskedKey(prefix: string, last4: string): string {
-  const safePrefix = prefix || 'key';
+  const safePrefix = prefix || '••••';
   return `${safePrefix}••••••••••••${last4 || '****'}`;
 }
 
@@ -479,22 +524,25 @@ export async function testGeminiKeyConnection(candidateKey: string): Promise<Key
       break;
     } catch (err: any) {
       lastErr = err;
-      const sanitized = sanitizeSecretString(err, candidateKey);
       const rawStatus = Number(err?.status) || 0;
+      const actualApiMsg = extractUpstreamApiErrorMessage(
+        err,
+        'Google Gemini rejected this API key.',
+        candidateKey
+      );
       const isInvalidKey =
         rawStatus === 400 ||
         rawStatus === 401 ||
         rawStatus === 403 ||
-        /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(sanitized);
+        /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(actualApiMsg);
       const isQuotaExceeded =
-        rawStatus === 429 || /RESOURCE_EXHAUSTED|Quota exceeded|429/i.test(sanitized);
+        rawStatus === 429 || /RESOURCE_EXHAUSTED|Quota exceeded|429/i.test(actualApiMsg);
 
       if (isInvalidKey) {
         return {
           ok: false,
-          statusCode: 403,
-          message:
-            'Google Gemini rejected this API key as invalid or lacking permission. Verify you copied the complete active key from Google AI Studio.',
+          statusCode: rawStatus || 400,
+          message: `Google Gemini API response (HTTP ${rawStatus || 400}): ${actualApiMsg}`,
           supportedModelsChecked: [],
           isInvalidKey: true,
         };
@@ -503,8 +551,7 @@ export async function testGeminiKeyConnection(candidateKey: string): Promise<Key
         return {
           ok: false,
           statusCode: 429,
-          message:
-            'Your Google Gemini API key is recognized, but its current Google Cloud quota or rate limit was reached on your own Google account.',
+          message: `Google Gemini API response (HTTP 429): ${actualApiMsg}`,
           supportedModelsChecked: [],
           isQuotaExceeded: true,
         };
@@ -543,24 +590,26 @@ export async function testGeminiKeyConnection(candidateKey: string): Promise<Key
     };
   } catch (fallbackErr: any) {
     const errToReport = lastErr || fallbackErr;
-    const sanitizedMsg = sanitizeSecretString(errToReport, candidateKey);
     const rawStatus = Number(errToReport?.status) || 0;
+    const actualApiMsg = extractUpstreamApiErrorMessage(
+      errToReport,
+      'Network or service timeout.',
+      candidateKey
+    );
     const isInvalidKey =
       rawStatus === 400 ||
       rawStatus === 401 ||
       rawStatus === 403 ||
-      /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(sanitizedMsg);
+      /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(actualApiMsg);
     const isQuotaExceeded =
-      rawStatus === 429 || /RESOURCE_EXHAUSTED|Quota exceeded|429/i.test(sanitizedMsg);
+      rawStatus === 429 || /RESOURCE_EXHAUSTED|Quota exceeded|429/i.test(actualApiMsg);
 
     return {
       ok: false,
-      statusCode: isInvalidKey ? 403 : isQuotaExceeded ? 429 : 502,
-      message: isInvalidKey
-        ? 'Google Gemini rejected this API key as invalid or lacking permission. Verify you copied the complete active key from Google AI Studio.'
-        : isQuotaExceeded
-        ? 'Your Google Gemini API key is recognized, but its current Google Cloud quota or rate limit was reached on your own Google account.'
-        : `Connection check could not complete: ${sanitizedMsg || 'Network or service timeout.'}`,
+      statusCode: isInvalidKey ? rawStatus || 400 : isQuotaExceeded ? 429 : 502,
+      message: isInvalidKey || isQuotaExceeded
+        ? `Google Gemini API response (HTTP ${rawStatus || (isQuotaExceeded ? 429 : 400)}): ${actualApiMsg}`
+        : `Google Gemini API check failed${rawStatus ? ` (HTTP ${rawStatus})` : ''}: ${actualApiMsg}`,
       supportedModelsChecked: [],
       isInvalidKey,
       isQuotaExceeded,
@@ -581,9 +630,11 @@ export async function testProviderKeyLive(
   const timeout = setTimeout(() => controller.abort(), 9000);
 
   try {
-    if (providerId === 'openai' || providerId === 'groq' || providerId === 'mistral') {
+    if (providerId === 'xai_grok' || providerId === 'openai' || providerId === 'groq' || providerId === 'mistral') {
       const modelsEndpoint =
-        providerId === 'openai'
+        providerId === 'xai_grok'
+          ? 'https://api.x.ai/v1/models'
+          : providerId === 'openai'
           ? 'https://api.openai.com/v1/models'
           : providerId === 'groq'
           ? 'https://api.groq.com/openai/v1/models'
@@ -613,22 +664,19 @@ export async function testProviderKeyLive(
         };
       }
 
-      const rawErr = sanitizeSecretString(
-        data?.error?.message || data?.message || res.statusText,
+      const actualApiMsg = extractUpstreamApiErrorMessage(
+        data?.error?.message || data?.message || data?.error || res.statusText,
+        `${desc.shortName} rejected the request (${res.status}).`,
         candidateKey
       );
-      const isInvalidKey = res.status === 401 || res.status === 403;
+      const isInvalidKey = res.status === 401 || res.status === 403 || res.status === 400;
       const isQuotaExceeded =
-        res.status === 429 || /insufficient_quota|quota|rate limit|billing/i.test(rawErr);
+        res.status === 429 || /insufficient_quota|quota|rate limit|billing/i.test(actualApiMsg);
 
       return {
         ok: false,
-        statusCode: isInvalidKey ? 403 : isQuotaExceeded ? 429 : res.status || 502,
-        message: isInvalidKey
-          ? `${desc.shortName} rejected this API key as invalid or revoked. Check your key in ${desc.consoleName}.`
-          : isQuotaExceeded
-          ? `Your ${desc.shortName} API key is recognized, but your own ${desc.shortName} account quota or credit limit was reached.`
-          : `${desc.shortName} check failed (${res.status}): ${rawErr}`,
+        statusCode: isInvalidKey ? res.status : isQuotaExceeded ? 429 : res.status || 502,
+        message: `${desc.shortName} API response (HTTP ${res.status}): ${actualApiMsg}`,
         supportedModelsChecked: [],
         isInvalidKey,
         isQuotaExceeded,
@@ -661,25 +709,22 @@ export async function testProviderKeyLive(
       };
     }
 
-    const rawErr = sanitizeSecretString(
+    const actualAnthErr = extractUpstreamApiErrorMessage(
       anthData?.error?.message || anthData?.message || anthRes.statusText,
+      `Anthropic rejected the request (${anthRes.status}).`,
       candidateKey
     );
     const isInvalidKey =
       anthRes.status === 401 ||
       anthRes.status === 403 ||
-      /invalid x-api-key|authentication_error/i.test(rawErr);
+      /invalid x-api-key|authentication_error/i.test(actualAnthErr);
     const isQuotaExceeded =
-      anthRes.status === 429 || /credit balance|rate_limit|quota|billing/i.test(rawErr);
+      anthRes.status === 429 || /credit balance|rate_limit|quota|billing/i.test(actualAnthErr);
 
     return {
       ok: false,
-      statusCode: isInvalidKey ? 403 : isQuotaExceeded ? 429 : anthRes.status || 502,
-      message: isInvalidKey
-        ? 'Anthropic rejected this API key as invalid or revoked. Check your key in Anthropic Console.'
-        : isQuotaExceeded
-        ? 'Your Anthropic API key is recognized, but your Anthropic account credit balance or rate limit was reached.'
-        : `Anthropic verification failed (${anthRes.status}): ${rawErr}`,
+      statusCode: isInvalidKey ? anthRes.status : isQuotaExceeded ? 429 : anthRes.status || 502,
+      message: `Anthropic API response (HTTP ${anthRes.status}): ${actualAnthErr}`,
       supportedModelsChecked: [],
       isInvalidKey,
       isQuotaExceeded,
@@ -760,12 +805,15 @@ export function getStudentByokStatus(
   const buckets = cleanId ? readAllVaultBuckets() : {};
   const bucket = cleanId ? buckets[cleanId] : undefined;
 
-  const activeProvider: ByokProviderId =
-    requestedProvider && isValidByokProviderId(requestedProvider)
-      ? requestedProvider
-      : bucket?.activeProvider && isValidByokProviderId(bucket.activeProvider)
+  const trueActiveProvider: ByokProviderId =
+    bucket?.activeProvider && isValidByokProviderId(bucket.activeProvider)
       ? bucket.activeProvider
       : 'google_gemini';
+
+  const focusProvider: ByokProviderId =
+    requestedProvider && isValidByokProviderId(requestedProvider)
+      ? requestedProvider
+      : trueActiveProvider;
 
   const providers = {} as Record<ByokProviderId, ProviderByokSlotStatus>;
   let totalConnectedProviders = 0;
@@ -776,11 +824,11 @@ export function getStudentByokStatus(
     if (slot.connected) totalConnectedProviders += 1;
   }
 
-  const activeSlot = providers[activeProvider] || providers.google_gemini;
+  const focusSlot = providers[focusProvider] || providers.google_gemini;
 
   return {
-    ...activeSlot,
-    activeProvider,
+    ...focusSlot,
+    activeProvider: trueActiveProvider,
     providers,
     totalConnectedProviders,
     pathfinderCostNote:
@@ -860,13 +908,8 @@ export async function saveStudentByokKey(params: {
   const existingRecord = existingBucket.records[providerId];
   const now = new Date().toISOString();
 
-  const prefixMap: Record<ByokProviderId, string> = {
-    google_gemini: plainKey.slice(0, 6),
-    openai: plainKey.startsWith('sk-proj-') ? 'sk-proj-' : plainKey.slice(0, 5),
-    anthropic: plainKey.slice(0, 8),
-    mistral: plainKey.slice(0, 4),
-    groq: plainKey.slice(0, 6),
-  };
+  const safeKeyPrefix = plainKey.length >= 12 ? plainKey.slice(0, 4) : '••••';
+  const safeKeyLast4 = plainKey.length >= 12 ? plainKey.slice(-4) : plainKey.length >= 4 ? plainKey.slice(-2) : '****';
 
   existingBucket.records[providerId] = {
     studentId: cleanId,
@@ -876,8 +919,8 @@ export async function saveStudentByokKey(params: {
     iv: encryptedPayload.iv,
     authTag: encryptedPayload.authTag,
     aadScope: encryptedPayload.aadScope,
-    keyLast4: plainKey.slice(-4),
-    keyPrefix: prefixMap[providerId],
+    keyLast4: safeKeyLast4,
+    keyPrefix: safeKeyPrefix,
     configuredAt: existingRecord?.configuredAt || now,
     updatedAt: now,
     lastTestedAt,
@@ -1259,7 +1302,7 @@ export function resolveStudentActiveByokCredential(
   if (!record) {
     throw new ByokAccessError(
       403,
-      `Connect your own free or personal AI API key (Google Gemini, OpenAI, Anthropic, Mistral, or GroqCloud) in Account Settings -> API Configuration to run live AI features. PathFinder never charges you or shares centralized keys.`,
+      `No ${desc.shortName} API key is connected yet. Open Account Settings -> API Configuration to add your ${desc.shortName} API key or switch to another connected provider. PathFinder never charges you or uses shared keys.`,
       { isApiKeyMissing: true }
     );
   }
@@ -1356,6 +1399,7 @@ export function getAggregatedByokSummaryForAdmin() {
   let authErrors = 0;
   const byProviderCounts: Record<ByokProviderId, number> = {
     google_gemini: 0,
+    xai_grok: 0,
     openai: 0,
     anthropic: 0,
     mistral: 0,

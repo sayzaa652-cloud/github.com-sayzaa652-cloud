@@ -328,7 +328,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         }
         serverNote = srv.ok
           ? deleteKey
-            ? ' Server-saved records and your encrypted Gemini API key for this student account were also removed.'
+            ? ' Server-saved records and your encrypted personal AI API key(s) for this student account were also removed.'
             : ' Server-saved aptitude, quiz, and project submission records for this student ID were also removed.'
           : ' Local data was cleared, but server records could not be deleted (sign in as the owner account first if needed).';
       }
@@ -1269,7 +1269,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </span>
             </div>
             <p className="text-[11px] text-[#4A383E] leading-relaxed">
-              Aptitude mock tests ({serverSummary.aptitudeAttemptsCount}), Weekly Quiz attempts ({serverSummary.weeklyQuizAttemptsCount}), Project Submissions ({serverSummary.projectSubmissionsCount}), and your personal Gemini API key (AES-256-GCM encrypted) are protected behind signed HttpOnly session cookies and per-student ownership checks.
+              Aptitude mock tests ({serverSummary.aptitudeAttemptsCount}), Weekly Quiz attempts ({serverSummary.weeklyQuizAttemptsCount}), Project Submissions ({serverSummary.projectSubmissionsCount}), and your personal AI API key(s) (AES-256-GCM encrypted) are protected behind signed HttpOnly session cookies and per-student ownership checks.
             </p>
             <p className="text-[11px] text-[#6C555C] leading-relaxed">
               <strong>AI Privacy:</strong> Your email, phone, and age are never sent to AI services.{' '}
@@ -1411,7 +1411,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         onChange={(e) => setAlsoDeleteByokKey(e.target.checked)}
                         className="accent-rose-700"
                       />
-                      <span>Also permanently delete my encrypted Google Gemini API key</span>
+                      <span>Also permanently delete my encrypted personal AI API key(s)</span>
                     </label>
                   )}
                 </div>

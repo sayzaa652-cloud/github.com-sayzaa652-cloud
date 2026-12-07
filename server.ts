@@ -1,5 +1,4 @@
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -32,6 +31,7 @@ import {
   deleteStudentByokKey,
   getStudentByokStatus,
   hasAnyByokRecord,
+  resolveStudentActiveByokCredential,
   resolveStudentGeminiClient,
   sanitizeSecretString,
   saveStudentByokKey,
@@ -50,14 +50,14 @@ import {
 } from './server/adminAuth.ts';
 import {
   AI_PROVIDER_REGISTRY,
-  AiProviderId,
+  type AiProviderId,
   ByokProviderExecutionError,
   executeStudentByokCompletion,
   getAdminAiHealthReport,
   getStudentProviderMatrix,
   testPlatformProviderConnection,
 } from './server/aiProviderManager.ts';
-import { isValidByokProviderId } from './src/utils/geminiKeyValidation.ts';
+import { BYOK_PROVIDER_CATALOG, isValidByokProviderId } from './src/utils/geminiKeyValidation.ts';
 import { fetchYouTubePlaylistVideos, verifyYouTubeVideoById } from './server/youtubePlaylist.ts';
 
 dotenv.config();
@@ -67,7 +67,8 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 app.set('trust proxy', 1);
-const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
+const parsedPort = Number.parseInt(process.env.PORT || '', 10);
+const PORT = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
 // Sliding-window rate limiters for auth, BYOK operations, and AI usage
@@ -325,12 +326,13 @@ app.post('/api/auth/change-passcode', (req, res) => {
 });
 
 // -------------------------------------------------------------
-// BYOK (BRING YOUR OWN GEMINI API KEY) ENCRYPTED VAULT ROUTES
+// BYOK (BRING YOUR OWN AI API KEY) MULTI-PROVIDER VAULT ROUTES
 // -------------------------------------------------------------
 app.get('/api/byok/status', (req, res) => {
   const auth = requireAuthenticatedStudent(req, res, req.query.studentId);
   if (!auth) return;
-  return res.json(getStudentByokStatus(auth.studentId));
+  const requestedProvider = isValidByokProviderId(req.query.provider) ? req.query.provider : undefined;
+  return res.json(getStudentByokStatus(auth.studentId, requestedProvider));
 });
 
 app.post('/api/byok/key', async (req, res) => {
@@ -347,8 +349,10 @@ app.post('/api/byok/key', async (req, res) => {
 
   const saved = await saveStudentByokKey({
     studentId: auth.studentId,
+    provider: req.body?.provider,
     rawApiKey: req.body?.apiKey,
     verifyConnection: req.body?.verifyConnection !== false,
+    setAsActive: req.body?.setAsActive !== false,
   });
 
   if (!saved.ok) {
@@ -374,15 +378,26 @@ app.post('/api/byok/test', async (req, res) => {
     });
   }
 
-  const tested = await testStoredStudentByokKey(auth.studentId);
+  const tested = await testStoredStudentByokKey(auth.studentId, req.body?.provider);
   return res.status(tested.statusCode).json(tested);
+});
+
+app.post('/api/byok/active', (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res, req.body?.studentId);
+  if (!auth) return;
+
+  const result = setActiveStudentByokProvider(auth.studentId, req.body?.provider);
+  if (!result.ok) {
+    return res.status(result.statusCode).json({ error: result.error });
+  }
+  return res.json({ ok: true, byokStatus: result.byokStatus });
 });
 
 app.post('/api/byok/disconnect', (req, res) => {
   const auth = requireAuthenticatedStudent(req, res, req.body?.studentId);
   if (!auth) return;
 
-  const result = setStudentByokConnectionState(auth.studentId, 'disconnect');
+  const result = setStudentByokConnectionState(auth.studentId, 'disconnect', req.body?.provider);
   if (!result.ok) {
     return res.status(result.statusCode).json({ error: result.error });
   }
@@ -393,7 +408,7 @@ app.post('/api/byok/reconnect', (req, res) => {
   const auth = requireAuthenticatedStudent(req, res, req.body?.studentId);
   if (!auth) return;
 
-  const result = setStudentByokConnectionState(auth.studentId, 'reconnect');
+  const result = setStudentByokConnectionState(auth.studentId, 'reconnect', req.body?.provider);
   if (!result.ok) {
     return res.status(result.statusCode).json({ error: result.error });
   }
@@ -404,11 +419,64 @@ app.delete('/api/byok/key', (req, res) => {
   const auth = requireAuthenticatedStudent(req, res, req.query.studentId || req.body?.studentId);
   if (!auth) return;
 
-  const status = deleteStudentByokKey(auth.studentId);
+  const targetProvider = req.query.provider || req.body?.provider;
+  const status = deleteStudentByokKey(auth.studentId, targetProvider);
   return res.json({ deleted: true, status, byokStatus: status });
 });
 
-// Streaming Student AI Agent Endpoint (SSE, Student BYOK or Compliant Platform Fallback)
+function buildNonGeminiChatPayload(params: {
+  messages: any[];
+  studentContext: any;
+  preferredLanguage: string;
+  agentMode: 'student_mentor' | 'news_research';
+}) {
+  const ctxSummary = [
+    params.studentContext?.educationLevel ? `Education: ${params.studentContext.educationLevel}` : '',
+    params.studentContext?.specialization ? `Specialization: ${params.studentContext.specialization}` : '',
+    params.studentContext?.careerGoals ? `Career Goals: ${params.studentContext.careerGoals}` : '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  const langRule =
+    params.preferredLanguage && params.preferredLanguage !== 'auto'
+      ? `Respond strictly in ${params.preferredLanguage}.`
+      : 'Respond in the same language as the student message.';
+
+  const modePrompt =
+    params.agentMode === 'news_research'
+      ? 'You are PathFinder Research & Study Agent. Be accurate, transparent, and honest about cutoff dates if live web retrieval is unavailable on this provider.'
+      : 'You are PathFinder Student AI Mentor, a clear, supportive academic tutor across subjects, career guidance, coding, commerce, and study planning.';
+
+  const systemInstruction = `${modePrompt}\n${langRule}${ctxSummary ? `\nStudent Context: ${ctxSummary}` : ''}`;
+
+  let lastImagePart: { mimeType: string; data: string } | undefined;
+  const cleanMessages: Array<{ role: 'user' | 'assistant'; content: string }> = params.messages
+    .slice(-14)
+    .map((m: any, idx: number, arr: any[]) => {
+      const role: 'user' | 'assistant' = m?.role === 'assistant' ? 'assistant' : 'user';
+      let content = String(m?.content || '').slice(0, 8000);
+      const att = m?.attachment;
+      if (att && idx === arr.length - 1) {
+        if (att.textContent) {
+          content += `\n\n[Attached File: ${att.fileName || 'document'}]\n${String(att.textContent).slice(0, 12000)}`;
+        } else if (att.kind === 'image' && typeof att.data === 'string' && att.data.length > 20) {
+          const cleanB64 = att.data.includes(';base64,') ? att.data.split(';base64,')[1] : att.data;
+          lastImagePart = {
+            mimeType: att.mimeType || 'image/png',
+            data: cleanB64,
+          };
+        } else if (att.fileName) {
+          content += `\n\n[Attached File: ${att.fileName} (${att.kind || att.mimeType || 'file'})]`;
+        }
+      }
+      return { role, content: content.trim() || 'Hello' };
+    });
+
+  return { systemInstruction, cleanMessages, lastImagePart };
+}
+
+// Streaming Student AI Agent Endpoint (SSE, Multi-Provider Independent BYOK)
 app.post('/api/chat/stream', async (req, res) => {
   const auth = requireAuthenticatedStudent(req, res);
   if (!auth) return;
@@ -428,19 +496,77 @@ app.post('/api/chat/stream', async (req, res) => {
   req.body = { ...body, studentContext: safeContext };
 
   try {
-    const byok = resolveStudentGeminiClient(auth.studentId, 'ai_chat_agent');
-    void handleChatStreamRequest(req, res, byok.ai, byok.apiKey, auth.studentId, {
-      onSuccess: byok.recordSuccess,
-      onFailure: (err, status) => byok.recordFailure(String(err), status),
-      sanitizeError: (e) => sanitizeSecretString(e, byok.apiKey),
+    const currentStatus = getStudentByokStatus(auth.studentId);
+    if (currentStatus.activeProvider === 'google_gemini') {
+      const byok = resolveStudentGeminiClient(auth.studentId, 'ai_chat_agent');
+      void handleChatStreamRequest(req, res, byok.ai, byok.apiKey, auth.studentId, {
+        onSuccess: byok.recordSuccess,
+        onFailure: (err, status) => byok.recordFailure(String(err), status),
+        sanitizeError: (e) => sanitizeSecretString(e, byok.apiKey),
+      });
+      return;
+    }
+
+    const messages = body.messages;
+    if (!messages || !Array.isArray(messages) || messages.length === 0) {
+      return res.status(400).json({ error: 'Messages array is required.' });
+    }
+    if (messages.length > 60) {
+      return res.status(400).json({ error: 'Conversation message payload exceeds allowed limit.' });
+    }
+
+    const safeAgentMode = body.agentMode === 'news_research' ? 'news_research' : 'student_mentor';
+    const safePreferredLanguage = sanitizeShortText(body.preferredLanguage, 40) || 'auto';
+    const prepared = buildNonGeminiChatPayload({
+      messages,
+      studentContext: safeContext,
+      preferredLanguage: safePreferredLanguage,
+      agentMode: safeAgentMode,
     });
+
+    const byokResult = await executeStudentByokCompletion({
+      studentId: auth.studentId,
+      operation: 'ai_chat_agent',
+      systemInstruction: prepared.systemInstruction,
+      messages: prepared.cleanMessages,
+      preferredProvider: currentStatus.activeProvider,
+      imagePart: prepared.lastImagePart,
+      maxTokens: 2800,
+    });
+
+    const stepItem = {
+      id: 'provider_response',
+      label: `Answered via ${byokResult.providerName} (Free BYOK)`,
+      status: 'done',
+    };
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    res.write(`data: ${JSON.stringify({ type: 'step', step: stepItem })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: 'chunk', text: byokResult.text })}\n\n`);
+    res.write(
+      `data: ${JSON.stringify({
+        type: 'done',
+        reply: byokResult.text,
+        sources: [],
+        agentSteps: [stepItem],
+        usedWebSearch: false,
+        intent: 'simple_concept',
+        agentMode: safeAgentMode,
+        providerUsed: byokResult.providerId,
+      })}\n\n`
+    );
+    res.end();
     return;
   } catch (err) {
     return sendMappedAiError(res, err, 'API key configuration required.', undefined, auth.studentId);
   }
 });
 
-// Conversational Student AI Agent Endpoint (JSON, Student BYOK or Compliant Platform Fallback)
+// Conversational Student AI Agent Endpoint (JSON, Multi-Provider Independent BYOK)
 app.post('/api/chat', async (req, res) => {
   const auth = requireAuthenticatedStudent(req, res);
   if (!auth) return;
@@ -472,30 +598,67 @@ app.post('/api/chat', async (req, res) => {
   const { safeContext: safeStudentContext } = applyStudentPrivacyContext(auth.studentId, studentContext);
 
   try {
-    byok = resolveStudentGeminiClient(auth.studentId, 'ai_chat_agent');
+    const currentStatus = getStudentByokStatus(auth.studentId);
+    if (currentStatus.activeProvider === 'google_gemini') {
+      byok = resolveStudentGeminiClient(auth.studentId, 'ai_chat_agent');
 
-    const result = await runChatAgent({
-      ai: byok.ai,
-      apiKey: byok.apiKey,
-      studentId: auth.studentId,
+      const result = await runChatAgent({
+        ai: byok.ai,
+        apiKey: byok.apiKey,
+        studentId: auth.studentId,
+        messages,
+        studentContext: safeStudentContext,
+        preferredLanguage: safePreferredLanguage,
+        agentMode: safeAgentMode,
+      });
+
+      if (byok) byok.recordSuccess();
+
+      return res.json({
+        reply: result.reply,
+        sources: result.sources,
+        agentSteps: result.agentSteps,
+        studyPlan: result.studyPlan,
+        comparison: result.comparison,
+        cachedFileMeta: result.cachedFileMeta,
+        usedWebSearch: result.usedWebSearch,
+        intent: result.intent,
+        agentMode: result.agentMode,
+        providerUsed: 'google_gemini',
+      });
+    }
+
+    const prepared = buildNonGeminiChatPayload({
       messages,
       studentContext: safeStudentContext,
       preferredLanguage: safePreferredLanguage,
       agentMode: safeAgentMode,
     });
 
-    if (byok) byok.recordSuccess();
+    const byokResult = await executeStudentByokCompletion({
+      studentId: auth.studentId,
+      operation: 'ai_chat_agent',
+      systemInstruction: prepared.systemInstruction,
+      messages: prepared.cleanMessages,
+      preferredProvider: currentStatus.activeProvider,
+      imagePart: prepared.lastImagePart,
+      maxTokens: 2800,
+    });
 
     return res.json({
-      reply: result.reply,
-      sources: result.sources,
-      agentSteps: result.agentSteps,
-      studyPlan: result.studyPlan,
-      comparison: result.comparison,
-      cachedFileMeta: result.cachedFileMeta,
-      usedWebSearch: result.usedWebSearch,
-      intent: result.intent,
-      agentMode: result.agentMode,
+      reply: byokResult.text,
+      sources: [],
+      agentSteps: [
+        {
+          id: 'provider_response',
+          label: `Answered via ${byokResult.providerName} (Free BYOK)`,
+          status: 'done',
+        },
+      ],
+      usedWebSearch: false,
+      intent: 'simple_concept',
+      agentMode: safeAgentMode,
+      providerUsed: byokResult.providerId,
     });
   } catch (err: any) {
     const cleanErr = sanitizeSecretString(err, byok?.apiKey);
@@ -625,12 +788,10 @@ ${modeDirectives[resolvedMode]}`;
 
   try {
     const currentStatus = getStudentByokStatus(auth.studentId);
-    const useGeminiNative =
-      currentStatus.activeProvider === 'google_gemini' ||
-      (!currentStatus.connected && currentStatus.providers.google_gemini?.connected);
+    const useGeminiNative = currentStatus.activeProvider === 'google_gemini';
 
     let jsonText = '';
-    let providerUsed: string = 'google_gemini';
+    let providerUsed: string = currentStatus.activeProvider;
 
     if (useGeminiNative) {
       byok = resolveStudentGeminiClient(auth.studentId, 'study_mentor');
@@ -959,7 +1120,8 @@ app.post('/api/aptitude/extract-cv', async (req, res) => {
 
   const byokRef: { current: ReturnType<typeof resolveStudentGeminiClient> | null } = { current: null };
   try {
-    byokRef.current = resolveStudentGeminiClient(auth.studentId, 'aptitude_cv_extract');
+    const currentStatus = getStudentByokStatus(auth.studentId);
+    const activeProvider = currentStatus.activeProvider;
     const { rawText, base64Data, mimeType, fileName } = req.body || {};
 
     const cleanFileName = sanitizeShortText(fileName, 120).toLowerCase();
@@ -1059,14 +1221,8 @@ ${redactedText ? `\nResume Content:\n${redactedText}` : ''}`;
     let parsed: any = null;
 
     try {
-      const currentStatus = getStudentByokStatus(auth.studentId);
-      const useGeminiNative =
-        parts.length > 0 ||
-        currentStatus.activeProvider === 'google_gemini' ||
-        (!currentStatus.connected && currentStatus.providers.google_gemini?.connected);
-
       let jsonText = '';
-      if (useGeminiNative) {
+      if (activeProvider === 'google_gemini') {
         const geminiClient = resolveStudentGeminiClient(auth.studentId, 'aptitude_cv_extract');
         byokRef.current = geminiClient;
         const contentsForModel: any =
@@ -1090,12 +1246,29 @@ ${redactedText ? `\nResume Content:\n${redactedText}` : ''}`;
         );
         geminiClient.recordSuccess();
       } else {
+        const inlineItem = parts[0]?.inlineData;
+        const isImageInline =
+          inlineItem && typeof inlineItem.mimeType === 'string' && inlineItem.mimeType.startsWith('image/');
+        const canVision =
+          isImageInline &&
+          (activeProvider === 'xai_grok' || activeProvider === 'openai' || activeProvider === 'anthropic');
+
+        if (inlineItem && !canVision) {
+          resolveStudentActiveByokCredential(auth.studentId, 'aptitude_cv_extract', activeProvider);
+          const desc = BYOK_PROVIDER_CATALOG[activeProvider];
+          return res.status(400).json({
+            error: `Direct binary PDF parsing is not supported via ${desc.shortName}. Upload a .docx/.txt resume (or PNG/JPG image with xAI Grok, OpenAI, or Anthropic), or select Google Gemini for direct PDF extraction.`,
+          });
+        }
+
         const byokResult = await executeStudentByokCompletion({
           studentId: auth.studentId,
           operation: 'aptitude_cv_extract',
+          preferredProvider: activeProvider,
           systemInstruction:
             'Return a valid JSON object with keys: skills (array of strings), qualifications (array of strings), estimatedExperienceYears (number), targetRoles (array of strings). Never output personal PII.',
           messages: [{ role: 'user', content: promptText }],
+          imagePart: canVision ? inlineItem : undefined,
           expectJson: true,
         });
         jsonText = byokResult.text;
@@ -1186,9 +1359,7 @@ app.post('/api/aptitude/suggest-jd-skills', async (req, res) => {
     }
 
     const currentStatus = getStudentByokStatus(auth.studentId);
-    const useGeminiNative =
-      currentStatus.activeProvider === 'google_gemini' ||
-      (!currentStatus.connected && currentStatus.providers.google_gemini?.connected);
+    const useGeminiNative = currentStatus.activeProvider === 'google_gemini';
 
     let jsonText = '';
     if (useGeminiNative) {
@@ -1392,9 +1563,7 @@ ${previousWeakTopics.length > 0 ? `- Include practice on these weak areas when a
 ${seenStems.length > 0 ? `\nDO NOT REPEAT ANY OF THESE SEEN QUESTIONS:\n${seenStems.map((s, idx) => `${idx + 1}. ${s}`).join('\n')}` : ''}`;
 
     const currentStatus = getStudentByokStatus(auth.studentId);
-    const useGeminiNative =
-      currentStatus.activeProvider === 'google_gemini' ||
-      (!currentStatus.connected && currentStatus.providers.google_gemini?.connected);
+    const useGeminiNative = currentStatus.activeProvider === 'google_gemini';
 
     let jsonText = '';
     if (useGeminiNative) {
@@ -1829,7 +1998,8 @@ app.post('/api/study/extract-timetable', async (req, res) => {
 
   let byok: ReturnType<typeof resolveStudentGeminiClient> | null = null;
   try {
-    byok = resolveStudentGeminiClient(auth.studentId, 'study_timetable_extract');
+    const currentStatus = getStudentByokStatus(auth.studentId);
+    const activeProvider = currentStatus.activeProvider;
     const { base64Data, mimeType, fileName, currentLocalDate } = req.body || {};
 
     if (typeof base64Data !== 'string' || base64Data.trim().length < 20) {
@@ -1870,48 +2040,78 @@ app.post('/api/study/extract-timetable', async (req, res) => {
 Extract every distinct exam subject, its exact exam date in YYYY-MM-DD format (ONLY if clearly readable on the document — NEVER guess or invent a date; leave examDateYYYYMMDD as "" if the date or year is ambiguous/unreadable), exam start time if shown, any listed topics/paper code, and the exam title / board or university name if visible.
 Set datesClear to true ONLY if every extracted subject has a clear, unambiguous YYYY-MM-DD exam date. If any date is unclear, missing, or relative (e.g. "Day 1" without calendar date), set datesClear to false and explain briefly in clarificationReason.`;
 
-    const jsonText = await generateStructuredJsonWithRetry(
-      byok.ai,
-      [
-        {
-          inlineData: {
-            mimeType: resolvedMime,
-            data: cleanBase64,
-          },
-        },
-        { text: promptText },
-      ],
-      {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            examTitle: { type: Type.STRING },
-            boardOrUniversity: { type: Type.STRING },
-            datesClear: { type: Type.BOOLEAN },
-            clarificationReason: { type: Type.STRING },
-            subjects: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  subjectName: { type: Type.STRING },
-                  examDateYYYYMMDD: { type: Type.STRING },
-                  startTime: { type: Type.STRING },
-                  paperCodeOrNotes: { type: Type.STRING },
-                  suggestedTopics: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                  },
-                },
-                required: ['subjectName', 'examDateYYYYMMDD', 'startTime', 'paperCodeOrNotes', 'suggestedTopics'],
-              },
+    let jsonText = '';
+    if (activeProvider === 'google_gemini') {
+      byok = resolveStudentGeminiClient(auth.studentId, 'study_timetable_extract');
+      jsonText = await generateStructuredJsonWithRetry(
+        byok.ai,
+        [
+          {
+            inlineData: {
+              mimeType: resolvedMime,
+              data: cleanBase64,
             },
           },
-          required: ['examTitle', 'boardOrUniversity', 'datesClear', 'clarificationReason', 'subjects'],
-        },
+          { text: promptText },
+        ],
+        {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              examTitle: { type: Type.STRING },
+              boardOrUniversity: { type: Type.STRING },
+              datesClear: { type: Type.BOOLEAN },
+              clarificationReason: { type: Type.STRING },
+              subjects: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    subjectName: { type: Type.STRING },
+                    examDateYYYYMMDD: { type: Type.STRING },
+                    startTime: { type: Type.STRING },
+                    paperCodeOrNotes: { type: Type.STRING },
+                    suggestedTopics: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                  },
+                  required: ['subjectName', 'examDateYYYYMMDD', 'startTime', 'paperCodeOrNotes', 'suggestedTopics'],
+                },
+              },
+            },
+            required: ['examTitle', 'boardOrUniversity', 'datesClear', 'clarificationReason', 'subjects'],
+          },
+        }
+      );
+      byok.recordSuccess();
+    } else {
+      resolveStudentActiveByokCredential(auth.studentId, 'study_timetable_extract', activeProvider);
+      const canImageVision =
+        isAllowedImage &&
+        (activeProvider === 'xai_grok' || activeProvider === 'openai' || activeProvider === 'anthropic');
+      if (!canImageVision) {
+        const desc = BYOK_PROVIDER_CATALOG[activeProvider];
+        return res.status(400).json({
+          error: isPdf
+            ? `PDF timetable OCR is not supported via ${desc.shortName}. Upload a PNG/JPG timetable screenshot (supported on xAI Grok, OpenAI, Anthropic, or Google Gemini) or add your subjects manually.`
+            : `${desc.shortName} is text-only for timetable OCR. Upload a screenshot with xAI Grok, OpenAI, Anthropic, or Google Gemini, or add your exam dates manually.`,
+        });
       }
-    );
+      const byokResult = await executeStudentByokCompletion({
+        studentId: auth.studentId,
+        operation: 'study_timetable_extract',
+        preferredProvider: activeProvider,
+        systemInstruction:
+          'Return strictly valid JSON with keys: examTitle, boardOrUniversity, datesClear (boolean), clarificationReason (string), subjects ([{ subjectName, examDateYYYYMMDD, startTime, paperCodeOrNotes, suggestedTopics }]).',
+        messages: [{ role: 'user', content: promptText }],
+        imagePart: { mimeType: resolvedMime, data: cleanBase64 },
+        expectJson: true,
+        maxTokens: 2400,
+      });
+      jsonText = byokResult.text;
+    }
 
     const parsed = JSON.parse(jsonText);
     const rawSubjects = Array.isArray(parsed?.subjects) ? parsed.subjects : [];
@@ -1945,8 +2145,6 @@ Set datesClear to true ONLY if every extracted subject has a clear, unambiguous 
           'No subjects could be read clearly from the uploaded file. Please try a clearer image/PDF or enter your subjects manually.',
       });
     }
-
-    byok.recordSuccess();
 
     const allDatesValid = subjects.every((s: any) => Boolean(s.examDateYYYYMMDD));
     return res.json({
@@ -2336,9 +2534,7 @@ STRICT RULES:
 - Include a concise 1–2 sentence factual explanation for every question.
 ${avoidBlock}`;
 
-    const useGeminiNative =
-      byokStatus.activeProvider === 'google_gemini' ||
-      (!byokStatus.connected && byokStatus.providers.google_gemini?.connected);
+    const useGeminiNative = byokStatus.activeProvider === 'google_gemini';
 
     let jsonText = '';
     if (useGeminiNative) {
@@ -2453,14 +2649,17 @@ ${avoidBlock}`;
       aiAvailable: true,
     });
   } catch (err: any) {
-    if (err instanceof ByokAccessError) {
+    if (err instanceof ByokAccessError || err instanceof ByokProviderExecutionError) {
       const comp = getStudentComplianceState(auth.studentId);
       const isAgeRestricted = comp.ageGroup !== 'adult_18_plus';
-      return res.status(err.status).json({
+      const statusCode = err instanceof ByokAccessError ? err.status : err.statusCode;
+      return res.status(statusCode).json({
         quiz: null,
         cached: false,
         aiAvailable: false,
-        isApiKeyMissing: isAgeRestricted ? false : err.isApiKeyMissing,
+        isApiKeyMissing: isAgeRestricted ? false : err instanceof ByokAccessError ? err.isApiKeyMissing : false,
+        isApiKeyInvalid: err.isApiKeyInvalid,
+        isQuotaExceeded: err.isQuotaExceeded,
         isAgeRestricted,
         isProviderUnavailable: true,
         fallbackAvailable: true,
@@ -2623,47 +2822,87 @@ app.post('/api/degree/extract-document-text', async (req, res) => {
       });
     }
 
-    byok = resolveStudentGeminiClient(auth.studentId, 'degree_extract_doc');
+    const currentStatus = getStudentByokStatus(auth.studentId);
+    const activeProvider = currentStatus.activeProvider;
+    const inlineMime = cleanMime || (cleanFileName.endsWith('.pdf') ? 'application/pdf' : 'image/png');
+    const isImageUpload = inlineMime.startsWith('image/');
 
-    const inlinePart = {
-      inlineData: {
-        mimeType: cleanMime || (cleanFileName.endsWith('.pdf') ? 'application/pdf' : 'image/png'),
-        data: cleanBase64,
-      },
-    };
+    let jsonText = '';
+    if (activeProvider === 'google_gemini') {
+      byok = resolveStudentGeminiClient(auth.studentId, 'degree_extract_doc');
 
-    const jsonText = await generateDegreeJsonWithRetry(
-      byok.ai,
-      [
-        inlinePart,
-        {
-          text: `Read this uploaded academic textbook or syllabus file (${sanitizeShortText(fileName, 100)}).
+      const inlinePart = {
+        inlineData: {
+          mimeType: inlineMime,
+          data: cleanBase64,
+        },
+      };
+
+      jsonText = await generateDegreeJsonWithRetry(
+        byok.ai,
+        [
+          inlinePart,
+          {
+            text: `Read this uploaded academic textbook or syllabus file (${sanitizeShortText(fileName, 100)}).
 1. Extract the readable educational text cleanly (up to 15,000 characters), preserving chapter/unit headings, definitions, and formulas.
 2. List the distinct chapters, units, or major sections visible in the document with a short 1-sentence summaryHint for each.`,
-        },
-      ],
-      {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            extractedText: { type: Type.STRING },
-            chapters: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  summaryHint: { type: Type.STRING },
+          },
+        ],
+        {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              extractedText: { type: Type.STRING },
+              chapters: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    summaryHint: { type: Type.STRING },
+                  },
+                  required: ['title', 'summaryHint'],
                 },
-                required: ['title', 'summaryHint'],
               },
             },
+            required: ['extractedText', 'chapters'],
           },
-          required: ['extractedText', 'chapters'],
-        },
+        }
+      );
+      byok.recordSuccess();
+    } else {
+      resolveStudentActiveByokCredential(auth.studentId, 'degree_extract_doc', activeProvider);
+      const canImageVision =
+        isImageUpload &&
+        (activeProvider === 'xai_grok' || activeProvider === 'openai' || activeProvider === 'anthropic');
+      if (!canImageVision) {
+        const desc = BYOK_PROVIDER_CATALOG[activeProvider];
+        return res.status(400).json({
+          error: inlineMime === 'application/pdf'
+            ? `Direct PDF OCR is not available on ${desc.shortName}. Upload a .docx/.txt syllabus (or page image with xAI Grok/OpenAI/Anthropic), or paste chapter text directly.`
+            : `${desc.shortName} requires DOCX/TXT or pasted chapter text for document extraction.`,
+        });
       }
-    );
+
+      const byokResult = await executeStudentByokCompletion({
+        studentId: auth.studentId,
+        operation: 'degree_extract_doc',
+        preferredProvider: activeProvider,
+        systemInstruction:
+          'Return strictly valid JSON with keys: extractedText (string), chapters ([{ title, summaryHint }]).',
+        messages: [
+          {
+            role: 'user',
+            content: `Read this uploaded academic textbook page image (${sanitizeShortText(fileName, 100)}). Extract readable educational text cleanly and list visible chapters/sections.`,
+          },
+        ],
+        imagePart: { mimeType: inlineMime, data: cleanBase64 },
+        expectJson: true,
+        maxTokens: 2800,
+      });
+      jsonText = byokResult.text;
+    }
 
     const parsed = JSON.parse(jsonText);
     const extractedText = typeof parsed?.extractedText === 'string' ? parsed.extractedText.trim().slice(0, 30000) : '';
@@ -2677,12 +2916,10 @@ app.post('/api/degree/extract-document-text', async (req, res) => {
         summaryHint: sanitizeShortText(c.summaryHint, 200),
       }));
 
-    byok.recordSuccess();
-
     return res.json({
       extractedText,
       chapters: chapters.length > 0 ? chapters : extractChapterHintsFromText(extractedText),
-      method: 'gemini_document',
+      method: activeProvider === 'google_gemini' ? 'gemini_document' : `${activeProvider}_vision`,
     });
   } catch (err: any) {
     const cleanErr = sanitizeSecretString(err, byok?.apiKey);
@@ -2809,10 +3046,7 @@ Generate a complete, well-structured Chapter Study Kit containing:
 - quiz: 5 to 6 chapter-wise Multiple Choice Questions (question, 4 options, correctIndex 0-3, explanation) strictly testing "${cleanChapter || cleanSubject}".`;
 
     const currentStatus = getStudentByokStatus(auth.studentId);
-    const useGeminiNative =
-      extraParts.length > 0 ||
-      currentStatus.activeProvider === 'google_gemini' ||
-      (!currentStatus.connected && currentStatus.providers.google_gemini?.connected);
+    const useGeminiNative = currentStatus.activeProvider === 'google_gemini';
 
     let jsonText = '';
     if (useGeminiNative) {
@@ -2907,12 +3141,23 @@ Generate a complete, well-structured Chapter Study Kit containing:
         },
       });
     } else {
+      const inlinePart = extraParts[0]?.inlineData;
+      const isImageInline =
+        inlinePart && typeof inlinePart.mimeType === 'string' && inlinePart.mimeType.startsWith('image/');
+      const canVision =
+        isImageInline &&
+        (currentStatus.activeProvider === 'xai_grok' ||
+          currentStatus.activeProvider === 'openai' ||
+          currentStatus.activeProvider === 'anthropic');
+
       const byokResult = await executeStudentByokCompletion({
         studentId: auth.studentId,
         operation: 'degree_study_kit',
+        preferredProvider: currentStatus.activeProvider,
         systemInstruction:
           'Return strictly valid JSON with keys: chapterSummary, introduction, beginnerExplanation, importantConcepts ([{term, meaning}]), mainConcepts ([{title, summary, keyPoints}]), stepByStep (string[]), formulas ([{label, expression, explanation}]), solvedExamples ([{title, problemOrScenario, steps, solution}]), realLifeApplications (string[]), keyTakeaways (string[]), quiz ([{question, options (4), correctIndex (0-3), explanation}]).',
         messages: [{ role: 'user', content: promptText }],
+        imagePart: canVision ? inlinePart : undefined,
         expectJson: true,
         maxTokens: 3500,
       });
@@ -3427,21 +3672,34 @@ app.get('/api/youtube/verify', async (req, res) => {
   return res.status(result.ok ? 200 : result.error === 'Invalid YouTube video ID.' ? 400 : 200).json(result);
 });
 
-// Mount Vite middleware in development or static files in production, and attach Gemini Live WebSocket bridge
+// Mount Vite middleware only in dev mode; serve static production bundle cleanly on Cloud Run
 async function startServer() {
   assertSessionSecretConfigured();
   assertByokVaultKeyConfigured();
 
-  if (!isProd) {
+  const distDir = path.resolve(__dirname, 'dist');
+  const distIndexPath = path.join(distDir, 'index.html');
+  const hasDistBuild = fs.existsSync(distIndexPath);
+  const isDevLifecycle =
+    process.env.npm_lifecycle_event === 'dev' ||
+    process.argv.some((arg) => arg.includes('tsx'));
+  const useViteDevMiddleware = !isProd && (isDevLifecycle || !hasDistBuild);
+
+  if (useViteDevMiddleware) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
+    app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+      if (fs.existsSync(distIndexPath)) {
+        res.sendFile(distIndexPath);
+      } else {
+        res.status(200).send('PathFinder AI Server Ready');
+      }
     });
   }
 
@@ -3545,8 +3803,28 @@ async function startServer() {
           return;
         }
 
+        const currentStatus = getStudentByokStatus(auth.studentId);
         let byok: ReturnType<typeof resolveStudentGeminiClient>;
         try {
+          if (
+            currentStatus.activeProvider !== 'google_gemini' &&
+            !currentStatus.providers.google_gemini?.connected
+          ) {
+            const comp = getStudentComplianceState(auth.studentId);
+            const isAgeRestricted = comp.ageGroup !== 'adult_18_plus';
+            const activeDesc = BYOK_PROVIDER_CATALOG[currentStatus.activeProvider];
+            sendToClient({
+              type: 'error',
+              error: isAgeRestricted
+                ? 'Live voice coaching is disabled for under-18 / unverified accounts under provider terms. Aptitude Prep and text quizzes remain 100% free and active.'
+                : `Real-time Gemini Live audio streaming requires a Google Gemini key when using the live microphone session (your active ${activeDesc.shortName} key powers AI Chat, Study Mentor, Aptitude Prep, Weekly Quizzes, and Textbook Study Kits). Connect Google Gemini or switch provider in Account Settings -> API Configuration.`,
+              isApiKeyMissing: !isAgeRestricted,
+              isAgeRestricted,
+              isProviderUnavailable: true,
+            });
+            clientWs.close(1008, 'Gemini Live key not connected');
+            return;
+          }
           byok = resolveStudentGeminiClient(auth.studentId, 'english_voice_coach');
           activeByok = byok;
         } catch (err: any) {
@@ -3564,7 +3842,7 @@ async function startServer() {
           } else {
             sendToClient({
               type: 'error',
-              error: 'Your Google Gemini API key is not connected. Open Account Settings -> API Configuration to add your key.',
+              error: 'Live audio voice coaching requires an active Google Gemini key in Account Settings -> API Configuration.',
               isApiKeyMissing: !isAgeRestricted,
               isAgeRestricted,
               isProviderUnavailable: true,

@@ -1,5 +1,6 @@
 export type ByokProviderId =
   | 'google_gemini'
+  | 'xai_grok'
   | 'openai'
   | 'anthropic'
   | 'mistral'
@@ -21,6 +22,7 @@ export interface ByokProviderDescriptor {
 
 export const BYOK_PROVIDER_ORDER: ByokProviderId[] = [
   'google_gemini',
+  'xai_grok',
   'openai',
   'anthropic',
   'mistral',
@@ -32,8 +34,8 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     id: 'google_gemini',
     name: 'Google Gemini (Google AI Studio)',
     shortName: 'Google Gemini',
-    keyPrefixLabel: 'AIza...',
-    placeholder: 'AIzaSy...',
+    keyPrefixLabel: 'Gemini API key',
+    placeholder: 'Paste your Google Gemini API key',
     consoleName: 'Google AI Studio',
     consoleUrl: 'https://aistudio.google.com/apikey',
     minAge: 18,
@@ -45,15 +47,35 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
       'Open Google AI Studio (aistudio.google.com) on an 18+ eligible Google account.',
       'Sign in and choose "Get API key" / "API Keys" from the navigation menu.',
       'Click "Create API key" and link or create a Google Cloud project.',
-      'Copy the generated key starting with "AIza" (without quotes or spaces) and verify here.',
+      'Copy the generated key (without surrounding quotes or spaces) and verify here against the Gemini API.',
+    ],
+  },
+  xai_grok: {
+    id: 'xai_grok',
+    name: 'xAI Grok API (xAI Console)',
+    shortName: 'xAI Grok',
+    keyPrefixLabel: 'xAI Grok API key',
+    placeholder: 'Paste your xAI Grok API key',
+    consoleName: 'xAI Console',
+    consoleUrl: 'https://console.x.ai',
+    minAge: 18,
+    officialTermsSummary:
+      'xAI Terms set a 13+ consumer floor with parental permission and require adult legal capacity (18+) for self-serve xAI Console developer API accounts & billing.',
+    freeTierAndBillingNote:
+      'PathFinder never charges you. Any xAI Grok API token usage or prepaid credits belong strictly to your own xAI Console account.',
+    setupSteps: [
+      'Open console.x.ai and sign in with your verified 18+ xAI developer account.',
+      'Navigate to API Keys in your xAI Console workspace.',
+      'Click "Create API key" and copy your key (without quotes or spaces).',
+      'Paste the key here and click Save & Verify Key to connect xAI Grok independently.',
     ],
   },
   openai: {
     id: 'openai',
     name: 'OpenAI API (Platform Account)',
     shortName: 'OpenAI',
-    keyPrefixLabel: 'sk-...',
-    placeholder: 'sk-proj-...',
+    keyPrefixLabel: 'OpenAI API key',
+    placeholder: 'Paste your OpenAI API key',
     consoleName: 'OpenAI Platform',
     consoleUrl: 'https://platform.openai.com/api-keys',
     minAge: 18,
@@ -64,7 +86,7 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     setupSteps: [
       'Open platform.openai.com and sign in to your own OpenAI developer account (18+).',
       'Navigate to Dashboard -> API keys in your organization or personal project.',
-      'Click "Create new secret key", copy the key starting with "sk-", and store it securely.',
+      'Click "Create new secret key", copy the key cleanly, and store it securely.',
       'Paste the key here and click Save & Verify Key. Check your OpenAI usage limits separately.',
     ],
   },
@@ -72,8 +94,8 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     id: 'anthropic',
     name: 'Anthropic Claude API',
     shortName: 'Anthropic Claude',
-    keyPrefixLabel: 'sk-ant-...',
-    placeholder: 'sk-ant-api03-...',
+    keyPrefixLabel: 'Anthropic API key',
+    placeholder: 'Paste your Anthropic API key',
     consoleName: 'Anthropic Console',
     consoleUrl: 'https://console.anthropic.com/settings/keys',
     minAge: 18,
@@ -84,7 +106,7 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     setupSteps: [
       'Open console.anthropic.com and sign in to your adult Anthropic Console account.',
       'Go to Settings -> API Keys and click "Create Key".',
-      'Copy the key starting with "sk-ant-" once shown (Anthropic only shows full keys once).',
+      'Copy the generated key once shown (Anthropic only shows full keys once).',
       'Paste the key here and click Save & Verify Key.',
     ],
   },
@@ -92,7 +114,7 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     id: 'mistral',
     name: 'Mistral AI API (La Plateforme)',
     shortName: 'Mistral AI',
-    keyPrefixLabel: 'Mistral key',
+    keyPrefixLabel: 'Mistral API key',
     placeholder: 'Paste your Mistral API key',
     consoleName: 'Mistral Console',
     consoleUrl: 'https://console.mistral.ai/api-keys',
@@ -112,8 +134,8 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     id: 'groq',
     name: 'GroqCloud API',
     shortName: 'GroqCloud',
-    keyPrefixLabel: 'gsk_...',
-    placeholder: 'gsk_...',
+    keyPrefixLabel: 'GroqCloud API key',
+    placeholder: 'Paste your GroqCloud API key',
     consoleName: 'GroqCloud Console',
     consoleUrl: 'https://console.groq.com/keys',
     minAge: 18,
@@ -124,7 +146,7 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     setupSteps: [
       'Open console.groq.com and sign in with your 18+ account.',
       'Open API Keys and click "Create API Key".',
-      'Copy the generated key starting with "gsk_".',
+      'Copy the generated key without spaces or quotes.',
       'Paste the key here and click Save & Verify Key.',
     ],
   },
@@ -140,11 +162,6 @@ export interface GeminiKeyValidationResult {
 }
 
 const INVISIBLE_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD]/g;
-const STRICT_GEMINI_KEY_REGEX = /^AIza[0-9A-Za-z_-]{20,150}$/;
-const STRICT_OPENAI_KEY_REGEX = /^sk-(?:proj-|svcacct-|live-|test-|[A-Za-z0-9])[0-9A-Za-z_-]{18,240}$/;
-const STRICT_ANTHROPIC_KEY_REGEX = /^sk-ant-[0-9A-Za-z_-]{20,240}$/;
-const STRICT_GROQ_KEY_REGEX = /^gsk_[0-9A-Za-z_-]{20,200}$/;
-const STRICT_MISTRAL_KEY_REGEX = /^[0-9A-Za-z_-]{24,200}$/;
 
 function validateCleanedProviderKey(
   providerId: ByokProviderId,
@@ -152,117 +169,19 @@ function validateCleanedProviderKey(
 ): { ok: boolean; error?: string } {
   const desc = BYOK_PROVIDER_CATALOG[providerId];
 
+  if (!candidate) {
+    return { ok: false, error: `${desc.shortName} API key cannot be empty.` };
+  }
+
   if (/\s/.test(candidate)) {
     return { ok: false, error: `${desc.shortName} API key must not contain spaces or line breaks.` };
   }
 
-  switch (providerId) {
-    case 'google_gemini': {
-      if (!candidate.startsWith('AIza')) {
-        return {
-          ok: false,
-          error:
-            'Invalid Gemini API key format. Google Gemini keys from Google AI Studio begin with "AIza" followed by at least 20 characters.',
-        };
-      }
-      if (candidate.length < 24) {
-        return {
-          ok: false,
-          error:
-            'Incomplete Gemini API key. Copy the complete key from Google AI Studio (starts with "AIza" and has at least 24 characters total).',
-        };
-      }
-      if (!STRICT_GEMINI_KEY_REGEX.test(candidate)) {
-        return {
-          ok: false,
-          error:
-            'Invalid Gemini API key format. Only letters, numbers, underscores, and hyphens are valid after "AIza".',
-        };
-      }
-      return { ok: true };
-    }
-
-    case 'openai': {
-      if (candidate.startsWith('sk-ant-')) {
-        return {
-          ok: false,
-          error:
-            'That looks like an Anthropic key ("sk-ant-..."). Switch the provider selector to Anthropic Claude or paste an OpenAI key starting with "sk-".',
-        };
-      }
-      if (!candidate.startsWith('sk-')) {
-        return {
-          ok: false,
-          error: 'Invalid OpenAI API key format. OpenAI keys start with "sk-" (or "sk-proj-").',
-        };
-      }
-      if (candidate.length < 24 || !STRICT_OPENAI_KEY_REGEX.test(candidate)) {
-        return {
-          ok: false,
-          error:
-            'Incomplete or malformed OpenAI API key. Copy the full key from platform.openai.com.',
-        };
-      }
-      return { ok: true };
-    }
-
-    case 'anthropic': {
-      if (!candidate.startsWith('sk-ant-')) {
-        return {
-          ok: false,
-          error:
-            'Invalid Anthropic API key format. Anthropic Claude API keys from console.anthropic.com begin with "sk-ant-".',
-        };
-      }
-      if (candidate.length < 28 || !STRICT_ANTHROPIC_KEY_REGEX.test(candidate)) {
-        return {
-          ok: false,
-          error:
-            'Incomplete or malformed Anthropic API key. Copy the complete key starting with "sk-ant-".',
-        };
-      }
-      return { ok: true };
-    }
-
-    case 'groq': {
-      if (!candidate.startsWith('gsk_')) {
-        return {
-          ok: false,
-          error:
-            'Invalid GroqCloud API key format. GroqCloud keys from console.groq.com begin with "gsk_".',
-        };
-      }
-      if (candidate.length < 24 || !STRICT_GROQ_KEY_REGEX.test(candidate)) {
-        return {
-          ok: false,
-          error: 'Incomplete or malformed GroqCloud API key. Copy the complete key starting with "gsk_".',
-        };
-      }
-      return { ok: true };
-    }
-
-    case 'mistral': {
-      if (
-        candidate.startsWith('AIza') ||
-        candidate.startsWith('sk-') ||
-        candidate.startsWith('gsk_')
-      ) {
-        return {
-          ok: false,
-          error:
-            'This key belongs to another AI provider (Gemini/OpenAI/Anthropic/Groq). Select the matching provider or paste your Mistral AI key.',
-        };
-      }
-      if (candidate.length < 24 || !STRICT_MISTRAL_KEY_REGEX.test(candidate)) {
-        return {
-          ok: false,
-          error:
-            'Invalid Mistral API key format. Paste the complete API key (at least 24 characters) from console.mistral.ai.',
-        };
-      }
-      return { ok: true };
-    }
+  if (candidate.length > 512) {
+    return { ok: false, error: `${desc.shortName} API key exceeds maximum allowed length.` };
   }
+
+  return { ok: true };
 }
 
 export function normalizeAndValidateProviderApiKey(
@@ -272,7 +191,7 @@ export function normalizeAndValidateProviderApiKey(
   const desc = BYOK_PROVIDER_CATALOG[providerId] || BYOK_PROVIDER_CATALOG.google_gemini;
 
   if (typeof raw !== 'string') {
-    return { valid: false, cleanKey: '', error: `Please paste your ${desc.shortName} API key.` };
+    return { valid: false, cleanKey: '', error: `Please enter your ${desc.shortName} API key.` };
   }
 
   const withoutInvisible = raw.replace(INVISIBLE_UNICODE_REGEX, '');
@@ -303,7 +222,7 @@ export function normalizeAndValidateProviderApiKey(
       return {
         valid: false,
         cleanKey: '',
-        error: `Surrounding quotes or backticks were detected around an invalid key. Remove the quotes and paste a valid ${desc.shortName} key (${desc.keyPrefixLabel}).`,
+        error: innerCheck.error || `${desc.shortName} API key cannot be empty.`,
       };
     }
     candidate = inner;
@@ -321,7 +240,7 @@ export function normalizeAndValidateProviderApiKey(
     return {
       valid: false,
       cleanKey: '',
-      error: formatCheck.error || `Invalid ${desc.shortName} API key format.`,
+      error: formatCheck.error || `Please enter a valid ${desc.shortName} API key.`,
     };
   }
 
@@ -339,8 +258,8 @@ export function normalizeAndValidateProviderApiKey(
 }
 
 /**
- * Shared client + server Gemini API key normalizer and strict format validator.
- * Preserved for full backward compatibility.
+ * Shared client + server Gemini API key normalizer (accepts any non-empty key;
+ * authenticity is verified live against the Gemini API).
  */
 export function normalizeAndValidateGeminiApiKey(raw: unknown): GeminiKeyValidationResult {
   return normalizeAndValidateProviderApiKey('google_gemini', raw);

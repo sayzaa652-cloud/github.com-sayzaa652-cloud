@@ -81,37 +81,49 @@ function getSessionSecret(): Buffer {
   if (cachedSessionSecret) return cachedSessionSecret;
 
   const envSecret = process.env.SESSION_SECRET;
-  const isProd = process.env.NODE_ENV === 'production';
+  const trimmed = typeof envSecret === 'string' ? envSecret.trim() : '';
+  const lower = trimmed.toLowerCase();
+  const isPlaceholder =
+    lower.includes('my_session_secret') ||
+    lower.includes('my_byok_encryption_key') ||
+    lower.includes('changeme') ||
+    lower.includes('example');
 
-  try {
-    const validSecret = validateSecretValue(envSecret, 'SESSION_SECRET');
-    cachedSessionSecret = crypto.createHash('sha256').update(validSecret).digest();
+  if (trimmed && !isPlaceholder) {
+    if (trimmed.length < 32) {
+      console.warn('SESSION_SECRET is shorter than 32 characters; stretching via scrypt for session signing.');
+      cachedSessionSecret = crypto.scryptSync(trimmed, 'pathfinder-session-salt-v1', 32);
+    } else {
+      cachedSessionSecret = crypto.createHash('sha256').update(trimmed).digest();
+    }
     return cachedSessionSecret;
-  } catch (err: any) {
-    if (isProd) {
-      console.error(`FATAL: [Production Security Error] ${err.message}`);
-      console.error('In production (NODE_ENV=production), SESSION_SECRET environment variable must be set securely (at least 32 characters).');
-      process.exit(1);
-    }
+  }
 
-    // Development fallback: generate random secret and persist in DATA_DIR
-    try {
-      ensureDataDir();
-      if (fs.existsSync(SESSION_SECRET_FILE)) {
-        const hex = fs.readFileSync(SESSION_SECRET_FILE, 'utf-8').trim();
-        if (/^[0-9a-f]{64}$/i.test(hex)) {
-          cachedSessionSecret = Buffer.from(hex, 'hex');
-          return cachedSessionSecret;
-        }
+  if (process.env.NODE_ENV === 'production') {
+    console.warn(
+      trimmed
+        ? 'Placeholder SESSION_SECRET detected in environment; using server-generated persisted random session secret.'
+        : 'SESSION_SECRET not set in environment; using server-generated persisted random session secret.'
+    );
+  }
+
+  // Generate cryptographically random secret and persist in DATA_DIR (with in-memory fallback)
+  try {
+    ensureDataDir();
+    if (fs.existsSync(SESSION_SECRET_FILE)) {
+      const hex = fs.readFileSync(SESSION_SECRET_FILE, 'utf-8').trim();
+      if (/^[0-9a-f]{64}$/i.test(hex)) {
+        cachedSessionSecret = Buffer.from(hex, 'hex');
+        return cachedSessionSecret;
       }
-      const generated = crypto.randomBytes(32);
-      fs.writeFileSync(SESSION_SECRET_FILE, generated.toString('hex'), { encoding: 'utf-8', mode: 0o600 });
-      cachedSessionSecret = generated;
-      return cachedSessionSecret;
-    } catch {
-      cachedSessionSecret = crypto.randomBytes(32);
-      return cachedSessionSecret;
     }
+    const generated = crypto.randomBytes(32);
+    fs.writeFileSync(SESSION_SECRET_FILE, generated.toString('hex'), { encoding: 'utf-8', mode: 0o600 });
+    cachedSessionSecret = generated;
+    return cachedSessionSecret;
+  } catch {
+    cachedSessionSecret = crypto.randomBytes(32);
+    return cachedSessionSecret;
   }
 }
 

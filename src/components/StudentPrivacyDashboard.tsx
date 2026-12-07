@@ -408,7 +408,7 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
                   <div>
                     <span className="font-bold text-[#722F45] block">18 Years or Older</span>
                     <span className="text-[11px] text-[#5A454C]">
-                      Eligible for optional Free BYOK (Gemini, OpenAI, Anthropic, Mistral, Groq).
+                      Eligible for optional Free BYOK (Gemini, xAI Grok, OpenAI, Anthropic, Mistral, Groq).
                     </span>
                   </div>
                 </label>

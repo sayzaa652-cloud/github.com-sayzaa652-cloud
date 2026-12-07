@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import { StudentProfile, AssessmentResult } from '../types';
 import { storageService } from '../services/storageService';
+import { authService } from '../services/authService';
+import { BYOK_PROVIDER_CATALOG } from '../utils/geminiKeyValidation';
 import { ByokSetupPrompt } from './ByokSetupPrompt';
 import { extractAiErrorInfo, messageIndicatesApiSetup } from '../utils/byokUi';
 
@@ -254,6 +256,23 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
   // Auto-scroll ref
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [activeProviderLabel, setActiveProviderLabel] = useState<string>(() => {
+    const cached = authService.getCachedByokStatus();
+    if (cached?.activeProvider && BYOK_PROVIDER_CATALOG[cached.activeProvider]) {
+      return BYOK_PROVIDER_CATALOG[cached.activeProvider].shortName;
+    }
+    return 'AI Mentor';
+  });
+
+  useEffect(() => {
+    return authService.subscribe(({ byokStatus }) => {
+      if (byokStatus?.activeProvider && BYOK_PROVIDER_CATALOG[byokStatus.activeProvider]) {
+        setActiveProviderLabel(BYOK_PROVIDER_CATALOG[byokStatus.activeProvider].shortName);
+      } else {
+        setActiveProviderLabel('AI Mentor');
+      }
+    });
+  }, []);
 
   // Find active session & resolve current agent mode
   const activeSession =
@@ -882,7 +901,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
       if (response.status === 429 || data.isQuotaExceeded) {
         throw new Error(
           data.error ||
-            'Your connected Gemini API key reached its quota or rate limit. Please wait a few seconds and click Retry, or check your Google AI Studio quota in Account Settings → API Configuration.'
+            `Your connected ${activeProviderLabel} API key reached its quota or rate limit. Please wait a few seconds and click Retry, or check your provider quota in Account Settings → API Configuration.`
         );
       }
       const parsed = extractAiErrorInfo(
@@ -1350,7 +1369,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
             </div>
             <div className="mt-2 text-[10px] text-[#722F45]/80 flex items-center gap-1">
               <Sparkles className="w-3 h-3 text-[#722F45]" />
-              <span>Context synced with Gemini</span>
+              <span>Context synced with {activeProviderLabel}</span>
             </div>
           </div>
         )}
@@ -1463,7 +1482,7 @@ export const AIChatView: React.FC<AIChatViewProps> = ({
           </div>
         </header>
 
-        {/* Pre-flight BYOK Notice when student has not yet connected their Gemini key */}
+        {/* Pre-flight BYOK Notice when student has not yet connected their active AI provider key */}
         <ByokSetupPrompt onOpenApiSettings={onOpenApiSettings} className="m-3 mb-0 shrink-0" />
 
         {/* Error Notification Banner */}

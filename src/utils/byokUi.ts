@@ -45,7 +45,7 @@ export function messageIndicatesApiSetup(message: string | null | undefined): bo
   ) {
     return false;
   }
-  return /api key|sign in|account settings|api configuration|byok|disconnected|gemini/i.test(
+  return /api key|sign in|account settings|api configuration|byok|disconnected|gemini|grok|openai|anthropic|mistral|groq/i.test(
     message
   );
 }

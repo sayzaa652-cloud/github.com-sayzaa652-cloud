@@ -90,12 +90,12 @@ const TEN_STEP_GUIDE = [
   {
     step: 6,
     title: 'Generate Your Key',
-    detail: 'Confirm creation so Google AI Studio issues a key starting with "AIza".',
+    detail: 'Confirm creation so Google AI Studio issues your personal Gemini API key.',
   },
   {
     step: 7,
     title: 'Copy the Key Safely',
-    detail: 'Copy only the raw key starting with AIza (never include quotes, spaces, or variable names).',
+    detail: 'Copy only the raw key value (never include quotes, spaces, or variable names).',
   },
   {
     step: 8,
@@ -845,7 +845,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                         className="mt-0.5 accent-[#722F45]"
                       />
                       <span>
-                        Parent/guardian consent confirmed for age-appropriate platform AI study tools (personal Gemini API keys remain disabled under 18).
+                        Parent/guardian consent confirmed for age-appropriate platform AI study tools (personal AI API keys remain disabled under 18).
                       </span>
                     </label>
                   )}
@@ -1002,12 +1002,12 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#8C4057] block">
               Select Eligible AI Provider (18+ Free BYOK)
             </span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
               {BYOK_PROVIDER_ORDER.map((pid) => {
                 const desc = BYOK_PROVIDER_CATALOG[pid];
                 const slot = byokStatus?.providers?.[pid];
                 const isSelected = selectedProvider === pid;
-                const isActiveProvider = byokStatus?.activeProvider === pid && slot?.connected;
+                const isActiveProvider = byokStatus?.activeProvider === pid;
                 const slotStatus = slot?.status || 'not_configured';
 
                 return (
@@ -1072,19 +1072,31 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                     {selectedProviderMeta.officialTermsSummary}
                   </p>
                 </div>
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border shrink-0 uppercase ${
-                    statusValue === 'connected'
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                      : statusValue === 'disconnected'
-                      ? 'bg-amber-50 text-amber-800 border-amber-200'
-                      : statusValue === 'invalid'
-                      ? 'bg-rose-50 text-rose-800 border-rose-200'
-                      : 'bg-[#F9ECE0] text-[#722F45] border-[#D5A3AE]'
-                  }`}
-                >
-                  {statusValue.replace('_', ' ')}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {byokStatus?.activeProvider !== selectedProvider && (
+                    <button
+                      type="button"
+                      disabled={isKeyBusy}
+                      onClick={() => void handleSetActiveProvider(selectedProvider)}
+                      className="px-2.5 py-1 rounded-full border border-[#722F45]/40 bg-[#FAF6F0] hover:bg-[#F9ECE0] text-[#722F45] text-[10px] font-bold cursor-pointer"
+                    >
+                      Set as Active Provider
+                    </button>
+                  )}
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border shrink-0 uppercase ${
+                      statusValue === 'connected'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : statusValue === 'disconnected'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : statusValue === 'invalid'
+                        ? 'bg-rose-50 text-rose-800 border-rose-200'
+                        : 'bg-[#F9ECE0] text-[#722F45] border-[#D5A3AE]'
+                    }`}
+                  >
+                    {statusValue.replace('_', ' ')}
+                  </span>
+                </div>
               </div>
 
               {activeSlot?.hasStoredKey && (
@@ -1095,7 +1107,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                         Stored Masked Key Preview ({selectedProviderMeta.shortName})
                       </span>
                       <code className="text-xs font-mono font-bold text-[#2D2226]">
-                        {activeSlot.maskedKey || `${selectedProviderMeta.keyPrefixLabel}••••••••`}
+                        {activeSlot.maskedKey || '••••••••••••'}
                       </code>
                     </div>
                     <div className="text-right text-[11px] text-[#5A454C]">
@@ -1368,7 +1380,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
               {/* Multimodal Capability Note for non-Gemini BYOK */}
               {selectedProvider !== 'google_gemini' && (
                 <p className="text-[11px] text-[#5A454C] bg-[#FAF6F0] p-2.5 rounded-lg border border-[#E8D5C4]">
-                  <strong>Note:</strong> Chat, Socratic Mentor, Aptitude Generator, Weekly Quizzes, and Textbook Study Kits run directly on your {selectedProviderMeta.shortName} key. Live Voice Coaching &amp; scanned PDF/image OCR require a connected Google Gemini BYOK key.
+                  <strong>Note:</strong> Chat, Socratic Mentor, Aptitude Generator, Weekly Quizzes, and Textbook Study Kits run directly on your {selectedProviderMeta.shortName} key{selectedProvider === 'xai_grok' || selectedProvider === 'openai' || selectedProvider === 'anthropic' ? ' (including image analysis)' : ''}. Live Voice Coaching &amp; scanned PDF OCR require a connected Google Gemini BYOK key.
                 </p>
               )}
 

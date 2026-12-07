@@ -11,11 +11,11 @@ import {
 } from './byokVault.ts';
 import {
   getStudentComplianceState,
-  StudentComplianceState,
+  type StudentComplianceState,
 } from './studentAuth.ts';
 import {
   BYOK_PROVIDER_CATALOG,
-  ByokProviderId,
+  type ByokProviderId,
 } from '../src/utils/geminiKeyValidation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -62,6 +62,21 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
       '18+ verified student accounts only. Your own Google AI Studio key is encrypted via AES-256-GCM; PathFinder never charges fees or uses shared keys.',
     defaultModel: 'gemini-4-hydrogen',
     models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-live'],
+    supportsChat: true,
+    supportsStructuredJson: true,
+  },
+  {
+    id: 'xai_grok',
+    name: BYOK_PROVIDER_CATALOG.xai_grok.name,
+    category: 'student_byok',
+    envKeyName: null,
+    minAgeAllowed: 18,
+    under18PermittedWithConsent: false,
+    under18PolicySummary: BYOK_PROVIDER_CATALOG.xai_grok.officialTermsSummary,
+    officialComplianceNote:
+      '18+ verified student accounts only for self-serve xAI Console developer API keys. PathFinder never charges fees; usage belongs strictly to your own xAI account.',
+    defaultModel: 'grok-3-mini',
+    models: ['grok-3-mini', 'grok-3', 'grok-2-latest'],
     supportsChat: true,
     supportsStructuredJson: true,
   },
@@ -537,6 +552,7 @@ export async function executeStudentByokCompletion(params: {
   expectJson?: boolean;
   preferredProvider?: ByokProviderId;
   maxTokens?: number;
+  imagePart?: { mimeType: string; data: string };
 }): Promise<{ text: string; providerId: ByokProviderId; providerName: string }> {
   const resolved = resolveStudentActiveByokCredential(
     params.studentId,
@@ -559,10 +575,18 @@ export async function executeStudentByokCompletion(params: {
         apiKey: cred,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
-      const contents = params.messages.map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
-      }));
+      const contents = params.messages.map((m, idx) => {
+        const isLastUser = idx === params.messages.length - 1 && m.role === 'user';
+        const parts: any[] = [];
+        if (isLastUser && params.imagePart) {
+          parts.push({ inlineData: params.imagePart });
+        }
+        parts.push({ text: m.content });
+        return {
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts,
+        };
+      });
       const response = await ai.models.generateContent({
         model: def.defaultModel,
         contents,
@@ -572,19 +596,52 @@ export async function executeStudentByokCompletion(params: {
         },
       });
       text = String(response?.text || '').trim();
-    } else if (providerId === 'openai' || providerId === 'groq' || providerId === 'mistral') {
+    } else if (
+      providerId === 'xai_grok' ||
+      providerId === 'openai' ||
+      providerId === 'groq' ||
+      providerId === 'mistral'
+    ) {
       const endpoint =
-        providerId === 'openai'
+        providerId === 'xai_grok'
+          ? 'https://api.x.ai/v1/chat/completions'
+          : providerId === 'openai'
           ? 'https://api.openai.com/v1/chat/completions'
           : providerId === 'groq'
           ? 'https://api.groq.com/openai/v1/chat/completions'
           : 'https://api.mistral.ai/v1/chat/completions';
 
+      const selectedModel =
+        params.imagePart && providerId === 'xai_grok' ? 'grok-2-vision-1212' : def.defaultModel;
+
+      const formattedMessages = params.messages.map((m, idx) => {
+        const isLastUser = idx === params.messages.length - 1 && m.role === 'user';
+        if (
+          isLastUser &&
+          params.imagePart &&
+          (providerId === 'xai_grok' || providerId === 'openai')
+        ) {
+          return {
+            role: m.role,
+            content: [
+              {
+                type: 'image_url',
+                image_url: {
+                  url: `data:${params.imagePart.mimeType};base64,${params.imagePart.data}`,
+                },
+              },
+              { type: 'text', text: m.content },
+            ],
+          };
+        }
+        return { role: m.role, content: m.content };
+      });
+
       const payload: Record<string, any> = {
-        model: def.defaultModel,
+        model: selectedModel,
         messages: [
           { role: 'system', content: params.systemInstruction },
-          ...params.messages.map((m) => ({ role: m.role, content: m.content })),
+          ...formattedMessages,
         ],
         temperature: 0.4,
         ...(params.maxTokens ? { max_tokens: params.maxTokens } : {}),
@@ -615,6 +672,30 @@ export async function executeStudentByokCompletion(params: {
       text = String(data?.choices?.[0]?.message?.content || '').trim();
     } else {
       // Anthropic Claude
+      const formattedMessages = params.messages.map((m, idx) => {
+        const isLastUser = idx === params.messages.length - 1 && m.role === 'user';
+        if (isLastUser && params.imagePart) {
+          return {
+            role: m.role === 'assistant' ? 'assistant' : 'user',
+            content: [
+              {
+                type: 'image',
+                source: {
+                  type: 'base64',
+                  media_type: params.imagePart.mimeType,
+                  data: params.imagePart.data,
+                },
+              },
+              { type: 'text', text: m.content },
+            ],
+          };
+        }
+        return {
+          role: m.role === 'assistant' ? 'assistant' : 'user',
+          content: m.content,
+        };
+      });
+
       const res = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
         signal: controller.signal,
@@ -627,10 +708,7 @@ export async function executeStudentByokCompletion(params: {
           model: def.defaultModel,
           max_tokens: params.maxTokens || 2400,
           system: params.systemInstruction,
-          messages: params.messages.map((m) => ({
-            role: m.role === 'assistant' ? 'assistant' : 'user',
-            content: m.content,
-          })),
+          messages: formattedMessages,
         }),
       });
       const data: any = await res.json().catch(() => ({}));
