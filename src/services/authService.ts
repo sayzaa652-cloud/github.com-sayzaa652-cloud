@@ -51,6 +51,25 @@ export interface ByokUsageMetrics {
 }
 
 import type { ByokProviderId } from '../utils/geminiKeyValidation';
+import { getSetupMessagesForLanguage } from '../../shared/indicSetupI18n';
+import type {
+  ScheduledLanguageCode,
+  ScheduledLanguageMeta,
+  SetupGuideMessages,
+} from '../../shared/indicSetupI18n';
+
+export interface SetupTranslationResult {
+  ok: boolean;
+  language: ScheduledLanguageMeta;
+  messages: SetupGuideMessages;
+  isPartialFallback: boolean;
+  translatedError?: {
+    category: string;
+    localizedTitle: string;
+    localizedGuidance: string;
+    originalTechnicalDetail: string;
+  } | null;
+}
 
 export interface ProviderByokSlotStatus {
   provider: ByokProviderId;
@@ -824,5 +843,42 @@ export const authService = {
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Network error testing providers.' };
     }
+  },
+
+  async fetchSetupTranslation(
+    languageCode: ScheduledLanguageCode,
+    errorText?: string
+  ): Promise<SetupTranslationResult> {
+    try {
+      const res = await fetch('/api/i18n/translate', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          languageCode,
+          errorText: errorText || undefined,
+        }),
+      });
+      const data = await safeJson(res);
+      if (res.ok && data?.ok && data?.messages && data?.language) {
+        return {
+          ok: true,
+          language: data.language as ScheduledLanguageMeta,
+          messages: data.messages as SetupGuideMessages,
+          isPartialFallback: Boolean(data.isPartialFallback),
+          translatedError: data.translatedError || null,
+        };
+      }
+    } catch {
+      // Fallback cleanly to bundled multilingual dictionary if server unreachable
+    }
+    const localPack = getSetupMessagesForLanguage(languageCode);
+    return {
+      ok: true,
+      language: localPack.language,
+      messages: localPack.messages,
+      isPartialFallback: localPack.isPartialFallback,
+      translatedError: null,
+    };
   },
 };

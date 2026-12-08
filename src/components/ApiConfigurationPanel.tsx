@@ -13,14 +13,13 @@ import {
   UserPlus,
   Activity,
   BookOpen,
-  ExternalLink,
   ChevronDown,
-  ChevronUp,
   Lock,
   Cpu,
   Eye,
   EyeOff,
   ShieldAlert,
+  Languages,
 } from 'lucide-react';
 import {
   authService,
@@ -36,6 +35,20 @@ import {
   ByokProviderId,
   normalizeAndValidateProviderApiKey,
 } from '../utils/geminiKeyValidation';
+import {
+  SCHEDULED_LANGUAGES,
+  getLanguageMeta,
+  getSetupMessagesForLanguage,
+  isValidScheduledLanguageCode,
+} from '../../shared/indicSetupI18n';
+import type {
+  ScheduledLanguageCode,
+  ScheduledLanguageMeta,
+  SetupGuideMessages,
+} from '../../shared/indicSetupI18n';
+import { ApiSetupGuidePanel } from './ApiSetupGuideModal';
+
+const SETUP_LANG_STORAGE_KEY = 'pf_setup_guide_lang';
 
 interface ApiConfigurationPanelProps {
   profile: StudentProfile | null;
@@ -113,10 +126,59 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
   const [showUsageDetails, setShowUsageDetails] = useState(false);
   const keyInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Multilingual setup & error localization (UI language preference only — never stores secrets)
+  const [guideLang, setGuideLang] = useState<ScheduledLanguageCode>(() => {
+    try {
+      const saved = typeof window !== 'undefined' ? window.localStorage.getItem(SETUP_LANG_STORAGE_KEY) : null;
+      return isValidScheduledLanguageCode(saved) ? saved : 'en';
+    } catch {
+      return 'en';
+    }
+  });
+  const [guideMeta, setGuideMeta] = useState<ScheduledLanguageMeta>(() => getLanguageMeta(guideLang));
+  const [guideMessages, setGuideMessages] = useState<SetupGuideMessages>(
+    () => getSetupMessagesForLanguage(guideLang).messages
+  );
+  const [isTranslating, setIsTranslating] = useState(false);
+
   const [panelFeedback, setPanelFeedback] = useState<{
     type: 'success' | 'error' | 'warning';
     text: string;
+    localizedTitle?: string;
+    localizedGuidance?: string;
   } | null>(null);
+
+  const applyGuideLanguage = async (targetCode: ScheduledLanguageCode, errorToTranslate?: string) => {
+    const safeCode: ScheduledLanguageCode = isValidScheduledLanguageCode(targetCode) ? targetCode : 'en';
+    setGuideLang(safeCode);
+    const localPack = getSetupMessagesForLanguage(safeCode);
+    setGuideMeta(localPack.language);
+    setGuideMessages(localPack.messages);
+    try {
+      window.localStorage.setItem(SETUP_LANG_STORAGE_KEY, safeCode);
+    } catch {
+      // ignore storage restrictions
+    }
+    setIsTranslating(true);
+    try {
+      const serverPack = await authService.fetchSetupTranslation(safeCode, errorToTranslate);
+      setGuideMeta(serverPack.language);
+      setGuideMessages(serverPack.messages);
+      if (errorToTranslate && serverPack.translatedError) {
+        setPanelFeedback((prev) =>
+          prev && prev.type === 'error'
+            ? {
+                ...prev,
+                localizedTitle: serverPack.translatedError?.localizedTitle,
+                localizedGuidance: serverPack.translatedError?.localizedGuidance,
+              }
+            : prev
+        );
+      }
+    } finally {
+      setIsTranslating(false);
+    }
+  };
 
   const refreshAllStatus = async () => {
     await authService.refreshSessionAndByok();
@@ -136,6 +198,9 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
       }
     });
     void refreshAllStatus();
+    if (guideLang !== 'en') {
+      void applyGuideLanguage(guideLang);
+    }
     return unsubscribe;
   }, []);
 
@@ -444,10 +509,14 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
 
     const validation = normalizeAndValidateProviderApiKey(selectedProvider, apiKeyInput);
     if (!validation.valid) {
+      const errMsg = validation.error || `Please enter a valid ${selectedProviderMeta.shortName} API key.`;
       setPanelFeedback({
         type: 'error',
-        text: validation.error || `Please enter a valid ${selectedProviderMeta.shortName} API key.`,
+        text: errMsg,
       });
+      if (guideLang !== 'en') {
+        void applyGuideLanguage(guideLang, errMsg);
+      }
       return;
     }
 
@@ -455,10 +524,14 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     try {
       const res = await authService.saveByokKey(validation.cleanKey, true, selectedProvider);
       if (!res.ok) {
+        const errMsg = res.error || `${selectedProviderMeta.shortName} could not verify this API key.`;
         setPanelFeedback({
           type: 'error',
-          text: res.error || `${selectedProviderMeta.shortName} could not verify this API key.`,
+          text: errMsg,
         });
+        if (guideLang !== 'en') {
+          void applyGuideLanguage(guideLang, errMsg);
+        }
         return;
       }
 
@@ -490,6 +563,9 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         type: res.ok ? 'success' : 'error',
         text: res.message,
       });
+      if (!res.ok && guideLang !== 'en') {
+        void applyGuideLanguage(guideLang, res.message);
+      }
     } finally {
       setIsKeyBusy(false);
     }
@@ -632,36 +708,92 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     ([, count]) => Number(count) > 0
   );
 
+  const openAndScrollToGuide = () => {
+    setShowGuide(true);
+    setTimeout(() => {
+      document.getElementById('api-setup-guide-section')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    }, 60);
+  };
+
   return (
     <section
       id="api-configuration-section"
-      className="no-print bg-[#FFF9F2] rounded-2xl border border-[#D5A3AE]/70 p-4 sm:p-7 shadow-xs space-y-6"
+      className="font-multilingual no-print bg-[#FFF9F2] rounded-2xl border border-[#D5A3AE]/70 p-4 sm:p-7 shadow-xs space-y-6"
     >
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#D5A3AE]/40">
-        <div>
-          <div className="flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-[#722F45]" />
-            <span className="text-[10px] font-bold uppercase tracking-wider text-[#8C4057]">
-              Student Account &amp; AI Configuration
-            </span>
+      {/* Header + Mobile-Friendly Language & Visual Guide Controls */}
+      <div className="space-y-3 pb-4 border-b border-[#D5A3AE]/40">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div dir={guideMeta.dir}>
+            <div dir="ltr" className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#722F45]" />
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#8C4057]">
+                Student Account &amp; AI Configuration
+              </span>
+            </div>
+            <h2 className="text-xl font-bold text-[#722F45] font-serif-accent mt-0.5">
+              {guideMessages.panelTitle}
+            </h2>
+            <p className="text-xs text-[#5A454C] mt-0.5 max-w-2xl leading-relaxed">
+              {guideMessages.panelSubtitle}
+            </p>
           </div>
-          <h2 className="text-xl font-bold text-[#722F45] font-serif-accent mt-0.5">
-            Connect Your Own AI Key (Simple Setup)
-          </h2>
-          <p className="text-xs text-[#5A454C] mt-0.5 max-w-2xl">
-            No API key is required to register, sign in, or use PathFinder&apos;s non-AI quizzes, notes, syllabi, and roadmaps. When you want live AI features, connect your own provider key once below so AI requests use only your own quota.
-          </p>
+
+          <span
+            className={`px-3 py-1 rounded-full text-xs font-bold border self-start sm:self-center shrink-0 ${headerStatusBadge.cls}`}
+          >
+            {headerStatusBadge.label}
+          </span>
         </div>
 
-        <span
-          className={`px-3 py-1 rounded-full text-xs font-bold border self-start sm:self-center shrink-0 ${headerStatusBadge.cls}`}
-        >
-          {headerStatusBadge.label}
-        </span>
+        {/* Multilingual Bar (All 22 Eighth Schedule Languages + Translate + How to Get API Key) */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-[#F9ECE0] border border-[#D5A3AE]/60">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="panel-language-select" className="text-xs font-bold text-[#722F45] inline-flex items-center gap-1.5">
+              <Languages className="w-4 h-4 shrink-0" />
+              <span>{guideMessages.languageLabel}:</span>
+            </label>
+            <select
+              id="panel-language-select"
+              value={guideLang}
+              onChange={(e) => void applyGuideLanguage(e.target.value as ScheduledLanguageCode)}
+              className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D5A3AE] bg-white text-xs font-semibold text-[#2D2226] focus:outline-none focus:ring-2 focus:ring-[#722F45] cursor-pointer max-w-[230px]"
+            >
+              {SCHEDULED_LANGUAGES.map((lang) => (
+                <option key={lang.code} value={lang.code}>
+                  {lang.nativeName} — {lang.englishName}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={isTranslating}
+              onClick={() =>
+                void applyGuideLanguage(
+                  guideLang,
+                  panelFeedback?.type === 'error' ? panelFeedback.text : undefined
+                )
+              }
+              className="min-h-[44px] sm:min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+            >
+              {isTranslating ? '...' : guideMessages.translateBtn}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => (showGuide ? setShowGuide(false) : openAndScrollToGuide())}
+            className="min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <BookOpen className="w-4 h-4 shrink-0" />
+            <span>{showGuide ? guideMessages.closeGuideBtn : guideMessages.howToGetKeyBtn}</span>
+          </button>
+        </div>
       </div>
 
-      {/* Inline Feedback */}
+      {/* Inline Feedback (Includes Localized Guidance Below Original Technical Detail) */}
       {panelFeedback && (
         <div
           role="status"
@@ -673,18 +805,31 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
               : 'bg-rose-50 border-rose-200 text-rose-900'
           }`}
         >
-          <div className="flex items-start gap-2">
+          <div className="flex items-start gap-2 min-w-0">
             {panelFeedback.type === 'success' ? (
               <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
             ) : (
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             )}
-            <span>{panelFeedback.text}</span>
+            <div className="space-y-1.5 min-w-0">
+              <span className="block break-words">{panelFeedback.text}</span>
+              {panelFeedback.localizedGuidance && (
+                <div
+                  dir={guideMeta.dir}
+                  className="p-2.5 rounded-lg bg-white/80 border border-rose-200 text-rose-950 font-normal space-y-0.5"
+                >
+                  {panelFeedback.localizedTitle && (
+                    <span className="font-bold block text-[11px]">{panelFeedback.localizedTitle}</span>
+                  )}
+                  <span className="block text-xs leading-relaxed">{panelFeedback.localizedGuidance}</span>
+                </div>
+              )}
+            </div>
           </div>
           <button
             type="button"
             onClick={() => setPanelFeedback(null)}
-            className="text-[11px] font-bold opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+            className="text-[11px] font-bold opacity-75 hover:opacity-100 cursor-pointer shrink-0 min-h-[32px]"
           >
             Dismiss
           </button>
@@ -1020,12 +1165,12 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
       {/* SECTION 1: Select AI Provider (Always visible, never hidden behind gating) */}
       <div className="space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
+          <div dir={guideMeta.dir}>
             <h3 className="text-sm font-bold text-[#722F45]">
-              1. Select AI Provider
+              {guideMessages.step1SelectProvider}
             </h3>
             <p className="text-[11px] text-[#5A454C]">
-              Choose your preferred AI provider. Providers only show as active after your own API key passes live verification.
+              {guideMessages.step1Hint}
             </p>
           </div>
           {isGuardianAuthorizedMinor && (
@@ -1195,23 +1340,22 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         {/* SECTIONS 2 & 3: Enter Your API Key & Verify & Save */}
         <div className="p-4 sm:p-5 rounded-2xl bg-white border border-[#D5A3AE]/60 space-y-4">
           <div className="flex items-start justify-between gap-2">
-            <div>
+            <div dir={guideMeta.dir}>
               <h3 className="text-sm font-bold text-[#722F45]">
-                2. Enter Your API Key ({selectedProviderMeta.shortName})
+                {guideMessages.step2EnterKey} ({selectedProviderMeta.shortName})
               </h3>
-              <p className="text-[11px] text-[#5A454C] mt-0.5 leading-snug">
+              <p dir="ltr" className="text-[11px] text-[#5A454C] mt-0.5 leading-snug">
                 {selectedProviderMeta.officialTermsSummary}
               </p>
             </div>
-            <a
-              href={selectedProviderMeta.consoleUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-2.5 py-1 rounded-lg bg-[#F9ECE0] hover:bg-[#EED8C5] text-[#722F45] text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+            <button
+              type="button"
+              onClick={openAndScrollToGuide}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#F9ECE0] hover:bg-[#EED8C5] text-[#722F45] text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
             >
-              <span>Get Key</span>
-              <ExternalLink className="w-3 h-3" />
-            </a>
+              <span>{guideMessages.howToGetKeyBtn}</span>
+              <BookOpen className="w-3.5 h-3.5" />
+            </button>
           </div>
 
           {selectedProviderAgeRestrictionReason && (
@@ -1224,11 +1368,12 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
             <div>
               <label
                 htmlFor="byok-credential-input"
+                dir={guideMeta.dir}
                 className="block text-xs font-bold text-[#2D2226] mb-1"
               >
                 {activeSlot?.hasStoredKey
-                  ? `New ${selectedProviderMeta.shortName} API Key (to replace existing key)`
-                  : `Paste Your ${selectedProviderMeta.shortName} API Key`}
+                  ? `${guideMessages.replaceKeyBtn}: ${selectedProviderMeta.shortName} API Key`
+                  : `${guideMessages.pasteKeyLabel} (${selectedProviderMeta.shortName})`}
               </label>
               <div className="relative">
                 <input
@@ -1246,16 +1391,16 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                   value={apiKeyInput}
                   onChange={(e) => setApiKeyInput(e.target.value)}
                   placeholder={selectedProviderMeta.placeholder}
-                  className="w-full pl-3.5 pr-20 py-2.5 rounded-xl border border-[#D5A3AE] bg-[#FFF9F2] text-xs font-mono text-[#2D2226] focus:outline-none focus:ring-2 focus:ring-[#722F45]"
+                  className="w-full min-h-[44px] pl-3.5 pr-24 py-2.5 rounded-xl border border-[#D5A3AE] bg-[#FFF9F2] text-xs font-mono text-[#2D2226] focus:outline-none focus:ring-2 focus:ring-[#722F45]"
                 />
                 <button
                   type="button"
                   onClick={() => setShowApiKey((v) => !v)}
                   aria-label={showApiKey ? 'Hide API Key' : 'Show API Key'}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 px-2 py-1 rounded-lg bg-[#F9ECE0] hover:bg-[#E8D5C4] text-[#722F45] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[34px] px-2.5 py-1 rounded-lg bg-[#F9ECE0] hover:bg-[#E8D5C4] text-[#722F45] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                 >
                   {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  <span>{showApiKey ? 'Hide' : 'Show'}</span>
+                  <span>{showApiKey ? guideMessages.hideKeyBtn : guideMessages.showKeyBtn}</span>
                 </button>
               </div>
 
@@ -1271,13 +1416,13 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
               )}
 
               <p className="text-[10px] text-[#6C555C] mt-1.5 leading-snug">
-                {selectedProviderMeta.freeTierAndBillingNote} Stored encrypted on the server (AES-256-GCM) and never placed in browser storage.
+                {selectedProviderMeta.freeTierAndBillingNote} {guideMessages.securityQuotaNote}
               </p>
             </div>
 
             <div className="pt-1">
-              <p className="text-[11px] font-bold text-[#722F45] mb-1.5">
-                3. Verify &amp; Save
+              <p dir={guideMeta.dir} className="text-[11px] font-bold text-[#722F45] mb-1.5">
+                {guideMessages.step3VerifySave}
               </p>
               <button
                 type="submit"
@@ -1286,18 +1431,18 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                   !apiKeyInput.trim() ||
                   Boolean(selectedProviderAgeRestrictionReason)
                 }
-                className="w-full py-2.5 px-4 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-50 text-white text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2"
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-50 text-white text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2"
               >
                 <KeyRound className="w-4 h-4" />
                 <span>
                   {isKeyBusy
-                    ? 'Verifying with Provider...'
-                    : `Verify & Save ${selectedProviderMeta.shortName} Key`}
+                    ? guideMessages.verifyingBtn
+                    : `${guideMessages.verifySaveBtn} (${selectedProviderMeta.shortName})`}
                 </span>
               </button>
               {!session.authenticated && (
-                <p className="text-[10px] text-amber-800 font-semibold mt-1.5">
-                  Sign in or create a free student account above first to save your verified key.
+                <p dir={guideMeta.dir} className="text-[10px] text-amber-800 font-semibold mt-1.5">
+                  {guideMessages.signInPrompt}
                 </p>
               )}
             </div>
@@ -1307,12 +1452,12 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         {/* SECTIONS 4 & 5: Connection Status & Change API Key */}
         <div className="p-4 sm:p-5 rounded-2xl bg-white border border-[#D5A3AE]/60 space-y-4">
           <div className="flex items-start justify-between gap-2">
-            <div>
+            <div dir={guideMeta.dir}>
               <h3 className="text-sm font-bold text-[#722F45]">
-                4. Connection Status ({selectedProviderMeta.shortName})
+                {guideMessages.step4ConnectionStatus} ({selectedProviderMeta.shortName})
               </h3>
               <p className="text-[11px] text-[#5A454C] mt-0.5">
-                Shows whether your saved key passed live provider verification and usage under your own quota.
+                {guideMessages.localEngineNote}
               </p>
             </div>
             <span
@@ -1373,25 +1518,27 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
               )}
 
               <div className="pt-2 border-t border-[#D5A3AE]/40 space-y-2">
-                <p className="text-[11px] font-bold text-[#722F45]">5. Change API Key</p>
+                <p dir={guideMeta.dir} className="text-[11px] font-bold text-[#722F45]">
+                  {guideMessages.step5ChangeKey}
+                </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={isKeyBusy}
                     onClick={handleTestConnection}
-                    className="px-3 py-1.5 rounded-lg bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-60 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-60 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isKeyBusy ? 'animate-spin' : ''}`} />
-                    <span>Test Connection</span>
+                    <span>{guideMessages.testConnectionBtn}</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={isKeyBusy}
                     onClick={startReplaceKeyFlow}
-                    className="px-3 py-1.5 rounded-lg border border-[#D5A3AE] bg-white hover:bg-[#FFF9F2] text-[#722F45] text-[11px] font-bold cursor-pointer"
+                    className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#D5A3AE] bg-white hover:bg-[#FFF9F2] text-[#722F45] text-[11px] font-bold cursor-pointer"
                   >
-                    Replace Key
+                    {guideMessages.replaceKeyBtn}
                   </button>
 
                   {isSelectedProviderVerified && byokStatus?.activeProvider !== selectedProvider && (
@@ -1399,7 +1546,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                       type="button"
                       disabled={isKeyBusy}
                       onClick={() => void handleSetActiveProvider(selectedProvider)}
-                      className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[40px] px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>Use as Active</span>
@@ -1411,20 +1558,20 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                       type="button"
                       disabled={isKeyBusy}
                       onClick={handleReconnect}
-                      className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[40px] px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <PlugZap className="w-3.5 h-3.5" />
-                      <span>Reconnect</span>
+                      <span>{guideMessages.reconnectBtn}</span>
                     </button>
                   ) : (
                     <button
                       type="button"
                       disabled={isKeyBusy}
                       onClick={handleDisconnect}
-                      className="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Unplug className="w-3.5 h-3.5" />
-                      <span>Disconnect</span>
+                      <span>{guideMessages.disconnectBtn}</span>
                     </button>
                   )}
 
@@ -1433,10 +1580,10 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                       type="button"
                       disabled={isKeyBusy}
                       onClick={() => setConfirmDeleteKey(true)}
-                      className="px-3 py-1.5 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[40px] px-3 py-1.5 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete Key</span>
+                      <span>{guideMessages.deleteKeyBtn}</span>
                     </button>
                   ) : (
                     <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-lg">
@@ -1555,64 +1702,54 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         </div>
       </div>
 
-      {/* Collapsible Step-by-Step Setup Guide */}
-      <div className="rounded-2xl bg-[#F9ECE0] border border-[#D5A3AE]/60 overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setShowGuide((v) => !v)}
-          className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#F3E2D2] transition-colors cursor-pointer"
-        >
-          <div className="flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-[#722F45] shrink-0" />
-            <div>
-              <h3 className="text-xs sm:text-sm font-bold text-[#722F45]">
-                How to Get Your {selectedProviderMeta.shortName} API Key
-              </h3>
-              <p className="text-[11px] text-[#5A454C]">
-                Quick steps to create a key inside {selectedProviderMeta.consoleName}.
-              </p>
+      {/* Complete Multilingual 11-Step Visual Setup Guide, Beginner FAQ & Error Solutions */}
+      {showGuide ? (
+        <ApiSetupGuidePanel
+          selectedProvider={selectedProvider}
+          onSelectProvider={(pid) => {
+            setSelectedProvider(pid);
+            setApiKeyInput('');
+            setShowApiKey(false);
+            setConfirmDeleteKey(false);
+            setPanelFeedback(null);
+          }}
+          languageCode={guideLang}
+          languageMeta={guideMeta}
+          messages={guideMessages}
+          onSelectLanguage={(code) => void applyGuideLanguage(code)}
+          onTriggerTranslate={(code) =>
+            void applyGuideLanguage(
+              code || guideLang,
+              panelFeedback?.type === 'error' ? panelFeedback.text : undefined
+            )
+          }
+          isTranslating={isTranslating}
+          isUnder18={isUnder18}
+          isGuardianAuthorizedMinor={isGuardianAuthorizedMinor}
+          onClose={() => setShowGuide(false)}
+        />
+      ) : (
+        <div className="rounded-2xl bg-[#F9ECE0] border border-[#D5A3AE]/60 overflow-hidden">
+          <button
+            type="button"
+            onClick={openAndScrollToGuide}
+            className="w-full min-h-[52px] px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#F3E2D2] transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5">
+              <BookOpen className="w-4 h-4 text-[#722F45] shrink-0" />
+              <div dir={guideMeta.dir}>
+                <h3 className="text-xs sm:text-sm font-bold text-[#722F45]">
+                  {guideMessages.howToGetKeyBtn} ({selectedProviderMeta.shortName}) — {guideMessages.tabTutorial}
+                </h3>
+                <p className="text-[11px] text-[#5A454C]">
+                  {guideMessages.whatIsTitle} · 22 Languages ({guideMeta.nativeName})
+                </p>
+              </div>
             </div>
-          </div>
-          {showGuide ? (
-            <ChevronUp className="w-4 h-4 text-[#722F45] shrink-0" />
-          ) : (
             <ChevronDown className="w-4 h-4 text-[#722F45] shrink-0" />
-          )}
-        </button>
-
-        {showGuide && (
-          <div className="p-5 pt-3 border-t border-[#D5A3AE]/40 space-y-3 bg-white/75">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              {selectedProviderMeta.setupSteps.map((stepText, idx) => (
-                <div
-                  key={idx}
-                  className="p-3 rounded-xl bg-white border border-[#D5A3AE]/50 flex items-start gap-2.5 text-xs"
-                >
-                  <span className="w-6 h-6 rounded-full bg-[#722F45] text-white font-bold text-[11px] flex items-center justify-center shrink-0">
-                    {idx + 1}
-                  </span>
-                  <p className="text-[11px] text-[#4A383E] leading-relaxed">{stepText}</p>
-                </div>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-[11px] text-[#5A454C]">
-              <span>
-                Keys are AES-256-GCM encrypted per studentId &amp; provider, isolated behind signed HttpOnly cookies, and never stored in browser storage.
-              </span>
-              <a
-                href={selectedProviderMeta.consoleUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3.5 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
-              >
-                <span>Open {selectedProviderMeta.consoleName}</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            </div>
-          </div>
-        )}
-      </div>
+          </button>
+        </div>
+      )}
     </section>
   );
 };

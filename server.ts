@@ -60,6 +60,7 @@ import {
 } from './server/aiProviderManager.ts';
 import { BYOK_PROVIDER_CATALOG, isValidByokProviderId } from './src/utils/geminiKeyValidation.ts';
 import { fetchYouTubePlaylistVideos, verifyYouTubeVideoById } from './server/youtubePlaylist.ts';
+import { getAvailableScheduledLanguages, translateSetupBundle } from './server/i18nTranslator.ts';
 
 dotenv.config();
 
@@ -3681,6 +3682,27 @@ app.get('/api/youtube/verify', async (req, res) => {
 
   const result = await verifyYouTubeVideoById(rawVideoId, expectedTitle);
   return res.status(result.ok ? 200 : result.error === 'Invalid YouTube video ID.' ? 400 : 200).json(result);
+});
+
+// -------------------------------------------------------------
+// MULTILINGUAL API SETUP GUIDE & ERROR TRANSLATION ENDPOINTS (22 LANGUAGES)
+// -------------------------------------------------------------
+app.get('/api/i18n/languages', (_req, res) => {
+  return res.json({
+    ok: true,
+    languages: getAvailableScheduledLanguages(),
+  });
+});
+
+app.post('/api/i18n/translate', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const languageCode = typeof body.languageCode === 'string' ? body.languageCode : 'en';
+  const rawError = typeof body.errorText === 'string' ? sanitizeSecretString(body.errorText) : '';
+  const payload = translateSetupBundle({
+    languageCode,
+    errorText: rawError,
+  });
+  return res.json(payload);
 });
 
 // Mount Vite middleware only in dev mode; serve static production bundle cleanly on Cloud Run

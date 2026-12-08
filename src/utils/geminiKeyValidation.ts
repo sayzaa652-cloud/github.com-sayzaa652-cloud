@@ -96,8 +96,8 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     shortName: 'Anthropic Claude',
     keyPrefixLabel: 'Anthropic API key',
     placeholder: 'Paste your Anthropic API key',
-    consoleName: 'Anthropic Console',
-    consoleUrl: 'https://console.anthropic.com/settings/keys',
+    consoleName: 'Claude Platform (Anthropic)',
+    consoleUrl: 'https://platform.claude.com/keys/api-keys',
     minAge: 18,
     officialTermsSummary:
       '18+ only: Anthropic Consumer and Commercial Terms strictly require users to be 18 years of age or older.',

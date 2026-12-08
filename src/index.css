@@ -45,6 +45,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.font-multilingual {
+  font-family: 'Plus Jakarta Sans', 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Telugu', 'Noto Sans Tamil', 'Noto Sans Kannada', 'Noto Sans Malayalam', 'Noto Sans Gujarati', 'Noto Sans Gurmukhi', 'Noto Sans Oriya', 'Noto Sans Arabic', 'Noto Sans Meetei Mayek', 'Noto Sans Ol Chiki', system-ui, -apple-system, sans-serif;
+  line-height: 1.65;
+}
+
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
