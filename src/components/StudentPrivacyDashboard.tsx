@@ -145,9 +145,9 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
       resolvedAgeGroup = parsedAge < 18 ? 'under_18' : 'adult_18_plus';
     }
 
-    const isMinor15To17Save =
-      resolvedAgeGroup === 'under_18' && (parsedAge === null || parsedAge >= 15);
-    const guardianByokFlag = isMinor15To17Save && guardianByokAuthInput;
+    const isMinor13To17Save =
+      resolvedAgeGroup === 'under_18' && (parsedAge === null || parsedAge >= 13);
+    const guardianByokFlag = isMinor13To17Save && guardianByokAuthInput;
 
     setSavingSettings(true);
     try {
@@ -185,7 +185,7 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
         text:
           res.student.compliance.ageGroup === 'under_18'
             ? res.student.compliance.guardianByokAuthorized
-              ? 'Privacy settings saved. Parent/guardian-managed Gemini & xAI Grok BYOK setup is authorized for ages 15–17 (with strict PII minimization active).'
+              ? 'Privacy settings saved. Parent/guardian-managed OpenAI & Mistral BYOK setup is authorized for ages 13–17 (Gemini, xAI Grok, Anthropic, and Groq remain 18+ only per provider terms).'
               : 'Privacy settings saved. Under-18 safety protections are active and personal BYOK API keys remain disabled.'
             : res.student.compliance.ageGroup === 'adult_18_plus'
             ? 'Privacy settings saved for your 18+ verified student account (eligible for optional free encrypted BYOK).'
@@ -393,9 +393,9 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
                     className="mt-0.5 accent-[#722F45]"
                   />
                   <div>
-                    <span className="font-bold text-[#722F45] block">Under 18 (Ages 15–17)</span>
+                    <span className="font-bold text-[#722F45] block">Under 18 (Ages 13–17)</span>
                     <span className="text-[11px] text-[#5A454C]">
-                      Ages 15–17 may use Gemini or xAI Grok via a parent/guardian-managed API account. Standard PathFinder access rules &amp; strict PII masking apply.
+                      Ages 13–17 may use OpenAI or Mistral AI via a parent/guardian-managed API account. Gemini, xAI Grok, Anthropic, and Groq require 18+.
                     </span>
                   </div>
                 </label>
@@ -444,7 +444,7 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
                     const n = Number.parseInt(e.target.value, 10);
                     if (Number.isFinite(n) && n >= 5 && n <= 100) {
                       setAgeGroupInput(n < 18 ? 'under_18' : 'adult_18_plus');
-                      if (n < 15) setGuardianByokAuthInput(false);
+                      if (n < 13) setGuardianByokAuthInput(false);
                     }
                   }}
                   placeholder="e.g. 16"
@@ -481,10 +481,10 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
                 {ageGroupInput === 'under_18' && (
                   (() => {
                     const parsedVal = Number.parseInt(declaredAgeInput, 10);
-                    const blockedUnder15 = Number.isFinite(parsedVal) && parsedVal < 15;
-                    return blockedUnder15 ? (
+                    const blockedUnder13 = Number.isFinite(parsedVal) && parsedVal < 13;
+                    return blockedUnder13 ? (
                       <p className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">
-                        Students under age 15 remain protected with all third-party BYOK keys disabled.
+                        Students under age 13 remain protected with all third-party BYOK keys disabled.
                       </p>
                     ) : (
                       <label className="flex items-start gap-2 cursor-pointer text-[11px] text-[#4A383E] pt-1 border-t border-[#D5A3AE]/40">
@@ -499,7 +499,7 @@ export const StudentPrivacyDashboard: React.FC<StudentPrivacyDashboardProps> = (
                           className="mt-0.5 accent-[#722F45]"
                         />
                         <span>
-                          <strong>Guardian BYOK Setup (Ages 15–17):</strong> Parent or guardian authorizes connecting a parent/guardian-managed Google Gemini or xAI Grok API key (third-party API quotas and billing belong strictly to the guardian account and are separate from PathFinder AI subscription fees).
+                          <strong>Guardian BYOK Setup (Ages 13–17):</strong> Parent or guardian authorizes connecting a parent/guardian-managed OpenAI or Mistral API key (third-party API quotas and billing belong strictly to the guardian account and are separate from PathFinder AI fees; Gemini, xAI Grok, Anthropic, and Groq remain 18+ only per provider terms).
                         </span>
                       </label>
                     );

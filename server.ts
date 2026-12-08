@@ -179,7 +179,7 @@ function sendMappedAiError(
   if (isKeyInvalid) {
     return res.status(403).json({
       error: isAgeRestricted
-        ? 'Live AI is restricted until 18+ eligibility or 15–17 parent/guardian Gemini/Grok authorization is confirmed in Account Settings. Built-in Quizzes, Notes, Syllabi, and Study Planner remain available under your PathFinder account access rules.'
+        ? 'Live AI is restricted under this provider’s age terms (18+ verified eligibility, or ages 13–17 with parent/guardian authorization for OpenAI or Mistral). Built-in Quizzes, Notes, Syllabi, and Study Planner remain available under your PathFinder account access rules.'
         : 'Your connected AI API key was rejected or lacks permission. Please verify or replace it in Account Settings -> API Configuration.',
       isApiKeyInvalid: !isAgeRestricted,
       isAgeRestricted,
@@ -1055,8 +1055,14 @@ async function generateStructuredJsonWithRetry(
       throw new Error('Empty JSON response received from model.');
     } catch (err: any) {
       lastError = err;
+      const rawStatus = Number(err?.status) || 0;
       const msg = sanitizeSecretString(err);
-      if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(msg)) {
+      if (
+        rawStatus === 401 ||
+        rawStatus === 403 ||
+        rawStatus === 429 ||
+        /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|RESOURCE_EXHAUSTED|Quota exceeded|429/i.test(msg)
+      ) {
         throw err;
       }
       console.warn(`Structured JSON model ${model} failed: ${msg}`);
@@ -3472,7 +3478,7 @@ app.get('/api/privacy/overview', (req, res) => {
       {
         category: 'Age Group & Parent/Guardian Authorization Status',
         fields: 'Declared Age (optional), Age Group (Under 18 / 18+), Guardian Consent & Guardian BYOK Authorization Flags',
-        purpose: 'Enforce age-appropriate AI provider compliance (enable 15–17 parent/guardian-managed Gemini/Grok setup or 18+ BYOK, block 18+-only providers under 18, and strip minor identifiers).',
+        purpose: 'Enforce age-appropriate AI provider compliance (enable 18+ BYOK or 13–17 parent/guardian-managed OpenAI/Mistral setup, block 18+-only providers under 18, and strip minor identifiers).',
         whereStored: 'Server student account record + browser profile',
       },
       {
@@ -3482,9 +3488,9 @@ app.get('/api/privacy/overview', (req, res) => {
         whereStored: 'Server JSON store (scoped by studentId) & local browser workspace',
       },
       {
-        category: 'Authorized AI Keys (15–17 Parent/Guardian Gemini/Grok or 18+ BYOK)',
+        category: 'Authorized AI Keys (18+ BYOK or 13–17 Parent/Guardian OpenAI/Mistral)',
         fields: 'AES-256-GCM encrypted provider key (Gemini, xAI Grok, OpenAI, Anthropic, Mistral, or Groq) + masked last-4 digits + usage counts',
-        purpose: 'Allow verified 18+ students—and ages 15–17 with parent/guardian consent & authorization for Gemini or Grok—to connect an authorized key under their own or guardian provider quota, separate from PathFinder AI subscription rules.',
+        purpose: 'Allow verified 18+ students—and ages 13–17 with parent/guardian consent & authorization for OpenAI or Mistral—to connect an authorized key under their own or guardian provider quota, separate from PathFinder AI subscription rules.',
         whereStored: 'Server encrypted vault (AES-256-GCM per studentId/provider); never placed in browser storage',
       },
     ],
@@ -3822,7 +3828,7 @@ async function startServer() {
               type: 'error',
               error: isAgeRestricted
                 ? geminiEligibility.reason ||
-                  'Live voice coaching is restricted until 18+ verification or 15–17 parent/guardian Gemini authorization is confirmed in Account Settings. Aptitude Prep and text quizzes remain active under your PathFinder account access rules.'
+                  'Live Gemini Voice coaching strictly requires verified 18+ eligibility under Google Gemini API Additional Terms (guardian consent cannot bypass this). Aptitude Prep and text quizzes remain active under your PathFinder account access rules.'
                 : `Real-time Gemini Live audio streaming requires a Google Gemini key when using the live microphone session (your active ${activeDesc.shortName} key powers AI Chat, Study Mentor, Aptitude Prep, Weekly Quizzes, and Textbook Study Kits). Connect Google Gemini or switch provider in Account Settings -> API Configuration.`,
               isApiKeyMissing: !isAgeRestricted,
               isAgeRestricted,

@@ -14,8 +14,7 @@ interface ByokSetupPromptProps {
 
 /**
  * Displays an age-appropriate pre-flight notice inside AI views when live AI is
- * pending setup, age-protected (under 18), or temporarily unavailable.
- * Never prompts under-18 students to create or submit personal Gemini API keys.
+ * pending verification, age-restricted under provider terms, or disconnected.
  */
 export const ByokSetupPrompt: React.FC<ByokSetupPromptProps> = ({
   onOpenApiSettings,
@@ -46,77 +45,87 @@ export const ByokSetupPrompt: React.FC<ByokSetupPromptProps> = ({
 
   const comp = session.student?.compliance;
   const declaredAge = comp?.declaredAge;
-  const isUnder15 = typeof declaredAge === 'number' && declaredAge < 15;
+  const isUnder13 = typeof declaredAge === 'number' && declaredAge < 13;
   const isUnder18 =
     comp?.ageGroup === 'under_18' ||
     (typeof declaredAge === 'number' && declaredAge < 18);
-  const isMinor15To17 = isUnder18 && !isUnder15;
+  const isMinor13To17 = isUnder18 && !isUnder13;
   const isGuardianAuthorizedMinor = Boolean(
-    isMinor15To17 && comp?.parentalConsentConfirmed && comp?.guardianByokAuthorized
+    isMinor13To17 && comp?.parentalConsentConfirmed && comp?.guardianByokAuthorized
   );
   const isUnverified = session.authenticated && comp?.ageGroup === 'unverified';
   const hasCompliantPlatformAi = Boolean(providerStatus?.hasAnyLiveAiReady);
   const activeIsMinorEligibleProvider =
-    byok?.activeProvider === 'google_gemini' || byok?.activeProvider === 'xai_grok';
+    byok?.activeProvider === 'openai' || byok?.activeProvider === 'mistral';
 
   if (session.authenticated && hasCompliantPlatformAi) return null;
   if (
     session.authenticated &&
     !isUnverified &&
     (!isUnder18 || (isGuardianAuthorizedMinor && activeIsMinorEligibleProvider)) &&
-    byok?.connected
+    byok?.connected &&
+    byok?.lastTestOk === true
   ) {
     return null;
   }
 
-  const activeProviderShortName =
-    byok?.providerLabel || 'selected AI provider';
+  const activeProviderShortName = byok?.providerLabel || 'selected AI provider';
 
   let title =
     byok?.activeProvider && byok.activeProvider !== 'google_gemini'
       ? `${activeProviderShortName} API Key Not Connected (${isGuardianAuthorizedMinor ? 'Guardian-Managed BYOK' : '18+ Student BYOK'})`
       : isGuardianAuthorizedMinor
-      ? 'Parent/Guardian-Managed API Key Not Connected Yet (Ages 15–17)'
-      : 'Student BYOK API Key Not Connected (18+ Eligible)';
+      ? 'Parent/Guardian-Managed API Key Not Connected Yet (Ages 13–17)'
+      : 'Connect Your Own AI API Key (Student BYOK)';
   let body = isGuardianAuthorizedMinor
-    ? 'Parent/guardian authorization is active for ages 15–17. Have your parent or guardian enter their Google Gemini or xAI Grok API key in Account Settings -> API Configuration (provider usage quotas and billing belong to their account and are separate from PathFinder AI subscription fees).'
-    : 'PathFinder AI follows standard subscription and access rules and never uses a developer personal API key. Verified 18+ students (or ages 15–17 with parent/guardian authorization for Gemini or Grok) connect their own encrypted API key in Account Settings -> API Configuration (provider API billing/quotas are separate from PathFinder fees).';
-  let buttonLabel = 'Open Account & AI Settings';
+    ? 'Parent/guardian authorization is active for ages 13–17. Have your parent or guardian verify and save an OpenAI or Mistral AI key in Account Settings -> API Configuration (provider usage quotas belong solely to their account and stay separate from PathFinder AI fees).'
+    : 'PathFinder AI never uses a shared developer API key. Verified 18+ students can connect any supported provider (Gemini, xAI Grok, OpenAI, Anthropic, Mistral, or Groq), and ages 13–17 with parent/guardian permission can use OpenAI or Mistral.';
+  let buttonLabel = 'Open AI Setup Settings';
   let minorProtectedBanner = false;
 
   if (!session.authenticated) {
-    title = 'Sign In for Isolated Student Account & BYOK AI Setup';
+    title = 'Sign In to Connect Your Own AI Provider Key';
     body =
-      'AI features require your own connected Gemini or Grok key (or eligible 18+ provider key) with isolated accounts and age compliance checks. Daily/Weekly Quizzes, Smart Notes, Syllabi, Career Explorer, and Study Planner remain available under your PathFinder account access rules.';
-  } else if (isUnder15) {
+      'Registration and login never require an API key. Sign in first, then add and verify your own API key in Account Settings so AI requests use only your own provider quota. Non-AI study tools remain available.';
+  } else if (isUnder13) {
     minorProtectedBanner = true;
-    title = 'Protected Student Mode Active (Ages Under 15)';
+    title = 'Protected Student Mode Active (Under Age 13)';
     body =
-      'Third-party developer API keys remain disabled under age 15. Daily Quizzes, Weekly Quizzes, Smart Notes, All-28-State Syllabi, Roadmaps, Career Explorer, and Study Planner remain available under your PathFinder account access rules.';
+      'Third-party developer API keys remain disabled under age 13. Quizzes, Smart Notes, Syllabi, Roadmaps, Career Explorer, and Study Planner remain fully available.';
     buttonLabel = 'View Safety & Privacy Settings';
-  } else if (isMinor15To17 && !isGuardianAuthorizedMinor) {
+  } else if (isMinor13To17 && !isGuardianAuthorizedMinor) {
     minorProtectedBanner = true;
-    title = 'Under-18 Safety Mode Active — Parent/Guardian Can Authorize Gemini or Grok';
+    title = 'Under-18 Safety Mode — Parent/Guardian Can Authorize OpenAI or Mistral (Ages 13–17)';
     body =
-      'Students aged 15–17 can use Google Gemini or xAI Grok through an API account managed by their parent or guardian (never a developer personal key). Ask a parent or guardian to review terms and authorize setup in Account Settings, or use built-in Quizzes, Notes, Syllabi, and Roadmaps under your PathFinder access rules.';
+      'Google Gemini, xAI Grok, Anthropic, and Groq require users to be 18+ under provider terms. Students aged 13–17 can use OpenAI or Mistral AI with confirmed parent/guardian consent in Account Settings, or use all built-in non-AI study tools freely.';
     buttonLabel = 'Parent / Guardian Setup & Settings';
+  } else if (isGuardianAuthorizedMinor && !activeIsMinorEligibleProvider) {
+    minorProtectedBanner = true;
+    title = `${activeProviderShortName} Requires 18+ Under Provider Terms`;
+    body =
+      'Per provider terms, Gemini, xAI Grok, Anthropic, and Groq are 18+ only. Switch your provider to OpenAI or Mistral AI in Account Settings -> API Configuration to connect your guardian-authorized key.';
+    buttonLabel = 'Switch to OpenAI or Mistral';
   } else if (isUnverified) {
     title = 'Confirm Your Age Bracket in Privacy Settings';
     body =
-      'Select Ages 15–17 (with parent/guardian) or 18+ Verified Mode in Privacy & Age Settings. Built-in Quizzes, Notes, Syllabi, Career Explorer, and Study Planner follow your standard PathFinder account access rules.';
+      'Select Ages 13–17 (with parent/guardian) or 18+ Verified Mode in Privacy & Age Settings before connecting an AI provider key. Non-AI academic tools work without age verification.';
     buttonLabel = 'Open Privacy & Age Settings';
+  } else if (byok?.status === 'untested') {
+    title = `Verify Your ${activeProviderShortName} API Key`;
+    body =
+      'Your saved API key has not passed live verification yet. Open Account Settings -> API Configuration and click Test Connection before using AI features.';
   } else if (byok?.status === 'disconnected') {
     title = `Your ${activeProviderShortName} API Key Is Disconnected`;
     body =
-      'Reconnect your saved key, switch to another connected provider, or save a new key in Account Settings -> API Configuration to resume live AI tools.';
+      'Reconnect your saved key, switch to another verified provider, or save a new key in Account Settings -> API Configuration to resume live AI tools.';
   } else if (byok?.status === 'invalid') {
     title = `Saved ${activeProviderShortName} Key Needs Attention`;
     body =
       byok.lastTestMessage ||
-      'Your saved API key could not be verified. Test or update it in Account Settings -> API Configuration.';
+      'Your saved API key failed verification or authorization. Update and verify it in Account Settings -> API Configuration.';
   } else if ((byok?.totalConnectedProviders ?? 0) > 0) {
     title = `${activeProviderShortName} Key Not Connected`;
-    body = `Your active AI provider is set to ${activeProviderShortName}, which has no key connected yet. Add your ${activeProviderShortName} key or switch back to a connected provider in Account Settings -> API Configuration.`;
+    body = `Your selected provider (${activeProviderShortName}) has no verified key yet. Verify and save a key or switch to a verified provider in Account Settings -> API Configuration.`;
   }
 
   return (

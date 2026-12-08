@@ -11,8 +11,8 @@ import {
 } from './byokVault.ts';
 import {
   getStudentComplianceState,
-  isMinor15To17Compliance,
-  isMinorUnder15Compliance,
+  isMinor13To17Compliance,
+  isMinorUnder13Compliance,
   type StudentComplianceState,
 } from './studentAuth.ts';
 import {
@@ -57,13 +57,13 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     name: BYOK_PROVIDER_CATALOG.google_gemini.name,
     category: 'student_byok',
     envKeyName: null,
-    minAgeAllowed: 15,
-    under18PermittedWithConsent: true,
+    minAgeAllowed: 18,
+    under18PermittedWithConsent: false,
     under18PolicySummary: BYOK_PROVIDER_CATALOG.google_gemini.officialTermsSummary,
     officialComplianceNote:
-      'Eligible for 18+ verified accounts AND ages 15–17 via a parent/guardian-managed Google account with confirmed guardian consent & API setup authorization. Keys are encrypted via AES-256-GCM; provider usage costs are separate from PathFinder AI subscription fees and no developer fallback keys are used.',
+      '18+ verified accounts only under Google Gemini API Additional Terms (strictly prohibits under-18 API access; guardian consent cannot bypass this). Keys are encrypted via AES-256-GCM; API usage costs are separate from PathFinder AI subscription fees.',
     defaultModel: 'gemini-4-hydrogen',
-    models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-live'],
+    models: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-3.8-live'],
     supportsChat: true,
     supportsStructuredJson: true,
   },
@@ -72,13 +72,13 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     name: BYOK_PROVIDER_CATALOG.xai_grok.name,
     category: 'student_byok',
     envKeyName: null,
-    minAgeAllowed: 15,
-    under18PermittedWithConsent: true,
+    minAgeAllowed: 18,
+    under18PermittedWithConsent: false,
     under18PolicySummary: BYOK_PROVIDER_CATALOG.xai_grok.officialTermsSummary,
     officialComplianceNote:
-      'Eligible for 18+ verified accounts AND ages 15–17 via a parent/guardian-managed xAI Console account with confirmed guardian consent & API setup authorization. Provider API usage costs belong strictly to the authorized account and remain separate from PathFinder AI subscription fees.',
-    defaultModel: 'grok-3-mini',
-    models: ['grok-3-mini', 'grok-3', 'grok-2-latest'],
+      '18+ verified accounts only under xAI Enterprise/API Console Terms (guardian consent does not apply to developer console or API agreements). API usage costs belong strictly to your xAI Console account.',
+    defaultModel: 'grok-4.7',
+    models: ['grok-4.7', 'grok-4.6', 'grok-4.5'],
     supportsChat: true,
     supportsStructuredJson: true,
   },
@@ -87,13 +87,13 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     name: BYOK_PROVIDER_CATALOG.openai.name,
     category: 'student_byok',
     envKeyName: null,
-    minAgeAllowed: 18,
-    under18PermittedWithConsent: false,
+    minAgeAllowed: 13,
+    under18PermittedWithConsent: true,
     under18PolicySummary: BYOK_PROVIDER_CATALOG.openai.officialTermsSummary,
     officialComplianceNote:
-      '18+ verified student accounts only for self-serve OpenAI developer keys. API usage costs belong strictly to your OpenAI account and remain separate from PathFinder AI subscription fees.',
-    defaultModel: 'gpt-4o-mini',
-    models: ['gpt-4o-mini', 'gpt-4o'],
+      'Eligible for 18+ verified accounts AND ages 13–17 with confirmed parent/legal guardian permission and a guardian-managed OpenAI API billing account under OpenAI Terms. Minor PII minimization is enforced automatically.',
+    defaultModel: 'gpt-5.4-mini',
+    models: ['gpt-5.4-mini', 'gpt-5-mini', 'gpt-4.1-mini'],
     supportsChat: true,
     supportsStructuredJson: true,
   },
@@ -107,8 +107,8 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     under18PolicySummary: BYOK_PROVIDER_CATALOG.anthropic.officialTermsSummary,
     officialComplianceNote:
       '18+ verified student accounts only per Anthropic Consumer & Commercial API Console Terms. Usage and billing belong strictly to your Anthropic Console account and remain separate from PathFinder AI subscription fees.',
-    defaultModel: 'claude-3-5-haiku-latest',
-    models: ['claude-3-5-haiku-latest', 'claude-3-5-sonnet-latest'],
+    defaultModel: 'claude-haiku-5-5',
+    models: ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-haiku-4-5-20251001'],
     supportsChat: true,
     supportsStructuredJson: true,
   },
@@ -117,13 +117,13 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     name: BYOK_PROVIDER_CATALOG.mistral.name,
     category: 'student_byok',
     envKeyName: null,
-    minAgeAllowed: 18,
-    under18PermittedWithConsent: false,
+    minAgeAllowed: 13,
+    under18PermittedWithConsent: true,
     under18PolicySummary: BYOK_PROVIDER_CATALOG.mistral.officialTermsSummary,
     officialComplianceNote:
-      '18+ verified student accounts only for self-serve La Plateforme API keys & billing. Usage belongs strictly to your Mistral account and remains separate from PathFinder AI subscription fees.',
+      'Eligible for 18+ verified accounts AND ages 13–17 with confirmed parent/legal guardian permission and a guardian-authorized La Plateforme account under Mistral Terms. Minor PII minimization is enforced automatically.',
     defaultModel: 'mistral-small-latest',
-    models: ['mistral-small-latest', 'mistral-medium-latest'],
+    models: ['mistral-small-latest', 'mistral-medium-latest', 'mistral-large-latest'],
     supportsChat: true,
     supportsStructuredJson: true,
   },
@@ -150,7 +150,7 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     minAgeAllowed: 5,
     under18PermittedWithConsent: true,
     under18PolicySummary:
-      'Zero external AI data transfer. Available under your PathFinder account access rules for all student age groups (ages 15–17 Class 10/Inter and 18+ Degree/MBA).',
+      'Zero external AI data transfer. Available under your PathFinder account access rules for all student age groups (under 18 School/Inter and 18+ Degree/MBA).',
     officialComplianceNote:
       'Powers Daily & Weekly Quizzes, Study Planner, Smart Notes, Syllabi across 28 Indian states, Career Explorer, Skill Gap Tracker, and Roadmaps under standard PathFinder account access rules without needing an external AI API key.',
     defaultModel: 'Local Curated Engine v1',
@@ -373,25 +373,25 @@ export function evaluateProviderForCompliance(
     return {
       permitted: false,
       reason:
-        'Age verification pending. Confirm 15–17 (with parent/guardian for Gemini or Grok) or 18+ eligibility in Privacy & Age Settings before connecting an API key.',
+        'Age verification pending. Confirm 18+ or Ages 13–17 (with parent/guardian for OpenAI or Mistral) in Privacy & Age Settings before connecting an API key.',
     };
   }
 
-  if (isMinorUnder15Compliance(compliance)) {
+  if (isMinorUnder13Compliance(compliance)) {
     return {
       permitted: false,
-      reason: `Disabled for students under age 15. Built-in quizzes, notes, syllabi, and roadmaps remain active under your PathFinder account access rules.`,
+      reason: `Disabled for students under age 13. Built-in quizzes, notes, syllabi, and roadmaps remain active under your PathFinder account access rules.`,
     };
   }
 
   if (
     compliance.ageGroup === 'under_18' ||
-    isMinor15To17Compliance(compliance)
+    isMinor13To17Compliance(compliance)
   ) {
     if (!def.under18PermittedWithConsent) {
       return {
         permitted: false,
-        reason: `Disabled for under-18 accounts (ages 15–17) under official 18+ provider terms. ${def.under18PolicySummary}`,
+        reason: `18+ only under official provider API terms (${def.under18PolicySummary}). Guardian authorization cannot bypass 18+ provider terms.`,
       };
     }
 
@@ -399,14 +399,14 @@ export function evaluateProviderForCompliance(
       return {
         permitted: false,
         reason:
-          'Ages 15–17 require parent/guardian consent and authorization to use a parent/guardian-managed Google Gemini or xAI Grok API account.',
+          'Ages 13–17 require parent/guardian consent and authorization to use a parent/guardian-managed OpenAI or Mistral API account.',
       };
     }
 
     return {
       permitted: true,
       reason:
-        'Eligible for students aged 15–17 via a parent/guardian-managed API account (provider API usage & quotas are separate from PathFinder AI subscription fees).',
+        'Eligible for students aged 13–17 via a parent/guardian-managed API account (provider API usage & quotas are separate from PathFinder AI subscription fees).',
     };
   }
 
@@ -435,8 +435,8 @@ export function getStudentProviderMatrix(studentId?: string | null): {
       };
 
   const byokStatus = studentId ? getStudentByokStatus(studentId) : null;
-  const is15To17 =
-    compliance.ageGroup === 'under_18' && !isMinorUnder15Compliance(compliance);
+  const is13To17 =
+    compliance.ageGroup === 'under_18' && !isMinorUnder13Compliance(compliance);
 
   const providers: StudentProviderMatrixItem[] = AI_PROVIDER_REGISTRY.map((def) => {
     const evalRes = evaluateProviderForCompliance(def, compliance);
@@ -451,27 +451,29 @@ export function getStudentProviderMatrix(studentId?: string | null): {
     } else {
       const slot = byokStatus?.providers?.[def.id];
       configured = Boolean(slot?.hasStoredKey);
-      ready = Boolean(evalRes.permitted && slot?.connected);
+      ready = Boolean(evalRes.permitted && slot?.connected && slot?.lastTestOk === true);
 
       if (!evalRes.permitted) {
-        if (def.under18PermittedWithConsent && is15To17) {
+        if (def.under18PermittedWithConsent && is13To17) {
           statusLabel = 'Guardian Auth Needed';
         } else {
           statusLabel =
-            compliance.ageGroup === 'under_18' ? 'Blocked (18+ Only)' : 'Age Verification Needed';
+            compliance.ageGroup === 'under_18' ? '18+ Only' : 'Age Check Needed';
         }
-      } else if (slot?.status === 'connected') {
-        if (is15To17) {
+      } else if (ready) {
+        if (is13To17) {
           statusLabel =
             byokStatus?.activeProvider === def.id
-              ? 'Active (Guardian Key)'
-              : 'Connected (Guardian Key)';
+              ? 'Active & Verified (Guardian Key)'
+              : 'Verified (Guardian Key)';
         } else {
           statusLabel =
             byokStatus?.activeProvider === def.id
-              ? 'Active (Your Personal Key)'
-              : 'Connected (Your Personal Key)';
+              ? 'Active & Verified'
+              : 'Verified Ready';
         }
+      } else if (slot?.status === 'untested') {
+        statusLabel = 'Saved (Not Tested)';
       } else if (slot?.status === 'disconnected') {
         statusLabel = 'Disconnected';
       } else if (slot?.status === 'invalid') {
@@ -541,9 +543,9 @@ export async function testPlatformProviderConnection(providerId: AiProviderId): 
 
   return {
     providerId,
-    ok: true,
-    statusCode: 200,
-    message: `${def.name} operates exclusively via Student BYOK (never shared centralized developer keys). Eligible students (or ages 15–17 via parent/guardian authorization for Gemini/Grok) connect and test keys independently inside Account Settings under standard PathFinder subscription rules.`,
+    ok: false,
+    statusCode: 412,
+    message: `${def.name} operates exclusively via isolated Student BYOK (never shared developer keys). Live connection testing runs against each eligible student's own encrypted key inside Account Settings -> API Configuration (${def.under18PolicySummary}).`,
   };
 }
 
@@ -581,7 +583,7 @@ function stripMarkdownJsonFences(raw: string): string {
 /**
  * Centralized BYOK Provider Adapter:
  * Executes AI completions strictly using the authenticated 18+ student's or
- * 15–17 guardian-authorized encrypted API key for their selected active provider.
+ * 13–17 guardian-authorized (OpenAI/Mistral) encrypted API key for their selected active provider.
  * NEVER uses centralized/developer server environment keys.
  */
 export async function executeStudentByokCompletion(params: {
@@ -607,6 +609,12 @@ export async function executeStudentByokCompletion(params: {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30000);
 
+  const candidateModels = (() => {
+    const slotModels = getStudentByokStatus(params.studentId, providerId)?.providers?.[providerId]?.supportedModelsChecked || [];
+    const merged = Array.from(new Set([...def.models.filter((m) => m !== 'gemini-3.8-live'), ...slotModels]));
+    return merged.length > 0 ? merged : [def.defaultModel];
+  })();
+
   try {
     let text = '';
 
@@ -627,15 +635,28 @@ export async function executeStudentByokCompletion(params: {
           parts,
         };
       });
-      const response = await ai.models.generateContent({
-        model: def.defaultModel,
-        contents,
-        config: {
-          systemInstruction: params.systemInstruction,
-          ...(params.expectJson ? { responseMimeType: 'application/json' } : {}),
-        },
-      });
-      text = String(response?.text || '').trim();
+      let lastModelErr: any = null;
+      for (const modelName of candidateModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents,
+            config: {
+              systemInstruction: params.systemInstruction,
+              ...(params.expectJson ? { responseMimeType: 'application/json' } : {}),
+            },
+          });
+          text = String(response?.text || '').trim();
+          if (text) break;
+        } catch (err: any) {
+          lastModelErr = err;
+          const status = Number(err?.status) || 0;
+          const msg = sanitizeSecretString(err?.message || err, cred);
+          const isModelNotFound = status === 404 || /not_found|not found|not supported for generateContent/i.test(msg);
+          if (!isModelNotFound) throw err;
+        }
+      }
+      if (!text && lastModelErr) throw lastModelErr;
     } else if (
       providerId === 'xai_grok' ||
       providerId === 'openai' ||
@@ -650,9 +671,6 @@ export async function executeStudentByokCompletion(params: {
           : providerId === 'groq'
           ? 'https://api.groq.com/openai/v1/chat/completions'
           : 'https://api.mistral.ai/v1/chat/completions';
-
-      const selectedModel =
-        params.imagePart && providerId === 'xai_grok' ? 'grok-2-vision-1212' : def.defaultModel;
 
       const formattedMessages = params.messages.map((m, idx) => {
         const isLastUser = idx === params.messages.length - 1 && m.role === 'user';
@@ -677,39 +695,50 @@ export async function executeStudentByokCompletion(params: {
         return { role: m.role, content: m.content };
       });
 
-      const payload: Record<string, any> = {
-        model: selectedModel,
-        messages: [
-          { role: 'system', content: params.systemInstruction },
-          ...formattedMessages,
-        ],
-        temperature: 0.4,
-        ...(params.maxTokens ? { max_tokens: params.maxTokens } : {}),
-      };
-      if (params.expectJson) {
-        payload.response_format = { type: 'json_object' };
-      }
+      let lastHttpErr: any = null;
+      for (const selectedModel of candidateModels) {
+        const payload: Record<string, any> = {
+          model: selectedModel,
+          messages: [
+            { role: 'system', content: params.systemInstruction },
+            ...formattedMessages,
+          ],
+          temperature: 0.4,
+          ...(params.maxTokens
+            ? providerId === 'openai'
+              ? { max_completion_tokens: params.maxTokens }
+              : { max_tokens: params.maxTokens }
+            : {}),
+        };
+        if (params.expectJson) {
+          payload.response_format = { type: 'json_object' };
+        }
 
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${cred}`,
-        },
-        body: JSON.stringify(payload),
-      });
-      const data: any = await res.json().catch(() => ({}));
-      if (!res.ok) {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${cred}`,
+          },
+          body: JSON.stringify(payload),
+        });
+        const data: any = await res.json().catch(() => ({}));
+        if (res.ok) {
+          text = String(data?.choices?.[0]?.message?.content || '').trim();
+          if (text) break;
+        }
         const msg = sanitizeSecretString(
           data?.error?.message || data?.message || `HTTP ${res.status}`,
           cred
         );
         const err: any = new Error(msg);
         err.status = res.status;
-        throw err;
+        lastHttpErr = err;
+        const isModelNotFound = res.status === 404 || /model_not_found|does not exist|not found/i.test(msg);
+        if (!isModelNotFound) throw err;
       }
-      text = String(data?.choices?.[0]?.message?.content || '').trim();
+      if (!text && lastHttpErr) throw lastHttpErr;
     } else {
       // Anthropic Claude
       const formattedMessages = params.messages.map((m, idx) => {
@@ -736,33 +765,40 @@ export async function executeStudentByokCompletion(params: {
         };
       });
 
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': cred,
-          'anthropic-version': '2023-06-01',
-        },
-        body: JSON.stringify({
-          model: def.defaultModel,
-          max_tokens: params.maxTokens || 2400,
-          system: params.systemInstruction,
-          messages: formattedMessages,
-        }),
-      });
-      const data: any = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      let lastAnthErr: any = null;
+      for (const anthModel of candidateModels) {
+        const res = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': cred,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model: anthModel,
+            max_tokens: params.maxTokens || 2400,
+            system: params.systemInstruction,
+            messages: formattedMessages,
+          }),
+        });
+        const data: any = await res.json().catch(() => ({}));
+        if (res.ok) {
+          const parts = Array.isArray(data?.content) ? data.content : [];
+          text = parts.map((p: any) => p?.text || '').join('\n').trim();
+          if (text) break;
+        }
         const msg = sanitizeSecretString(
           data?.error?.message || data?.message || `HTTP ${res.status}`,
           cred
         );
         const err: any = new Error(msg);
         err.status = res.status;
-        throw err;
+        lastAnthErr = err;
+        const isModelNotFound = res.status === 404 || /not_found_error|model/i.test(msg);
+        if (!isModelNotFound) throw err;
       }
-      const parts = Array.isArray(data?.content) ? data.content : [];
-      text = parts.map((p: any) => p?.text || '').join('\n').trim();
+      if (!text && lastAnthErr) throw lastAnthErr;
     }
 
     if (!text) {
@@ -839,11 +875,8 @@ export function getAdminAiHealthReport() {
     if (def.id === 'local_academic_engine') {
       effectiveStatus = 'always_active';
     } else {
-      const slotCount = byokSummary.byProviderCounts[def.id] || 0;
-      if (slotCount === 0 && metrics.totalCalls === 0) {
+      if (metrics.totalCalls === 0 || metrics.lastHealthyAt === null) {
         effectiveStatus = 'not_configured';
-      } else if (metrics.status === 'not_configured' && slotCount > 0) {
-        effectiveStatus = 'connected';
       }
     }
 

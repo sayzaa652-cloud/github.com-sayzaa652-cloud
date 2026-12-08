@@ -5,8 +5,8 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import {
   getStudentComplianceState,
-  isMinor15To17Compliance,
-  isMinorUnder15Compliance,
+  isMinor13To17Compliance,
+  isMinorUnder13Compliance,
   sanitizeAccountStudentId,
 } from './studentAuth.ts';
 import {
@@ -26,7 +26,12 @@ const DATA_DIR = process.env.DATA_DIR
 const VAULT_FILE = path.join(DATA_DIR, 'byok_vault.json');
 const MASTER_KEY_FILE = path.join(DATA_DIR, '.byok_master.key');
 
-export type ByokConnectionStatus = 'not_configured' | 'connected' | 'disconnected' | 'invalid';
+export type ByokConnectionStatus =
+  | 'not_configured'
+  | 'untested'
+  | 'connected'
+  | 'disconnected'
+  | 'invalid';
 
 export interface SanitizedByokErrorEntry {
   timestamp: string;
@@ -420,9 +425,12 @@ function formatMaskedKey(prefix: string, last4: string): string {
   return `${safePrefix}••••••••••••${last4 || '****'}`;
 }
 
+// Strictly respect each provider's actual API age terms without bypassing 18+ restrictions:
+// Google Gemini API, xAI Grok API, Anthropic Claude, and GroqCloud strictly require 18+.
+// OpenAI Terms of Use and Mistral Terms of Service allow ages 13-17 with parent/guardian permission.
 export const GUARDIAN_MANAGED_MINOR_PROVIDERS: ReadonlySet<ByokProviderId> = new Set([
-  'google_gemini',
-  'xai_grok',
+  'openai',
+  'mistral',
 ]);
 
 export function checkProviderByokAgeEligibility(
@@ -438,7 +446,7 @@ export function checkProviderByokAgeEligibility(
   if (!cleanId) {
     return {
       allowed: false,
-      reason: 'Sign in with a verified student account before using a personal or parent-managed API key.',
+      reason: 'Sign in with a student account before saving or using an API key.',
     };
   }
 
@@ -448,25 +456,25 @@ export function checkProviderByokAgeEligibility(
   if (compliance.ageGroup === 'unverified') {
     return {
       allowed: false,
-      reason: `Verify your age bracket (15–17 with parent/guardian authorization for Gemini or Grok, or 18+ adult eligibility) in Account Settings or Privacy & Age Settings before connecting a ${desc.shortName} API key.`,
+      reason: `Confirm your age bracket (18+ or Ages 13–17 with parent/guardian for OpenAI or Mistral) in Account Settings or Privacy Settings before connecting a ${desc.shortName} API key.`,
     };
   }
 
-  if (isMinorUnder15Compliance(compliance)) {
+  if (isMinorUnder13Compliance(compliance)) {
     return {
       allowed: false,
-      reason: `${desc.name} BYOK API keys are disabled for students under age 15. Built-in quizzes, syllabi, roadmaps, and study tools remain available under your standard PathFinder account access rules without an AI API key.`,
+      reason: `${desc.name} BYOK API keys are disabled for students under age 13. Built-in quizzes, syllabi, roadmaps, and study tools remain available under your PathFinder account access rules without an AI API key.`,
     };
   }
 
   if (
     compliance.ageGroup === 'under_18' ||
-    isMinor15To17Compliance(compliance)
+    isMinor13To17Compliance(compliance)
   ) {
     if (!GUARDIAN_MANAGED_MINOR_PROVIDERS.has(providerId)) {
       return {
         allowed: false,
-        reason: `${desc.name} developer API accounts require 18+ adult contractual capacity (${desc.officialTermsSummary}). Students aged 15–17 can connect Google Gemini or xAI Grok through an API account managed by their parent or guardian, or use built-in non-AI tools under standard PathFinder access rules.`,
+        reason: `${desc.name} strictly requires users to be 18 years or older (${desc.officialTermsSummary}). Parent/guardian authorization cannot bypass 18+ provider terms. Students aged 13–17 can use OpenAI or Mistral AI with confirmed parent/guardian authorization, or use built-in non-AI tools anytime.`,
       };
     }
 
@@ -474,7 +482,7 @@ export function checkProviderByokAgeEligibility(
       return {
         allowed: false,
         needsGuardianAuth: true,
-        reason: `Students aged 15–17 can connect ${desc.shortName} using an API key owned and managed by their parent or guardian. Have a parent/guardian review provider terms and confirm consent & API setup authorization in Account Settings -> API Configuration or Privacy & Age Settings.`,
+        reason: `Students aged 13–17 can connect ${desc.shortName} using a parent/guardian-managed API account. Have a parent or guardian review provider terms and confirm authorization in Account Settings -> API Configuration or Privacy Settings.`,
       };
     }
 
@@ -487,7 +495,7 @@ export function checkProviderByokAgeEligibility(
   if (compliance.ageGroup !== 'adult_18_plus') {
     return {
       allowed: false,
-      reason: `Verify 18+ adult eligibility (or 15–17 parent/guardian authorization for Gemini/Grok) in Privacy & Age Settings before connecting a ${desc.shortName} API key.`,
+      reason: `Verify 18+ eligibility (or 13–17 parent/guardian authorization for OpenAI/Mistral) in Privacy Settings before connecting a ${desc.shortName} API key.`,
     };
   }
 
@@ -553,7 +561,7 @@ export async function testGeminiKeyConnection(candidateKey: string): Promise<Key
     },
   });
 
-  const probeModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+  const probeModels = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
   const workingModels: string[] = [];
   let lastErr: any = null;
 
@@ -612,7 +620,7 @@ export async function testGeminiKeyConnection(candidateKey: string): Promise<Key
     return {
       ok: true,
       statusCode: 200,
-      message: `Connection verified with Google Gemini using your personal API key (${workingModels[0]}).`,
+      message: `Connection verified with Google Gemini using your own API key (${workingModels[0]}).`,
       supportedModelsChecked: workingModels,
     };
   }
@@ -634,7 +642,7 @@ export async function testGeminiKeyConnection(candidateKey: string): Promise<Key
     return {
       ok: true,
       statusCode: 200,
-      message: 'Connection verified with Google Gemini using your personal API key.',
+      message: 'Connection verified with Google Gemini using your own API key.',
       supportedModelsChecked: collectedModels.length > 0 ? collectedModels : ['gemini-4-hydrogen'],
     };
   } catch (fallbackErr: any) {
@@ -703,12 +711,12 @@ export async function testProviderKeyLive(
           ? data.data
               .map((m: any) => (typeof m?.id === 'string' ? m.id : ''))
               .filter(Boolean)
-              .slice(0, 6)
+              .slice(0, 8)
           : [];
         return {
           ok: true,
           statusCode: 200,
-          message: `Connection verified with ${desc.shortName} using your personal API key.`,
+          message: `Connection verified with ${desc.shortName} using your own API key.`,
           supportedModelsChecked: listedModels,
         };
       }
@@ -732,48 +740,105 @@ export async function testProviderKeyLive(
       };
     }
 
-    // Anthropic: tiny ping via /v1/messages (requires valid x-api-key)
-    const anthRes = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
+    // Anthropic: First validate key & list active Claude models via GET /v1/models (avoids burning completion credits & avoids retired model IDs)
+    const modelsRes = await fetch('https://api.anthropic.com/v1/models', {
+      method: 'GET',
       signal: controller.signal,
       headers: {
-        'Content-Type': 'application/json',
         'x-api-key': candidateKey,
         'anthropic-version': '2023-06-01',
       },
-      body: JSON.stringify({
-        model: 'claude-3-5-haiku-latest',
-        max_tokens: 5,
-        messages: [{ role: 'user', content: 'Ping' }],
-      }),
     });
-
-    const anthData: any = await anthRes.json().catch(() => ({}));
-    if (anthRes.ok) {
+    const modelsData: any = await modelsRes.json().catch(() => ({}));
+    if (modelsRes.ok) {
+      const listedModels = Array.isArray(modelsData?.data)
+        ? modelsData.data
+            .map((m: any) => (typeof m?.id === 'string' ? m.id : ''))
+            .filter(Boolean)
+            .slice(0, 8)
+        : [];
       return {
         ok: true,
         statusCode: 200,
-        message: 'Connection verified with Anthropic Claude using your personal API key.',
-        supportedModelsChecked: ['claude-3-5-haiku-latest', 'claude-3-5-sonnet-latest'],
+        message: 'Connection verified with Anthropic Claude using your own API key.',
+        supportedModelsChecked:
+          listedModels.length > 0 ? listedModels : ['claude-haiku-5-5', 'claude-sonnet-5-5'],
       };
     }
 
-    const actualAnthErr = extractUpstreamApiErrorMessage(
-      anthData?.error?.message || anthData?.message || anthRes.statusText,
-      `Anthropic rejected the request (${anthRes.status}).`,
+    const modelsErr = extractUpstreamApiErrorMessage(
+      modelsData?.error?.message || modelsData?.message || modelsRes.statusText,
+      `Anthropic rejected the request (${modelsRes.status}).`,
       candidateKey
     );
+    const modelsAuthInvalid =
+      modelsRes.status === 401 ||
+      modelsRes.status === 403 ||
+      /invalid x-api-key|authentication_error/i.test(modelsErr);
+    const modelsQuotaExceeded =
+      modelsRes.status === 429 || /credit balance|rate_limit|quota|billing/i.test(modelsErr);
+
+    if (modelsAuthInvalid || modelsQuotaExceeded) {
+      return {
+        ok: false,
+        statusCode: modelsAuthInvalid ? modelsRes.status : 429,
+        message: `Anthropic API response (HTTP ${modelsRes.status}): ${modelsErr}`,
+        supportedModelsChecked: [],
+        isInvalidKey: modelsAuthInvalid,
+        isQuotaExceeded: modelsQuotaExceeded,
+      };
+    }
+
+    // Fallback check against /v1/messages with current supported Anthropic models if /v1/models was unavailable
+    const anthProbeModels = ['claude-haiku-5-5', 'claude-haiku-4-5-20251001'];
+    let anthResStatus = modelsRes.status || 502;
+    let actualAnthErr = modelsErr;
+    for (const anthModel of anthProbeModels) {
+      const anthRes = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': candidateKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: anthModel,
+          max_tokens: 5,
+          messages: [{ role: 'user', content: 'Ping' }],
+        }),
+      });
+      const anthData: any = await anthRes.json().catch(() => ({}));
+      if (anthRes.ok) {
+        return {
+          ok: true,
+          statusCode: 200,
+          message: `Connection verified with Anthropic Claude using your own API key (${anthModel}).`,
+          supportedModelsChecked: [anthModel],
+        };
+      }
+      anthResStatus = anthRes.status;
+      actualAnthErr = extractUpstreamApiErrorMessage(
+        anthData?.error?.message || anthData?.message || anthRes.statusText,
+        `Anthropic rejected the request (${anthRes.status}).`,
+        candidateKey
+      );
+      if (anthRes.status === 401 || anthRes.status === 403 || anthRes.status === 429) {
+        break;
+      }
+    }
+
     const isInvalidKey =
-      anthRes.status === 401 ||
-      anthRes.status === 403 ||
+      anthResStatus === 401 ||
+      anthResStatus === 403 ||
       /invalid x-api-key|authentication_error/i.test(actualAnthErr);
     const isQuotaExceeded =
-      anthRes.status === 429 || /credit balance|rate_limit|quota|billing/i.test(actualAnthErr);
+      anthResStatus === 429 || /credit balance|rate_limit|quota|billing/i.test(actualAnthErr);
 
     return {
       ok: false,
-      statusCode: isInvalidKey ? anthRes.status : isQuotaExceeded ? 429 : anthRes.status || 502,
-      message: `Anthropic API response (HTTP ${anthRes.status}): ${actualAnthErr}`,
+      statusCode: isInvalidKey ? anthResStatus : isQuotaExceeded ? 429 : anthResStatus || 502,
+      message: `Anthropic API response (HTTP ${anthResStatus}): ${actualAnthErr}`,
       supportedModelsChecked: [],
       isInvalidKey,
       isQuotaExceeded,
@@ -824,20 +889,21 @@ function buildSlotStatus(
   const effectiveStatus: ByokConnectionStatus = !ageEligibility.allowed
     ? 'disconnected'
     : record.status;
+  const isVerifiedConnected = effectiveStatus === 'connected' && record.lastTestOk === true;
 
   return {
     provider: providerId,
     providerLabel: desc.name,
-    connected: effectiveStatus === 'connected',
+    connected: isVerifiedConnected,
     hasStoredKey: true,
-    status: effectiveStatus,
+    status: effectiveStatus === 'connected' && !isVerifiedConnected ? 'untested' : effectiveStatus,
     maskedKey: formatMaskedKey(record.keyPrefix, record.keyLast4),
     configuredAt: record.configuredAt,
     updatedAt: record.updatedAt,
     lastTestedAt: record.lastTestedAt,
     lastTestOk: record.lastTestOk,
     lastTestMessage: !ageEligibility.allowed
-      ? ageEligibility.reason || 'Disabled pending verified 18+ adult eligibility.'
+      ? ageEligibility.reason || 'Disabled under provider age terms.'
       : record.lastTestMessage,
     supportedModelsChecked: record.supportedModelsChecked || [],
     usage: record.usage || createDefaultUsage(),
@@ -881,7 +947,7 @@ export function getStudentByokStatus(
     providers,
     totalConnectedProviders,
     pathfinderCostNote:
-      'Third-party AI API usage costs and quotas belong strictly to the connected student (18+) or parent/guardian (ages 15–17) provider account and are separate from PathFinder AI subscription fees. All students follow standard PathFinder AI subscription and access rules; no developer fallback API key is ever used.',
+      'Third-party AI API usage costs and quotas belong strictly to the connected student (18+) or parent/guardian (ages 13–17 for OpenAI/Mistral) provider account and are separate from PathFinder AI subscription fees. All students follow standard PathFinder AI subscription and access rules; no developer fallback API key is ever used.',
   };
 }
 
@@ -923,8 +989,9 @@ export async function saveStudentByokKey(params: {
   const plainKey = formatCheck.cleanKey;
   let lastTestedAt: string | null = null;
   let lastTestOk: boolean | null = null;
-  let lastTestMessage = 'Key saved and encrypted.';
+  let lastTestMessage = 'Key encrypted and saved. Run Verify & Test Connection before marking active.';
   let supportedModelsChecked: string[] = [];
+  let savedStatus: Exclude<ByokConnectionStatus, 'not_configured'> = 'untested';
   let testWarning: string | undefined;
 
   if (params.verifyConnection !== false) {
@@ -934,17 +1001,16 @@ export async function saveStudentByokKey(params: {
     lastTestMessage = check.message;
     supportedModelsChecked = check.supportedModelsChecked;
 
-    if (check.isInvalidKey) {
+    if (!check.ok) {
+      const normalizedStatus =
+        check.statusCode === 401 || check.statusCode === 403 ? 400 : check.statusCode || 400;
       return {
         ok: false,
-        statusCode: 400,
+        statusCode: normalizedStatus,
         error: check.message,
       };
     }
-
-    if (!check.ok) {
-      testWarning = check.message;
-    }
+    savedStatus = 'connected';
   }
 
   const encryptedPayload = encryptStudentApiKey(cleanId, providerId, plainKey);
@@ -968,7 +1034,7 @@ export async function saveStudentByokKey(params: {
   existingBucket.records[providerId] = {
     studentId: cleanId,
     provider: providerId,
-    status: 'connected',
+    status: savedStatus,
     encryptedKey: encryptedPayload.encryptedKey,
     iv: encryptedPayload.iv,
     authTag: encryptedPayload.authTag,
@@ -1079,9 +1145,16 @@ export async function testStoredStudentByokKey(
 
   writeAllVaultBuckets(buckets);
 
+  const normalizedStatus =
+    check.ok
+      ? 200
+      : check.statusCode === 401 || check.statusCode === 403
+      ? 400
+      : check.statusCode || 400;
+
   return {
     ok: check.ok,
-    statusCode: check.statusCode,
+    statusCode: normalizedStatus,
     message: check.message,
     byokStatus: getStudentByokStatus(cleanId, providerId),
   };
@@ -1142,12 +1215,15 @@ export function setStudentByokConnectionState(
         statusCode: 403,
         error:
           ageEligibility.reason ||
-          `Personal ${desc.shortName} keys cannot be reconnected for under-18 or unverified accounts.`,
+          `Personal ${desc.shortName} keys cannot be reconnected under this account's age compliance rules.`,
       };
     }
-    existing.status = 'connected';
+    const wasPreviouslyVerified = existing.lastTestOk === true;
+    existing.status = wasPreviouslyVerified ? 'connected' : 'untested';
     existing.updatedAt = new Date().toISOString();
-    existing.lastTestMessage = `${desc.shortName} API key reconnected. Click Test Connection to confirm status.`;
+    existing.lastTestMessage = wasPreviouslyVerified
+      ? `${desc.shortName} API key reconnected. Click Test Connection anytime to confirm status.`
+      : `${desc.shortName} key re-enabled but not verified yet. Click Test Connection to verify it before marking active.`;
     bucket.activeProvider = providerId;
   }
 
@@ -1316,8 +1392,10 @@ export function recordStudentByokUsage(params: {
 
   if (params.ok) {
     usage.successfulRequests += 1;
-    if (record.status === 'invalid') {
-      record.status = 'connected';
+    record.status = 'connected';
+    record.lastTestOk = true;
+    if (!record.lastTestedAt) {
+      record.lastTestedAt = usage.lastRequestAt;
     }
   } else {
     usage.failedRequests += 1;
@@ -1517,7 +1595,7 @@ export function getAggregatedByokSummaryForAdmin() {
       if (!rec) continue;
       hasAnySlot = true;
       byProviderCounts[pid] += 1;
-      if (rec.status === 'connected') hasConnected = true;
+      if (rec.status === 'connected' && rec.lastTestOk === true) hasConnected = true;
       else if (rec.status === 'invalid') hasInvalid = true;
 
       const u = rec.usage || createDefaultUsage();

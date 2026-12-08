@@ -1,4 +1,9 @@
-export type ByokConnectionStatus = 'not_configured' | 'connected' | 'disconnected' | 'invalid';
+export type ByokConnectionStatus =
+  | 'not_configured'
+  | 'untested'
+  | 'connected'
+  | 'disconnected'
+  | 'invalid';
 export type StudentAgeGroup = 'under_18' | 'adult_18_plus' | 'unverified';
 
 export interface StudentPrivacySettings {

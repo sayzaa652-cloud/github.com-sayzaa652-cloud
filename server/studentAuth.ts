@@ -33,8 +33,19 @@ export interface StudentComplianceState {
   privacySettings: StudentPrivacySettings;
 }
 
+export function isMinorUnder13Compliance(compliance: StudentComplianceState): boolean {
+  return typeof compliance.declaredAge === 'number' && compliance.declaredAge < 13;
+}
+
 export function isMinorUnder15Compliance(compliance: StudentComplianceState): boolean {
   return typeof compliance.declaredAge === 'number' && compliance.declaredAge < 15;
+}
+
+export function isMinor13To17Compliance(compliance: StudentComplianceState): boolean {
+  if (typeof compliance.declaredAge === 'number') {
+    return compliance.declaredAge >= 13 && compliance.declaredAge < 18;
+  }
+  return compliance.ageGroup === 'under_18';
 }
 
 export function isMinor15To17Compliance(compliance: StudentComplianceState): boolean {
@@ -236,7 +247,7 @@ export function normalizeComplianceState(raw?: Partial<StudentComplianceState> |
   }
 
   const isEligibleForGuardianByokFlag =
-    ageGroup === 'under_18' && (age === undefined || (age >= 15 && age < 18));
+    ageGroup === 'under_18' && (age === undefined || (age >= 13 && age < 18));
   const rawParentalConsent = Boolean(raw?.parentalConsentConfirmed);
   const rawGuardianByok = Boolean(raw?.guardianByokAuthorized);
   const parentalConsentConfirmed = rawParentalConsent || (isEligibleForGuardianByokFlag && rawGuardianByok);

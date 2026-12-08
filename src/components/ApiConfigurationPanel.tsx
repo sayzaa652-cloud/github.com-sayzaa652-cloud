@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   KeyRound,
   ShieldCheck,
@@ -17,7 +17,6 @@ import {
   ChevronDown,
   ChevronUp,
   Lock,
-  Info,
   Cpu,
   Eye,
   EyeOff,
@@ -28,7 +27,6 @@ import {
   AuthSessionState,
   PublicByokStatusPayload,
   StudentAgeGroup,
-  StudentProviderStatusResponse,
 } from '../services/authService';
 import { storageService } from '../services/storageService';
 import { StudentProfile } from '../types';
@@ -61,58 +59,7 @@ const FEATURE_LABELS: Record<string, string> = {
   degree_study_kit: 'Degree Textbook Study Kit',
 };
 
-const TEN_STEP_GUIDE = [
-  {
-    step: 1,
-    title: 'Open Google AI Studio (18+ Account / Parent Account)',
-    detail: 'Go to aistudio.google.com in your browser. Students aged 15–17 must use an account owned and managed by a parent or guardian.',
-  },
-  {
-    step: 2,
-    title: 'Sign in with your Google Account',
-    detail: 'Use your personal Google account where you want your API quota tracked.',
-  },
-  {
-    step: 3,
-    title: 'Open Get API key / API Keys',
-    detail: 'Select "Get API key" (or "API Keys") from the left menu in Google AI Studio.',
-  },
-  {
-    step: 4,
-    title: 'Click Create API key',
-    detail: 'Start generating a new Gemini key for PathFinder.',
-  },
-  {
-    step: 5,
-    title: 'Choose or Create a Google Cloud Project',
-    detail: 'Select an existing Google Cloud project or create a new project when prompted.',
-  },
-  {
-    step: 6,
-    title: 'Generate Your Key',
-    detail: 'Confirm creation so Google AI Studio issues your personal Gemini API key.',
-  },
-  {
-    step: 7,
-    title: 'Copy the Key Safely',
-    detail: 'Copy only the raw key value (never include quotes, spaces, or variable names).',
-  },
-  {
-    step: 8,
-    title: 'Open PathFinder Account Settings',
-    detail: 'Go to Profile & Settings -> Account Settings -> API Configuration (this panel).',
-  },
-  {
-    step: 9,
-    title: 'Paste and Save Your Key',
-    detail: 'Paste your key into the Personal Gemini API Key field above and click Save & Verify Key.',
-  },
-  {
-    step: 10,
-    title: 'Verify with Test Connection',
-    detail: 'Use "Test Connection" anytime to confirm your key status, quota, and supported models.',
-  },
-];
+const MINOR_GUARDIAN_ELIGIBLE_PROVIDERS = new Set<ByokProviderId>(['openai', 'mistral']);
 
 export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
   profile,
@@ -126,9 +73,8 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
   const [byokStatus, setByokStatus] = useState<PublicByokStatusPayload | null>(() =>
     authService.getCachedByokStatus()
   );
-  const [providerMatrix, setProviderMatrix] = useState<StudentProviderStatusResponse | null>(null);
 
-  // Auth forms
+  // Student auth form state (independent of API keys)
   const [authTab, setAuthTab] = useState<'register' | 'login'>('register');
   const [usernameInput, setUsernameInput] = useState('');
   const [passcodeInput, setPasscodeInput] = useState('');
@@ -137,12 +83,14 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     if (typeof profile?.age === 'number') {
       return profile.age < 18 ? 'under_18' : 'adult_18_plus';
     }
-    return 'under_18';
+    return 'adult_18_plus';
   });
   const [registerParentalConsent, setRegisterParentalConsent] = useState(false);
   const [registerGuardianByokAuth, setRegisterGuardianByokAuth] = useState(false);
   const [linkCurrentWorkspace, setLinkCurrentWorkspace] = useState(true);
   const [isAuthBusy, setIsAuthBusy] = useState(false);
+
+  // Inline guardian authorization state (ages 13-17 for OpenAI/Mistral)
   const [inlineGuardianConsent, setInlineGuardianConsent] = useState(false);
   const [inlineGuardianByokAuth, setInlineGuardianByokAuth] = useState(false);
   const [isGuardianAuthBusy, setIsGuardianAuthBusy] = useState(false);
@@ -153,20 +101,17 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
   const [newPasscodeInput, setNewPasscodeInput] = useState('');
   const [isPasscodeBusy, setIsPasscodeBusy] = useState(false);
 
-  // Multi-provider BYOK selector + API key form (held transiently only while typing, wiped on submit)
+  // Provider selection + transient API key input (never saved in browser storage)
   const [selectedProvider, setSelectedProvider] = useState<ByokProviderId>(
     () => authService.getCachedByokStatus()?.activeProvider || 'google_gemini'
   );
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
-  const [verifyBeforeSave, setVerifyBeforeSave] = useState(true);
   const [isKeyBusy, setIsKeyBusy] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState(false);
-
-  // Setup guide collapsible state
-  const [showGuide, setShowGuide] = useState<boolean>(
-    () => authService.getCachedByokStatus()?.status !== 'connected'
-  );
+  const [showGuide, setShowGuide] = useState(false);
+  const [showUsageDetails, setShowUsageDetails] = useState(false);
+  const keyInputRef = useRef<HTMLInputElement | null>(null);
 
   const [panelFeedback, setPanelFeedback] = useState<{
     type: 'success' | 'error' | 'warning';
@@ -175,8 +120,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
 
   const refreshAllStatus = async () => {
     await authService.refreshSessionAndByok();
-    const matrix = await authService.fetchProviderStatus();
-    if (matrix) setProviderMatrix(matrix);
+    await authService.fetchProviderStatus();
   };
 
   useEffect(() => {
@@ -207,43 +151,73 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     }
   }, [profile?.age]);
 
-  // Compliance check combining server session & local profile age
+  // Compliance evaluation synchronized with backend provider policy
   const serverCompliance = session.student?.compliance;
   const localProfileIsMinor = typeof profile?.age === 'number' && profile.age < 18;
   const effectiveNumericAge =
     typeof profile?.age === 'number' ? profile.age : serverCompliance?.declaredAge;
-  const isUnder15 = typeof effectiveNumericAge === 'number' && effectiveNumericAge < 15;
+  const isUnder13 = typeof effectiveNumericAge === 'number' && effectiveNumericAge < 13;
   const isUnder18 =
     localProfileIsMinor ||
     serverCompliance?.ageGroup === 'under_18' ||
     (typeof serverCompliance?.declaredAge === 'number' && serverCompliance.declaredAge < 18);
-  const isMinor15To17 = isUnder18 && !isUnder15;
+  const isMinor13To17 = isUnder18 && !isUnder13;
   const isAdultVerified =
     !localProfileIsMinor &&
     serverCompliance?.ageGroup === 'adult_18_plus' &&
     !(typeof serverCompliance?.declaredAge === 'number' && serverCompliance.declaredAge < 18);
   const isGuardianAuthorizedMinor = Boolean(
     session.authenticated &&
-      isMinor15To17 &&
+      isMinor13To17 &&
       serverCompliance?.parentalConsentConfirmed &&
       serverCompliance?.guardianByokAuthorized
   );
-  const isByokPermittedForStudent = Boolean(
-    session.authenticated && (isAdultVerified || isGuardianAuthorizedMinor)
-  );
-  const isProviderEligibleForStudent = (pid: ByokProviderId): boolean =>
-    isAdultVerified ||
-    (isGuardianAuthorizedMinor && (pid === 'google_gemini' || pid === 'xai_grok'));
 
+  // If 13-17 guardian-authorized user currently points to an 18+ provider, default cleanly to OpenAI
   useEffect(() => {
     if (
-      isGuardianAuthorizedMinor &&
-      selectedProvider !== 'google_gemini' &&
-      selectedProvider !== 'xai_grok'
+      session.authenticated &&
+      isMinor13To17 &&
+      !MINOR_GUARDIAN_ELIGIBLE_PROVIDERS.has(selectedProvider)
     ) {
-      setSelectedProvider('google_gemini');
+      setSelectedProvider('openai');
     }
-  }, [isGuardianAuthorizedMinor, selectedProvider]);
+  }, [session.authenticated, isMinor13To17, selectedProvider]);
+
+  const isProviderEligibleForStudent = (pid: ByokProviderId): boolean => {
+    if (!session.authenticated) return true;
+    if (isAdultVerified) return true;
+    if (isGuardianAuthorizedMinor && MINOR_GUARDIAN_ELIGIBLE_PROVIDERS.has(pid)) return true;
+    return false;
+  };
+
+  const selectedProviderMeta = BYOK_PROVIDER_CATALOG[selectedProvider];
+  const activeSlot =
+    byokStatus?.providers?.[selectedProvider] ||
+    (selectedProvider === byokStatus?.provider ? byokStatus : undefined);
+  const isSelectedProviderVerified = Boolean(
+    activeSlot?.connected && activeSlot?.lastTestOk === true
+  );
+  const isSelectedProviderActiveAndVerified = Boolean(
+    isSelectedProviderVerified && byokStatus?.activeProvider === selectedProvider
+  );
+
+  const selectedProviderAgeRestrictionReason = (() => {
+    if (!session.authenticated) return null;
+    if (isUnder13) {
+      return 'Students under age 13 have third-party AI API keys disabled for safety. All built-in PathFinder non-AI study tools remain accessible.';
+    }
+    if (isUnder18 && !MINOR_GUARDIAN_ELIGIBLE_PROVIDERS.has(selectedProvider)) {
+      return `${selectedProviderMeta.shortName} requires an 18+ account under official provider terms (${selectedProviderMeta.officialTermsSummary}). Ages 13–17 may use OpenAI or Mistral AI with parent/guardian permission.`;
+    }
+    if (isMinor13To17 && MINOR_GUARDIAN_ELIGIBLE_PROVIDERS.has(selectedProvider) && !isGuardianAuthorizedMinor) {
+      return `Ages 13–17 require parent or guardian confirmation below to connect a guardian-managed ${selectedProviderMeta.shortName} key.`;
+    }
+    if (!isAdultVerified && !isUnder18) {
+      return 'Please confirm your age bracket in Privacy & Age Settings before connecting an API key.';
+    }
+    return null;
+  })();
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -269,7 +243,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
       const effectiveAgeGroup: StudentAgeGroup = localProfileIsMinor
         ? 'under_18'
         : registerAgeGroup;
-      const guardianByokAllowedAtSignup = effectiveAgeGroup === 'under_18' && !isUnder15;
+      const guardianByokAllowedAtSignup = effectiveAgeGroup === 'under_18' && !isUnder13;
       const guardianByokConfirmed = guardianByokAllowedAtSignup && registerGuardianByokAuth;
 
       const res = await authService.register({
@@ -303,54 +277,13 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         type: 'success',
         text:
           res.student.compliance.ageGroup === 'adult_18_plus'
-            ? `Signed in as @${res.student.username} (18+ verified). Connect your own AI provider key below (API usage costs remain separate from PathFinder AI subscription fees).`
+            ? `Signed in as @${res.student.username}. Select a provider and click Verify & Save below whenever you want to enable AI features (optional — non-AI study tools already work).`
             : res.student.compliance.guardianByokAuthorized
-            ? `Signed in as @${res.student.username} (Ages 15–17 with Parent/Guardian Authorization). Standard PathFinder subscription & access rules apply — a parent or guardian can connect a Google Gemini or xAI Grok API key below.`
-            : `Signed in as @${res.student.username} with Under-18 safety protections active. Standard PathFinder access rules apply for built-in tools; a parent/guardian can authorize Gemini or Grok below.`,
+            ? `Signed in as @${res.student.username} (Ages 13–17 with Parent/Guardian Authorization). You can connect a guardian-managed OpenAI or Mistral API key below.`
+            : `Signed in as @${res.student.username}. All non-AI study tools are ready. Under-18 safeguards are active.`,
       });
     } finally {
       setIsAuthBusy(false);
-    }
-  };
-
-  const handleGuardianAuthorizationUpdate = async (authorize: boolean) => {
-    setPanelFeedback(null);
-    if (!session.authenticated) return;
-    if (authorize && (!inlineGuardianConsent || !inlineGuardianByokAuth)) {
-      setPanelFeedback({
-        type: 'error',
-        text: 'Please confirm both parent/guardian checkboxes to authorize a parent-managed Google Gemini or xAI Grok API key.',
-      });
-      return;
-    }
-
-    setIsGuardianAuthBusy(true);
-    try {
-      const res = await authService.updateComplianceSettings({
-        ageGroup: 'under_18',
-        parentalConsentConfirmed: authorize ? true : Boolean(serverCompliance?.parentalConsentConfirmed),
-        guardianByokAuthorized: authorize,
-      });
-      if (!res.ok || !res.student) {
-        setPanelFeedback({
-          type: 'error',
-          text: res.error || 'Could not update parent/guardian API authorization.',
-        });
-        return;
-      }
-      await refreshAllStatus();
-      onAuthWorkspaceChanged?.();
-      if (authorize && selectedProvider !== 'google_gemini' && selectedProvider !== 'xai_grok') {
-        setSelectedProvider('google_gemini');
-      }
-      setPanelFeedback({
-        type: authorize ? 'success' : 'warning',
-        text: authorize
-          ? 'Parent/guardian API setup authorization confirmed for ages 15–17. A parent or guardian may now enter and verify a Google Gemini or xAI Grok API key below.'
-          : 'Parent/guardian BYOK authorization revoked. Any saved keys have been disconnected automatically; built-in non-AI tools continue following your PathFinder account access rules.',
-      });
-    } finally {
-      setIsGuardianAuthBusy(false);
     }
   };
 
@@ -387,7 +320,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
       onAuthWorkspaceChanged?.();
       setPanelFeedback({
         type: 'success',
-        text: `Welcome back, @${res.student.username}. Loaded your isolated student workspace and AI compliance profile.`,
+        text: `Welcome back, @${res.student.username}. Your saved account settings and study data are loaded.`,
       });
     } finally {
       setIsAuthBusy(false);
@@ -402,12 +335,11 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     setConfirmDeleteKey(false);
     try {
       await authService.logout();
-      const matrix = await authService.fetchProviderStatus();
-      if (matrix) setProviderMatrix(matrix);
+      await authService.fetchProviderStatus();
       onAuthWorkspaceChanged?.();
       setPanelFeedback({
         type: 'success',
-        text: 'Signed out cleanly. Server records and AI credentials remain locked until you sign back in.',
+        text: 'Signed out cleanly. Your encrypted API key and saved progress remain isolated and locked.',
       });
     } finally {
       setIsAuthBusy(false);
@@ -449,27 +381,63 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     }
   };
 
-  const selectedProviderMeta = BYOK_PROVIDER_CATALOG[selectedProvider];
-  const activeSlot = byokStatus?.providers?.[selectedProvider] || (selectedProvider === byokStatus?.provider ? byokStatus : undefined);
-
-  const handleSaveApiKey = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGuardianAuthorizationUpdate = async (authorize: boolean) => {
     setPanelFeedback(null);
-
-    if (!isByokPermittedForStudent) {
+    if (!session.authenticated) return;
+    if (authorize && (!inlineGuardianConsent || !inlineGuardianByokAuth)) {
       setPanelFeedback({
         type: 'error',
-        text: isMinor15To17
-          ? 'Parent/guardian consent and API setup authorization must be confirmed before saving a Google Gemini or xAI Grok API key.'
-          : 'API key setup requires verified 18+ eligibility or 15–17 parent/guardian authorization.',
+        text: 'Please confirm both parent/guardian checkboxes to authorize a parent-managed OpenAI or Mistral API key.',
       });
       return;
     }
 
-    if (!isProviderEligibleForStudent(selectedProvider)) {
+    setIsGuardianAuthBusy(true);
+    try {
+      const res = await authService.updateComplianceSettings({
+        ageGroup: 'under_18',
+        parentalConsentConfirmed: authorize ? true : Boolean(serverCompliance?.parentalConsentConfirmed),
+        guardianByokAuthorized: authorize,
+      });
+      if (!res.ok || !res.student) {
+        setPanelFeedback({
+          type: 'error',
+          text: res.error || 'Could not update parent/guardian authorization.',
+        });
+        return;
+      }
+      await refreshAllStatus();
+      onAuthWorkspaceChanged?.();
+      if (authorize && !MINOR_GUARDIAN_ELIGIBLE_PROVIDERS.has(selectedProvider)) {
+        setSelectedProvider('openai');
+      }
+      setPanelFeedback({
+        type: authorize ? 'success' : 'warning',
+        text: authorize
+          ? 'Parent/guardian authorization confirmed for ages 13–17. You can now enter and verify an OpenAI or Mistral API key.'
+          : 'Guardian authorization removed. Saved keys have been disconnected cleanly.',
+      });
+    } finally {
+      setIsGuardianAuthBusy(false);
+    }
+  };
+
+  const handleVerifyAndSaveKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPanelFeedback(null);
+
+    if (!session.authenticated) {
       setPanelFeedback({
         type: 'error',
-        text: `${selectedProviderMeta.shortName} requires an 18+ adult account. Ages 15–17 can connect Google Gemini or xAI Grok via a parent/guardian-managed account.`,
+        text: 'Please sign in or create your student account above first so your API key is encrypted under your private account.',
+      });
+      return;
+    }
+
+    if (selectedProviderAgeRestrictionReason) {
+      setPanelFeedback({
+        type: 'error',
+        text: selectedProviderAgeRestrictionReason,
       });
       return;
     }
@@ -478,41 +446,35 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     if (!validation.valid) {
       setPanelFeedback({
         type: 'error',
-        text: validation.error || `Invalid ${selectedProviderMeta.shortName} API key format.`,
+        text: validation.error || `Please enter a valid ${selectedProviderMeta.shortName} API key.`,
       });
       return;
     }
 
     setIsKeyBusy(true);
     try {
-      const res = await authService.saveByokKey(validation.cleanKey, verifyBeforeSave, selectedProvider);
-      setApiKeyInput('');
-      setShowApiKey(false);
+      const res = await authService.saveByokKey(validation.cleanKey, true, selectedProvider);
       if (!res.ok) {
         setPanelFeedback({
           type: 'error',
-          text: res.error || `Failed to save your ${selectedProviderMeta.shortName} API key.`,
+          text: res.error || `${selectedProviderMeta.shortName} could not verify this API key.`,
         });
         return;
       }
 
+      setApiKeyInput('');
+      setShowApiKey(false);
       await refreshAllStatus();
       const noticeSuffix = validation.normalizedNotice ? ` (${validation.normalizedNotice})` : '';
-      const slotPreview = res.status?.providers?.[selectedProvider]?.maskedKey || res.status?.maskedKey || 'masked';
+      const slotPreview =
+        res.status?.providers?.[selectedProvider]?.maskedKey ||
+        res.status?.maskedKey ||
+        'saved';
 
-      if (res.testWarning) {
-        setPanelFeedback({
-          type: 'warning',
-          text: `${selectedProviderMeta.shortName} key encrypted and saved (${slotPreview})${noticeSuffix}, but live verification reported: ${res.testWarning}`,
-        });
-      } else {
-        setPanelFeedback({
-          type: 'success',
-          text: verifyBeforeSave
-            ? `${selectedProviderMeta.shortName} key verified, set active, and encrypted (${slotPreview})${noticeSuffix}. Any usage quota belongs solely to your own provider account.`
-            : `${selectedProviderMeta.shortName} key encrypted and saved (${slotPreview})${noticeSuffix}. Click Test Connection to verify.`,
-        });
-      }
+      setPanelFeedback({
+        type: 'success',
+        text: `${selectedProviderMeta.shortName} key verified, encrypted, and connected (${slotPreview})${noticeSuffix}. AI features now use only your own provider quota.`,
+      });
     } finally {
       setIsKeyBusy(false);
     }
@@ -542,7 +504,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
       setPanelFeedback({
         type: res.ok ? 'success' : 'error',
         text: res.ok
-          ? `${BYOK_PROVIDER_CATALOG[providerId].shortName} is now set as your active AI provider.`
+          ? `${BYOK_PROVIDER_CATALOG[providerId].shortName} is now your active AI provider.`
           : res.error || 'Could not switch active provider.',
       });
     } finally {
@@ -559,7 +521,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
       setPanelFeedback({
         type: res.ok ? 'warning' : 'error',
         text: res.ok
-          ? `Your ${selectedProviderMeta.shortName} key is now disconnected. No AI calls will use it until reconnected.`
+          ? `Disconnected your ${selectedProviderMeta.shortName} key. No AI requests will use it until reconnected.`
           : res.error || 'Could not disconnect key.',
       });
     } finally {
@@ -573,10 +535,13 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     try {
       const res = await authService.reconnectByokKey(selectedProvider);
       await refreshAllStatus();
+      const verified = Boolean(res.byokStatus?.providers?.[selectedProvider]?.connected);
       setPanelFeedback({
-        type: res.ok ? 'success' : 'error',
+        type: res.ok ? (verified ? 'success' : 'warning') : 'error',
         text: res.ok
-          ? `${selectedProviderMeta.shortName} API key re-enabled and set active. Run Test Connection to confirm it is healthy.`
+          ? verified
+            ? `${selectedProviderMeta.shortName} key reconnected and verified active.`
+            : `${selectedProviderMeta.shortName} key restored, but still needs live verification — click Test Connection below.`
           : res.error || 'Could not reconnect key.',
       });
     } finally {
@@ -596,7 +561,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
       setPanelFeedback({
         type: res.ok ? 'success' : 'error',
         text: res.ok
-          ? `Your encrypted ${selectedProviderMeta.shortName} key has been permanently deleted from PathFinder server storage.`
+          ? `Deleted your encrypted ${selectedProviderMeta.shortName} key permanently from PathFinder server storage.`
           : res.error || 'Could not delete API key.',
       });
     } finally {
@@ -604,20 +569,49 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     }
   };
 
+  const startReplaceKeyFlow = () => {
+    setShowApiKey(false);
+    setPanelFeedback(null);
+    keyInputRef.current?.focus();
+    keyInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const liveValidation = apiKeyInput
+    ? normalizeAndValidateProviderApiKey(selectedProvider, apiKeyInput)
+    : null;
+
   const statusValue = activeSlot?.status || 'not_configured';
-  const statusBadge = !isByokPermittedForStudent && session.authenticated
+  const activeVerifiedProviderId =
+    byokStatus?.activeProvider &&
+    byokStatus?.providers?.[byokStatus.activeProvider]?.connected &&
+    byokStatus?.providers?.[byokStatus.activeProvider]?.lastTestOk === true
+      ? byokStatus.activeProvider
+      : null;
+
+  const headerStatusBadge = !session.authenticated
     ? {
-        label: isUnder15
-          ? 'Under-15 Protected Mode'
-          : isMinor15To17
-          ? 'Ages 15–17 (Guardian Approval Needed)'
-          : 'Age Verification Pending',
+        label: 'Sign In to Save Key',
+        cls: 'bg-amber-50 text-amber-900 border-amber-200',
+      }
+    : activeVerifiedProviderId
+    ? {
+        label: `Connected (${BYOK_PROVIDER_CATALOG[activeVerifiedProviderId].shortName})`,
         cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
       }
-    : (byokStatus?.totalConnectedProviders ?? 0) > 0
+    : isUnder13
     ? {
-        label: `Connected (${BYOK_PROVIDER_CATALOG[byokStatus?.activeProvider || 'google_gemini'].shortName}${isGuardianAuthorizedMinor ? ' · Guardian Key' : ''})`,
+        label: 'Under-13 Protected Mode',
         cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+      }
+    : isMinor13To17 && !isGuardianAuthorizedMinor
+    ? {
+        label: 'Ages 13–17 (Guardian Consent Needed)',
+        cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+      }
+    : statusValue === 'untested'
+    ? {
+        label: 'Needs Live Verification',
+        cls: 'bg-amber-50 text-amber-800 border-amber-200',
       }
     : statusValue === 'disconnected'
     ? {
@@ -630,7 +624,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         cls: 'bg-rose-50 text-rose-800 border-rose-200',
       }
     : {
-        label: isGuardianAuthorizedMinor ? 'Guardian BYOK Ready' : 'Not Configured',
+        label: 'Not Connected Yet',
         cls: 'bg-[#F9ECE0] text-[#722F45] border-[#D5A3AE]',
       };
 
@@ -638,15 +632,10 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
     ([, count]) => Number(count) > 0
   );
 
-  // Live preview of validation state when typing
-  const liveValidation = apiKeyInput
-    ? normalizeAndValidateProviderApiKey(selectedProvider, apiKeyInput)
-    : null;
-
   return (
     <section
       id="api-configuration-section"
-      className="no-print bg-[#FFF9F2] rounded-2xl border border-[#D5A3AE]/70 p-5 sm:p-8 shadow-xs space-y-6"
+      className="no-print bg-[#FFF9F2] rounded-2xl border border-[#D5A3AE]/70 p-4 sm:p-7 shadow-xs space-y-6"
     >
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#D5A3AE]/40">
@@ -654,34 +643,25 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
           <div className="flex items-center gap-2">
             <KeyRound className="w-4 h-4 text-[#722F45]" />
             <span className="text-[10px] font-bold uppercase tracking-wider text-[#8C4057]">
-              Account Settings &rarr; Student Account &amp; AI Configuration
+              Student Account &amp; AI Configuration
             </span>
           </div>
           <h2 className="text-xl font-bold text-[#722F45] font-serif-accent mt-0.5">
-            Student Account, BYOK Providers &amp; Usage
+            Connect Your Own AI Key (Simple Setup)
           </h2>
-          <p className="text-xs text-[#5A454C] mt-0.5">
-            All students follow standard PathFinder AI subscription and access rules, and PathFinder never uses the developer&apos;s personal API key. Verified 18+ students—and ages 15–17 via a parent/guardian-managed Google Gemini or xAI Grok account—connect encrypted keys separately from PathFinder fees.
+          <p className="text-xs text-[#5A454C] mt-0.5 max-w-2xl">
+            No API key is required to register, sign in, or use PathFinder&apos;s non-AI quizzes, notes, syllabi, and roadmaps. When you want live AI features, connect your own provider key once below so AI requests use only your own quota.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {session.authenticated ? (
-            <span
-              className={`px-3 py-1 rounded-full text-xs font-bold border ${statusBadge.cls}`}
-            >
-              Status: {statusBadge.label}
-            </span>
-          ) : (
-            <span className="px-3 py-1 rounded-full text-xs font-bold border bg-amber-50 text-amber-900 border-amber-200 flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5" />
-              Account Sign-In Required
-            </span>
-          )}
-        </div>
+        <span
+          className={`px-3 py-1 rounded-full text-xs font-bold border self-start sm:self-center shrink-0 ${headerStatusBadge.cls}`}
+        >
+          {headerStatusBadge.label}
+        </span>
       </div>
 
-      {/* Feedback Banner */}
+      {/* Inline Feedback */}
       {panelFeedback && (
         <div
           role="status"
@@ -704,45 +684,38 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
           <button
             type="button"
             onClick={() => setPanelFeedback(null)}
-            className="text-[11px] font-bold opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+            className="text-[11px] font-bold opacity-75 hover:opacity-100 cursor-pointer shrink-0"
           >
             Dismiss
           </button>
         </div>
       )}
 
-      {/* Step 1: Student Account Session Block */}
+      {/* Student Account Card (100% Independent of API Key) */}
       <div className="p-4 sm:p-5 rounded-2xl bg-[#F9ECE0] border border-[#D5A3AE]/60 space-y-4">
         {session.authenticated && session.student ? (
           <div className="space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-0.5">
+              <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-emerald-700" />
                   <span className="text-xs font-bold text-[#722F45]">
                     Signed In as @{session.student.username}
                   </span>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
-                    Isolated Session Active
-                  </span>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white text-[#722F45] border border-[#D5A3AE]">
-                    {isUnder15
-                      ? 'Age Group: Under 15 (Protected Mode)'
+                    {isUnder13
+                      ? 'Under 13 (Protected Mode)'
                       : isGuardianAuthorizedMinor
-                      ? 'Ages 15–17 (Guardian BYOK Authorized)'
+                      ? 'Ages 13–17 (Guardian BYOK Ready)'
                       : isUnder18
-                      ? 'Ages 15–17 (Safeguards Active)'
+                      ? 'Ages 13–17 (Safeguards Active)'
                       : isAdultVerified
-                      ? 'Age Group: 18+ Verified'
-                      : 'Age Group: Unverified'}
+                      ? '18+ Verified Account'
+                      : 'Age Bracket Pending'}
                   </span>
                 </div>
                 <p className="text-[11px] text-[#5A454C]">
-                  Student Account ID:{' '}
-                  <code className="px-1.5 py-0.5 rounded bg-white border border-[#D5A3AE]/50 text-[#2D2226] font-mono">
-                    {session.student.studentId}
-                  </code>{' '}
-                  &middot; Signed HttpOnly cookie protects your credentials and academic records from other accounts.
+                  Your student profile, study data, and encrypted API keys stay completely isolated from all other students.
                 </p>
               </div>
 
@@ -753,7 +726,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                     onClick={onOpenPrivacyDashboard}
                     className="px-3 py-1.5 rounded-lg border border-[#D5A3AE] bg-white hover:bg-[#FFF9F2] text-[#722F45] text-xs font-bold cursor-pointer"
                   >
-                    Privacy &amp; Age Settings
+                    Privacy &amp; Age
                   </button>
                 )}
                 <button
@@ -761,7 +734,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                   onClick={() => setShowPasscodeForm((v) => !v)}
                   className="px-3 py-1.5 rounded-lg border border-[#D5A3AE] bg-white hover:bg-[#FFF9F2] text-[#722F45] text-xs font-bold cursor-pointer"
                 >
-                  {showPasscodeForm ? 'Cancel Passcode Edit' : 'Change Passcode'}
+                  {showPasscodeForm ? 'Cancel' : 'Change Passcode'}
                 </button>
                 <button
                   type="button"
@@ -790,7 +763,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                     autoComplete="current-password"
                     value={currentPasscodeInput}
                     onChange={(e) => setCurrentPasscodeInput(e.target.value)}
-                    placeholder="Enter current passcode"
+                    placeholder="Current passcode"
                     className="w-full px-3 py-2 rounded-lg border border-[#D5A3AE] bg-white text-xs text-[#2D2226]"
                   />
                 </div>
@@ -814,7 +787,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                   disabled={isPasscodeBusy}
                   className="px-4 py-2 rounded-lg bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
                 >
-                  {isPasscodeBusy ? 'Updating...' : 'Save New Passcode'}
+                  {isPasscodeBusy ? 'Saving...' : 'Save Passcode'}
                 </button>
               </form>
             )}
@@ -825,13 +798,13 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
               <div>
                 <h3 className="text-sm font-bold text-[#722F45] flex items-center gap-1.5">
                   <Lock className="w-4 h-4" />
-                  <span>Student Account Authentication Required for AI &amp; Server Sync</span>
+                  <span>Student Account (No API Key Needed to Sign In)</span>
                 </h3>
                 <p className="text-[11px] text-[#5A454C] mt-0.5">
-                  Create a student account or sign in so your study history, privacy preferences, and allowed AI access stay isolated from every other student.
+                  Create a free student login or sign in to save your progress and optionally store your own encrypted AI key.
                 </p>
               </div>
-              <div className="inline-flex rounded-xl bg-white p-1 border border-[#D5A3AE]/60 shrink-0">
+              <div className="inline-flex rounded-xl bg-white p-1 border border-[#D5A3AE]/60 shrink-0 self-start">
                 <button
                   type="button"
                   onClick={() => setAuthTab('register')}
@@ -866,7 +839,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
               >
                 <div>
                   <label className="block text-[11px] font-bold text-[#2D2226] mb-1">
-                    Choose Username *
+                    Username *
                   </label>
                   <input
                     type="text"
@@ -902,15 +875,14 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                     type="text"
                     value={displayNameInput}
                     onChange={(e) => setDisplayNameInput(e.target.value)}
-                    placeholder={profile?.name || 'Your name or nickname'}
+                    placeholder={profile?.name || 'Your name'}
                     className="w-full px-3 py-2 rounded-xl border border-[#D5A3AE] bg-white text-xs text-[#2D2226]"
                   />
                 </div>
 
-                {/* Age Group Compliance Selector */}
                 <div className="sm:col-span-3 p-3 rounded-xl bg-white/80 border border-[#D5A3AE]/60 space-y-2">
                   <span className="block text-[11px] font-bold text-[#722F45]">
-                    Student Age Bracket (Required for Age-Appropriate AI Safety)
+                    Student Age Bracket (Sets Age-Appropriate AI Provider Eligibility)
                   </span>
                   <div className="flex flex-wrap gap-3 text-xs">
                     <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-[#2D2226]">
@@ -921,9 +893,15 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                         onChange={() => setRegisterAgeGroup('under_18')}
                         className="accent-[#722F45]"
                       />
-                      <span>Under 18 (e.g. Class 10 / Inter, ages 15–17)</span>
+                      <span>Under 18 (Ages 13–17)</span>
                     </label>
-                    <label className={`inline-flex items-center gap-1.5 font-semibold ${localProfileIsMinor ? 'opacity-50 cursor-not-allowed text-[#6C555C]' : 'cursor-pointer text-[#2D2226]'}`}>
+                    <label
+                      className={`inline-flex items-center gap-1.5 font-semibold ${
+                        localProfileIsMinor
+                          ? 'opacity-50 cursor-not-allowed text-[#6C555C]'
+                          : 'cursor-pointer text-[#2D2226]'
+                      }`}
+                    >
                       <input
                         type="radio"
                         name="registerAgeGroup"
@@ -935,12 +913,13 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                       <span>18 Years or Older</span>
                     </label>
                   </div>
+
                   {(registerAgeGroup === 'under_18' || localProfileIsMinor) && (
                     <div className="space-y-1.5 pt-1">
                       <label className="flex items-start gap-2 text-[11px] text-[#4A383E] cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={registerParentalConsent || (!isUnder15 && registerGuardianByokAuth)}
+                          checked={registerParentalConsent || (!isUnder13 && registerGuardianByokAuth)}
                           onChange={(e) => {
                             const checked = e.target.checked;
                             setRegisterParentalConsent(checked);
@@ -949,10 +928,10 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                           className="mt-0.5 accent-[#722F45]"
                         />
                         <span>
-                          Parent/guardian consent confirmed for under-18 study mode and strict minor privacy protections.
+                          Parent or guardian confirms under-18 study mode and privacy protections.
                         </span>
                       </label>
-                      {!isUnder15 && (
+                      {!isUnder13 && (
                         <label className="flex items-start gap-2 text-[11px] text-[#4A383E] cursor-pointer">
                           <input
                             type="checkbox"
@@ -965,7 +944,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                             className="mt-0.5 accent-[#722F45]"
                           />
                           <span>
-                            Parent/Guardian Assisted Setup (Ages 15–17): Parent or guardian authorizes connecting a Google Gemini or xAI Grok API key owned and managed by the parent/guardian&apos;s adult account.
+                            <strong>Parent/Guardian Permission (Ages 13–17):</strong> Allow using a parent/guardian-managed OpenAI or Mistral AI key (Gemini, Grok, Anthropic, and Groq remain 18+ only per provider terms).
                           </span>
                         </label>
                       )}
@@ -981,16 +960,14 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                       onChange={(e) => setLinkCurrentWorkspace(e.target.checked)}
                       className="accent-[#722F45]"
                     />
-                    <span>
-                      Bind to current local profile ID ({activeStudentId.slice(0, 16)}) — uncheck to start a separate second student account
-                    </span>
+                    <span>Save my current local study profile inside this new account</span>
                   </label>
                   <button
                     type="submit"
                     disabled={isAuthBusy}
                     className="px-5 py-2.5 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-60 text-white text-xs font-bold cursor-pointer shrink-0"
                   >
-                    {isAuthBusy ? 'Creating Account...' : 'Create Account & Continue'}
+                    {isAuthBusy ? 'Creating Account...' : 'Create Account'}
                   </button>
                 </div>
               </form>
@@ -1009,7 +986,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                     autoComplete="username"
                     value={usernameInput}
                     onChange={(e) => setUsernameInput(e.target.value)}
-                    placeholder="Enter your username"
+                    placeholder="Enter username"
                     className="w-full px-3 py-2 rounded-xl border border-[#D5A3AE] bg-white text-xs text-[#2D2226]"
                   />
                 </div>
@@ -1023,7 +1000,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                     autoComplete="current-password"
                     value={passcodeInput}
                     onChange={(e) => setPasscodeInput(e.target.value)}
-                    placeholder="Enter your passcode"
+                    placeholder="Enter passcode"
                     className="w-full px-3 py-2 rounded-xl border border-[#D5A3AE] bg-white text-xs text-[#2D2226]"
                   />
                 </div>
@@ -1032,7 +1009,7 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
                   disabled={isAuthBusy}
                   className="px-5 py-2.5 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
                 >
-                  {isAuthBusy ? 'Signing In...' : 'Sign In to Student Account'}
+                  {isAuthBusy ? 'Signing In...' : 'Sign In'}
                 </button>
               </form>
             )}
@@ -1040,706 +1017,602 @@ export const ApiConfigurationPanel: React.FC<ApiConfigurationPanelProps> = ({
         )}
       </div>
 
-      {/* Step 2: Age-Compliant Access Enforcement & Parent/Guardian Authorization (Ages 15-17) */}
-      {session.authenticated && !isByokPermittedForStudent && (
-        <div className="p-5 sm:p-6 rounded-2xl bg-[#FAF4EE] border border-[#D5A3AE] space-y-4">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
-              <ShieldAlert className="w-5 h-5" />
-            </div>
-            <div className="space-y-1">
-              <h3 className="text-sm sm:text-base font-bold text-[#722F45]">
-                {isUnder15
-                  ? 'Protected Student Mode Active (Under Age 15)'
-                  : isMinor15To17
-                  ? 'Parent / Guardian Assisted API Setup Required (Ages 15–17)'
-                  : 'Eligibility Verification Required Before Connecting API Keys'}
-              </h3>
-              <p className="text-xs text-[#4A383E] leading-relaxed">
-                {isUnder15
-                  ? 'Third-party AI API keys remain disabled for students under age 15. Built-in PathFinder quizzes, syllabi, study planner, smart notes, and roadmaps follow your standard PathFinder account access rules.'
-                  : isMinor15To17
-                  ? 'Students aged 15–17 can use Google Gemini or xAI Grok through an API account created and managed by their parent or guardian (never a shared PathFinder developer key). Standard PathFinder subscription and access rules apply; review provider policies below with a parent or guardian to enable Gemini and Grok setup. OpenAI, Anthropic, Mistral, and Groq remain restricted to 18+ accounts.'
-                  : 'Confirm 15–17 parent/guardian authorization (for Gemini or Grok) or 18+ eligibility in Privacy & Age Settings before connecting an API key, or continue using built-in learning tools under your PathFinder account access rules.'}
+      {/* SECTION 1: Select AI Provider (Always visible, never hidden behind gating) */}
+      <div className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[#722F45]">
+              1. Select AI Provider
+            </h3>
+            <p className="text-[11px] text-[#5A454C]">
+              Choose your preferred AI provider. Providers only show as active after your own API key passes live verification.
+            </p>
+          </div>
+          {isGuardianAuthorizedMinor && (
+            <button
+              type="button"
+              disabled={isGuardianAuthBusy}
+              onClick={() => void handleGuardianAuthorizationUpdate(false)}
+              className="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-bold shrink-0 cursor-pointer self-start"
+            >
+              Revoke Guardian Consent
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {BYOK_PROVIDER_ORDER.map((pid) => {
+            const desc = BYOK_PROVIDER_CATALOG[pid];
+            const slot = byokStatus?.providers?.[pid];
+            const isSelected = selectedProvider === pid;
+            const slotVerified = Boolean(slot?.connected && slot?.lastTestOk === true);
+            const isVerifiedActive = Boolean(slotVerified && byokStatus?.activeProvider === pid);
+            const slotStatus = slot?.status || 'not_configured';
+            const providerAllowed = isProviderEligibleForStudent(pid);
+            const isMinorEligibleProvider = MINOR_GUARDIAN_ELIGIBLE_PROVIDERS.has(pid);
+
+            let badgeLabel = 'Not Connected';
+            let badgeStyle = 'bg-[#F9ECE0] text-[#722F45] border-[#D5A3AE]/70';
+
+            if (session.authenticated && !providerAllowed) {
+              if (isUnder13) {
+                badgeLabel = 'Under-13 Disabled';
+                badgeStyle = 'bg-slate-100 text-slate-700 border-slate-300';
+              } else if (isMinor13To17 && isMinorEligibleProvider) {
+                badgeLabel = 'Guardian Consent Needed';
+                badgeStyle = 'bg-amber-50 text-amber-800 border-amber-200';
+              } else {
+                badgeLabel = '18+ Only';
+                badgeStyle = 'bg-rose-50 text-rose-800 border-rose-200';
+              }
+            } else if (isVerifiedActive) {
+              badgeLabel = 'Active & Verified';
+              badgeStyle = 'bg-emerald-100 text-emerald-900 border-emerald-300';
+            } else if (slotVerified) {
+              badgeLabel = 'Verified Ready';
+              badgeStyle = 'bg-emerald-50 text-emerald-800 border-emerald-200';
+            } else if (slotStatus === 'untested') {
+              badgeLabel = 'Saved (Not Tested)';
+              badgeStyle = 'bg-amber-50 text-amber-800 border-amber-200';
+            } else if (slotStatus === 'disconnected') {
+              badgeLabel = 'Disconnected';
+              badgeStyle = 'bg-amber-50 text-amber-800 border-amber-200';
+            } else if (slotStatus === 'invalid') {
+              badgeLabel = 'Invalid Key';
+              badgeStyle = 'bg-rose-50 text-rose-800 border-rose-200';
+            } else if (!session.authenticated) {
+              badgeLabel = desc.minAge === 13 ? '13+ w/ Guardian or 18+' : '18+ Eligible';
+            }
+
+            return (
+              <button
+                key={pid}
+                type="button"
+                onClick={() => {
+                  setSelectedProvider(pid);
+                  setApiKeyInput('');
+                  setShowApiKey(false);
+                  setConfirmDeleteKey(false);
+                  setPanelFeedback(null);
+                }}
+                className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#722F45] text-white border-[#722F45] shadow-xs'
+                    : 'bg-white hover:bg-[#F9ECE0] text-[#2D2226] border-[#D5A3AE]/70'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-xs">{desc.shortName}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
+                      isSelected && badgeLabel === 'Active & Verified'
+                        ? 'bg-emerald-400/25 text-emerald-100 border-emerald-200/50'
+                        : isSelected
+                        ? 'bg-white/15 text-white border-white/30'
+                        : badgeStyle
+                    }`}
+                  >
+                    {badgeLabel}
+                  </span>
+                </div>
+                <p
+                  className={`text-[11px] mt-1 leading-snug ${
+                    isSelected ? 'text-[#F9ECE0]/90' : 'text-[#5A454C]'
+                  }`}
+                >
+                  {slot?.maskedKey
+                    ? `Key: ${slot.maskedKey}`
+                    : desc.minAge === 13
+                    ? 'Ages 13–17 w/ Parent/Guardian · 18+ Self-Serve'
+                    : 'Ages 18+ Only (Per Provider Terms)'}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Parent/Guardian Authorization Card when signed in 13-17 & consent not confirmed */}
+      {session.authenticated && isMinor13To17 && !isGuardianAuthorizedMinor && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-[#FAF4EE] border border-[#D5A3AE] space-y-3">
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+            <div>
+              <h4 className="text-xs sm:text-sm font-bold text-[#722F45]">
+                Parent / Guardian Permission (Ages 13–17 — OpenAI &amp; Mistral AI)
+              </h4>
+              <p className="text-[11px] text-[#4A383E] mt-0.5 leading-relaxed">
+                Google Gemini, xAI Grok, Anthropic, and Groq require users to be 18+ under official terms. For students aged 13–17, a parent or guardian can authorize using a guardian-managed OpenAI or Mistral API key below.
               </p>
             </div>
           </div>
 
-          {isMinor15To17 && (
-            <div className="p-4 rounded-xl bg-white border border-[#D5A3AE] space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#722F45]">
-                  Parent / Guardian Authorization for Ages 15–17 (Google Gemini &amp; xAI Grok)
-                </span>
-                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
-                  Guardian-Managed BYOK
-                </span>
-              </div>
-              <p className="text-[11px] text-[#5A454C] leading-relaxed">
-                Because Google AI Studio and xAI Console API billing/contracts require an 18+ adult holder, a parent or guardian must create the Google Gemini or xAI Grok API key on their own adult account and supervise student usage. Third-party API quotas or charges belong solely to the parent/guardian&apos;s provider account. Student PII minimization remains strictly enforced.
-              </p>
-              <div className="space-y-2 text-xs text-[#2D2226]">
-                <label className="flex items-start gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={inlineGuardianConsent}
-                    onChange={(e) => {
-                      setInlineGuardianConsent(e.target.checked);
-                      if (!e.target.checked) setInlineGuardianByokAuth(false);
-                    }}
-                    className="mt-0.5 accent-[#722F45]"
-                  />
-                  <span>
-                    <strong>Parent / Guardian Consent:</strong> I am the parent or legal guardian approving under-18 study mode and minor privacy safeguards for this account.
-                  </span>
-                </label>
-                <label className="flex items-start gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={inlineGuardianByokAuth}
-                    onChange={(e) => {
-                      setInlineGuardianByokAuth(e.target.checked);
-                      if (e.target.checked) setInlineGuardianConsent(true);
-                    }}
-                    className="mt-0.5 accent-[#722F45]"
-                  />
-                  <span>
-                    <strong>Parent / Guardian API Setup Authorization:</strong> I authorize connecting a Google Gemini or xAI Grok API key owned and managed by my adult account, and accept responsibility for that provider account&apos;s terms and usage quotas.
-                  </span>
-                </label>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <span className="text-[11px] text-[#6C555C]">
-                  Encrypted server-side per student account via AES-256-GCM; never stored in browser storage.
-                </span>
-                <button
-                  type="button"
-                  disabled={isGuardianAuthBusy || !inlineGuardianConsent || !inlineGuardianByokAuth}
-                  onClick={() => void handleGuardianAuthorizationUpdate(true)}
-                  className="px-4 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-50 text-white text-xs font-bold cursor-pointer shrink-0"
-                >
-                  {isGuardianAuthBusy
-                    ? 'Authorizing...'
-                    : 'Authorize Parent/Guardian Setup (Gemini & Grok)'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {providerMatrix && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {providerMatrix.providers.map((prov) => (
-                <div
-                  key={prov.id}
-                  className="p-3 rounded-xl bg-white border border-[#D5A3AE]/60 text-xs flex items-start justify-between gap-2"
-                >
-                  <div>
-                    <p className="font-bold text-[#2D2226]">{prov.name}</p>
-                    <p className="text-[11px] text-[#5A454C] mt-0.5 leading-snug">{prov.reason}</p>
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 border ${
-                      prov.activeAndReady
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                        : 'bg-[#F9ECE0] text-[#722F45] border-[#D5A3AE]/60'
-                    }`}
-                  >
-                    {prov.statusLabel}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#D5A3AE]/40 text-xs">
-            <span className="text-[#5A454C]">
-              Non-AI Academic Modules Available Under Your Account Plan: Daily Quizzes, Continuous 1-Year Weekly Quizzes, Study Planner, Smart Notes, Career Explorer, Roadmaps, Skill Gap Tracker, and All-28-State Degree Syllabi.
-            </span>
-            {onOpenPrivacyDashboard && (
+          <div className="space-y-2 text-xs text-[#2D2226] bg-white p-3.5 rounded-xl border border-[#D5A3AE]/50">
+            <label className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={inlineGuardianConsent}
+                onChange={(e) => {
+                  setInlineGuardianConsent(e.target.checked);
+                  if (!e.target.checked) setInlineGuardianByokAuth(false);
+                }}
+                className="mt-0.5 accent-[#722F45]"
+              />
+              <span>
+                <strong>Parent / Guardian Consent:</strong> I am the parent or guardian approving under-18 study mode and minor privacy safeguards.
+              </span>
+            </label>
+            <label className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={inlineGuardianByokAuth}
+                onChange={(e) => {
+                  setInlineGuardianByokAuth(e.target.checked);
+                  if (e.target.checked) setInlineGuardianConsent(true);
+                }}
+                className="mt-0.5 accent-[#722F45]"
+              />
+              <span>
+                <strong>Parent / Guardian API Authorization:</strong> I authorize connecting a guardian-managed OpenAI or Mistral API key and understand provider usage charges belong separately to that provider account.
+              </span>
+            </label>
+            <div className="pt-1 flex justify-end">
               <button
                 type="button"
-                onClick={onOpenPrivacyDashboard}
-                className="px-4 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold cursor-pointer shrink-0"
+                disabled={isGuardianAuthBusy || !inlineGuardianConsent || !inlineGuardianByokAuth}
+                onClick={() => void handleGuardianAuthorizationUpdate(true)}
+                className="px-4 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
               >
-                Open Student Privacy Dashboard
+                {isGuardianAuthBusy ? 'Saving...' : 'Confirm Guardian Permission'}
               </button>
-            )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* Step 2B: Multi-Provider BYOK Vault + Usage Dashboard (18+ OR 15-17 Guardian-Authorized Gemini/Grok) */}
-      {isByokPermittedForStudent && (
-        <div className="space-y-5">
-          {/* BYOK Cost Separation & Responsibility Disclosure */}
-          <div className="p-4 rounded-2xl bg-[#FAF4EE] border border-[#D5A3AE] flex flex-col sm:flex-row sm:items-start justify-between gap-3 text-xs">
-            <div className="flex items-start gap-3">
-              <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <p className="font-bold text-[#722F45]">
-                  {isGuardianAuthorizedMinor
-                    ? 'Ages 15–17 Parent/Guardian-Managed BYOK Active — Separate From PathFinder Subscription'
-                    : 'Own-Key AI Access — Third-Party API Costs Are Separate From PathFinder Fees'}
-                </p>
-                <p className="text-[#4A383E] leading-relaxed">
-                  {isGuardianAuthorizedMinor
-                    ? 'Parent/guardian consent and API setup authorization are active under standard PathFinder AI subscription and access rules. A parent or guardian may connect and manage a Google Gemini or xAI Grok key from their adult provider account. Keys are encrypted via AES-256-GCM per student account, minor PII minimization stays enabled, PathFinder never uses a developer personal key, and third-party API quotas or charges belong strictly to the guardian account separately from PathFinder fees.'
-                    : 'All students follow existing PathFinder AI subscription and access rules, and PathFinder never uses a developer personal API key. Your keys are encrypted with AES-256-GCM bound strictly to your student account. Third-party API rate limits, quotas, and token billing belong solely to your own provider account and remain separate from PathFinder AI subscription fees.'}
-                </p>
-              </div>
+      {/* SECTIONS 2–5: Key Entry + Verify & Save + Connection Status + Change Key */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* SECTIONS 2 & 3: Enter Your API Key & Verify & Save */}
+        <div className="p-4 sm:p-5 rounded-2xl bg-white border border-[#D5A3AE]/60 space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#722F45]">
+                2. Enter Your API Key ({selectedProviderMeta.shortName})
+              </h3>
+              <p className="text-[11px] text-[#5A454C] mt-0.5 leading-snug">
+                {selectedProviderMeta.officialTermsSummary}
+              </p>
             </div>
-            {isGuardianAuthorizedMinor && (
-              <button
-                type="button"
-                disabled={isGuardianAuthBusy}
-                onClick={() => void handleGuardianAuthorizationUpdate(false)}
-                className="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-bold shrink-0 cursor-pointer self-start"
+            <a
+              href={selectedProviderMeta.consoleUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1 rounded-lg bg-[#F9ECE0] hover:bg-[#EED8C5] text-[#722F45] text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+            >
+              <span>Get Key</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+
+          {selectedProviderAgeRestrictionReason && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 font-medium leading-relaxed">
+              {selectedProviderAgeRestrictionReason}
+            </div>
+          )}
+
+          <form onSubmit={handleVerifyAndSaveKey} autoComplete="off" className="space-y-3">
+            <div>
+              <label
+                htmlFor="byok-credential-input"
+                className="block text-xs font-bold text-[#2D2226] mb-1"
               >
-                Revoke Guardian BYOK
-              </button>
-            )}
-          </div>
+                {activeSlot?.hasStoredKey
+                  ? `New ${selectedProviderMeta.shortName} API Key (to replace existing key)`
+                  : `Paste Your ${selectedProviderMeta.shortName} API Key`}
+              </label>
+              <div className="relative">
+                <input
+                  ref={keyInputRef}
+                  id="byok-credential-input"
+                  name={`byok-${selectedProvider}-credential`}
+                  type={showApiKey ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-bwignore="true"
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  placeholder={selectedProviderMeta.placeholder}
+                  className="w-full pl-3.5 pr-20 py-2.5 rounded-xl border border-[#D5A3AE] bg-[#FFF9F2] text-xs font-mono text-[#2D2226] focus:outline-none focus:ring-2 focus:ring-[#722F45]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowApiKey((v) => !v)}
+                  aria-label={showApiKey ? 'Hide API Key' : 'Show API Key'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 px-2 py-1 rounded-lg bg-[#F9ECE0] hover:bg-[#E8D5C4] text-[#722F45] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  <span>{showApiKey ? 'Hide' : 'Show'}</span>
+                </button>
+              </div>
 
-          {/* Provider Selector Tabs */}
-          <div className="space-y-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-[#8C4057] block">
-              {isGuardianAuthorizedMinor
-                ? 'Select Authorized AI Provider (Ages 15–17 Guardian BYOK: Gemini or xAI Grok)'
-                : 'Select Eligible AI Provider (18+ Student BYOK)'}
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
-              {BYOK_PROVIDER_ORDER.map((pid) => {
-                const desc = BYOK_PROVIDER_CATALOG[pid];
-                const slot = byokStatus?.providers?.[pid];
-                const isSelected = selectedProvider === pid;
-                const isActiveProvider = byokStatus?.activeProvider === pid;
-                const slotStatus = slot?.status || 'not_configured';
-                const providerAllowed = isProviderEligibleForStudent(pid);
+              {liveValidation && !liveValidation.valid && (
+                <p className="text-[11px] font-semibold text-rose-700 mt-1">
+                  {liveValidation.error}
+                </p>
+              )}
+              {liveValidation && liveValidation.valid && liveValidation.normalizedNotice && (
+                <p className="text-[11px] font-semibold text-emerald-700 mt-1">
+                  Cleaned format automatically ({liveValidation.normalizedNotice})
+                </p>
+              )}
 
-                return (
-                  <button
-                    key={pid}
-                    type="button"
-                    disabled={!providerAllowed}
-                    title={
-                      !providerAllowed
-                        ? `${desc.shortName} requires 18+ account eligibility. Ages 15–17 can use Google Gemini or xAI Grok with parent/guardian authorization.`
-                        : desc.name
-                    }
-                    onClick={() => {
-                      if (!providerAllowed) return;
-                      setSelectedProvider(pid);
-                      setApiKeyInput('');
-                      setShowApiKey(false);
-                      setConfirmDeleteKey(false);
-                      setPanelFeedback(null);
-                    }}
-                    className={`p-3 rounded-xl border text-left transition-all ${
-                      !providerAllowed
-                        ? 'bg-[#F5EFEA] text-[#8C7A80] border-[#E0D2CE] opacity-65 cursor-not-allowed'
-                        : isSelected
-                        ? 'bg-[#722F45] text-white border-[#722F45] shadow-xs cursor-pointer'
-                        : 'bg-white hover:bg-[#F9ECE0] text-[#2D2226] border-[#D5A3AE]/70 cursor-pointer'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="font-bold text-xs truncate">{desc.shortName}</span>
-                      {!providerAllowed ? (
-                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-white text-[#722F45] border border-[#D5A3AE]/60 shrink-0">
-                          18+ Only
-                        </span>
-                      ) : isActiveProvider ? (
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                            isSelected
-                              ? 'bg-emerald-400/20 text-emerald-100 border border-emerald-200/40'
-                              : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
-                          }`}
-                        >
-                          Active
-                        </span>
-                      ) : null}
-                    </div>
-                    <p
-                      className={`text-[10px] mt-1 font-semibold ${
-                        !providerAllowed
-                          ? 'text-[#7A666D]'
-                          : isSelected
-                          ? 'text-[#F9ECE0]/90'
-                          : 'text-[#5A454C]'
-                      }`}
-                    >
-                      {!providerAllowed
-                        ? 'Restricted under 18'
-                        : slotStatus === 'connected'
-                        ? `Connected (${slot?.maskedKey?.slice(-4) || 'saved'})`
-                        : slotStatus === 'disconnected'
-                        ? 'Disconnected'
-                        : slotStatus === 'invalid'
-                        ? 'Invalid Key'
-                        : isGuardianAuthorizedMinor
-                        ? 'Guardian Eligible'
-                        : 'Not Connected'}
-                    </p>
-                  </button>
-                );
-              })}
+              <p className="text-[10px] text-[#6C555C] mt-1.5 leading-snug">
+                {selectedProviderMeta.freeTierAndBillingNote} Stored encrypted on the server (AES-256-GCM) and never placed in browser storage.
+              </p>
             </div>
+
+            <div className="pt-1">
+              <p className="text-[11px] font-bold text-[#722F45] mb-1.5">
+                3. Verify &amp; Save
+              </p>
+              <button
+                type="submit"
+                disabled={
+                  isKeyBusy ||
+                  !apiKeyInput.trim() ||
+                  Boolean(selectedProviderAgeRestrictionReason)
+                }
+                className="w-full py-2.5 px-4 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-50 text-white text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>
+                  {isKeyBusy
+                    ? 'Verifying with Provider...'
+                    : `Verify & Save ${selectedProviderMeta.shortName} Key`}
+                </span>
+              </button>
+              {!session.authenticated && (
+                <p className="text-[10px] text-amber-800 font-semibold mt-1.5">
+                  Sign in or create a free student account above first to save your verified key.
+                </p>
+              )}
+            </div>
+          </form>
+        </div>
+
+        {/* SECTIONS 4 & 5: Connection Status & Change API Key */}
+        <div className="p-4 sm:p-5 rounded-2xl bg-white border border-[#D5A3AE]/60 space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#722F45]">
+                4. Connection Status ({selectedProviderMeta.shortName})
+              </h3>
+              <p className="text-[11px] text-[#5A454C] mt-0.5">
+                Shows whether your saved key passed live provider verification and usage under your own quota.
+              </p>
+            </div>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border shrink-0 uppercase ${
+                isSelectedProviderVerified
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : statusValue === 'untested' || statusValue === 'disconnected'
+                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                  : statusValue === 'invalid'
+                  ? 'bg-rose-50 text-rose-800 border-rose-200'
+                  : 'bg-[#F9ECE0] text-[#722F45] border-[#D5A3AE]'
+              }`}
+            >
+              {isSelectedProviderVerified
+                ? isSelectedProviderActiveAndVerified
+                  ? 'Active & Verified'
+                  : 'Verified'
+                : statusValue.replace('_', ' ')}
+            </span>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Key Setup & Lifecycle Controls */}
-            <div className="p-5 rounded-2xl bg-white border border-[#D5A3AE]/60 space-y-4">
-              <div className="flex items-start justify-between gap-2">
+          {activeSlot?.hasStoredKey ? (
+            <div className="p-3.5 rounded-xl bg-[#F9ECE0] border border-[#D5A3AE]/60 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-bold text-[#722F45]">
-                    {selectedProviderMeta.name}
-                  </h3>
-                  <p className="text-[11px] text-[#5A454C] mt-0.5">
-                    {selectedProviderMeta.officialTermsSummary}
-                  </p>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#8C4057] block">
+                    Saved Encrypted Key
+                  </span>
+                  <code className="text-xs font-mono font-bold text-[#2D2226]">
+                    {activeSlot.maskedKey || '••••••••••••'}
+                  </code>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {byokStatus?.activeProvider !== selectedProvider && (
+                {activeSlot.lastTestedAt && (
+                  <span className="text-[10px] text-[#5A454C]">
+                    Last Tested: {new Date(activeSlot.lastTestedAt).toLocaleString()}
+                  </span>
+                )}
+              </div>
+
+              {activeSlot.lastTestMessage && (
+                <p className="text-[11px] text-[#4A383E] pt-1.5 border-t border-[#D5A3AE]/40">
+                  {activeSlot.lastTestMessage}
+                </p>
+              )}
+
+              {activeSlot.supportedModelsChecked && activeSlot.supportedModelsChecked.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 pt-1">
+                  <Cpu className="w-3.5 h-3.5 text-[#722F45] mr-0.5" />
+                  {activeSlot.supportedModelsChecked.map((modelId) => (
+                    <span
+                      key={modelId}
+                      className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200 text-[10px] font-mono font-semibold"
+                    >
+                      {modelId}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-[#D5A3AE]/40 space-y-2">
+                <p className="text-[11px] font-bold text-[#722F45]">5. Change API Key</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isKeyBusy}
+                    onClick={handleTestConnection}
+                    className="px-3 py-1.5 rounded-lg bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-60 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isKeyBusy ? 'animate-spin' : ''}`} />
+                    <span>Test Connection</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isKeyBusy}
+                    onClick={startReplaceKeyFlow}
+                    className="px-3 py-1.5 rounded-lg border border-[#D5A3AE] bg-white hover:bg-[#FFF9F2] text-[#722F45] text-[11px] font-bold cursor-pointer"
+                  >
+                    Replace Key
+                  </button>
+
+                  {isSelectedProviderVerified && byokStatus?.activeProvider !== selectedProvider && (
                     <button
                       type="button"
                       disabled={isKeyBusy}
                       onClick={() => void handleSetActiveProvider(selectedProvider)}
-                      className="px-2.5 py-1 rounded-full border border-[#722F45]/40 bg-[#FAF6F0] hover:bg-[#F9ECE0] text-[#722F45] text-[10px] font-bold cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      Set as Active Provider
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Use as Active</span>
                     </button>
                   )}
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border shrink-0 uppercase ${
-                      statusValue === 'connected'
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                        : statusValue === 'disconnected'
-                        ? 'bg-amber-50 text-amber-800 border-amber-200'
-                        : statusValue === 'invalid'
-                        ? 'bg-rose-50 text-rose-800 border-rose-200'
-                        : 'bg-[#F9ECE0] text-[#722F45] border-[#D5A3AE]'
-                    }`}
-                  >
-                    {statusValue.replace('_', ' ')}
-                  </span>
-                </div>
-              </div>
 
-              {activeSlot?.hasStoredKey && (
-                <div className="p-3.5 rounded-xl bg-[#F9ECE0] border border-[#D5A3AE]/60 space-y-2 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#8C4057] block">
-                        Stored Masked Key Preview ({selectedProviderMeta.shortName})
-                      </span>
-                      <code className="text-xs font-mono font-bold text-[#2D2226]">
-                        {activeSlot.maskedKey || '••••••••••••'}
-                      </code>
-                    </div>
-                    <div className="text-right text-[11px] text-[#5A454C]">
-                      {activeSlot.updatedAt && (
-                        <span>
-                          Updated: {new Date(activeSlot.updatedAt).toLocaleDateString()}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {activeSlot.lastTestMessage && (
-                    <p className="text-[11px] text-[#4A383E] pt-1.5 border-t border-[#D5A3AE]/40">
-                      <strong>Last Connection Check:</strong> {activeSlot.lastTestMessage}
-                      {activeSlot.lastTestedAt
-                        ? ` (${new Date(activeSlot.lastTestedAt).toLocaleString()})`
-                        : ''}
-                    </p>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {statusValue === 'disconnected' ? (
                     <button
                       type="button"
                       disabled={isKeyBusy}
-                      onClick={handleTestConnection}
-                      className="px-3 py-1.5 rounded-lg bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-60 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      onClick={handleReconnect}
+                      className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isKeyBusy ? 'animate-spin' : ''}`} />
-                      <span>Test Connection</span>
+                      <PlugZap className="w-3.5 h-3.5" />
+                      <span>Reconnect</span>
                     </button>
-
-                    {statusValue === 'connected' && byokStatus?.activeProvider !== selectedProvider && (
-                      <button
-                        type="button"
-                        disabled={isKeyBusy}
-                        onClick={() => void handleSetActiveProvider(selectedProvider)}
-                        className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Use as Active AI</span>
-                      </button>
-                    )}
-
-                    {statusValue === 'disconnected' ? (
-                      <button
-                        type="button"
-                        disabled={isKeyBusy}
-                        onClick={handleReconnect}
-                        className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <PlugZap className="w-3.5 h-3.5" />
-                        <span>Reconnect Key</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={isKeyBusy}
-                        onClick={handleDisconnect}
-                        className="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Unplug className="w-3.5 h-3.5" />
-                        <span>Disconnect Key</span>
-                      </button>
-                    )}
-
-                    {!confirmDeleteKey ? (
-                      <button
-                        type="button"
-                        disabled={isKeyBusy}
-                        onClick={() => setConfirmDeleteKey(true)}
-                        className="px-3 py-1.5 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete Key</span>
-                      </button>
-                    ) : (
-                      <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-lg">
-                        <span className="text-[11px] font-bold text-rose-800">Confirm delete?</span>
-                        <button
-                          type="button"
-                          disabled={isKeyBusy}
-                          onClick={handleDeleteKey}
-                          className="px-2 py-0.5 rounded bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
-                        >
-                          Yes, Delete
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteKey(false)}
-                          className="px-2 py-0.5 rounded border border-[#D5A3AE] bg-white text-[#5A454C] text-[10px] font-bold cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <form onSubmit={handleSaveApiKey} autoComplete="off" className="space-y-3">
-                <div>
-                  <label
-                    htmlFor="byok-credential-input"
-                    className="block text-xs font-bold text-[#2D2226] mb-1"
-                  >
-                    {activeSlot?.hasStoredKey
-                      ? `Replace / Update ${selectedProviderMeta.shortName} API Key`
-                      : `Paste Your ${selectedProviderMeta.shortName} API Key`}
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="byok-credential-input"
-                      name={`byok-${selectedProvider}-credential`}
-                      type={showApiKey ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      autoCorrect="off"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      data-lpignore="true"
-                      data-1p-ignore="true"
-                      data-bwignore="true"
-                      value={apiKeyInput}
-                      onChange={(e) => setApiKeyInput(e.target.value)}
-                      placeholder={selectedProviderMeta.placeholder}
-                      className="w-full pl-3.5 pr-20 py-2.5 rounded-xl border border-[#D5A3AE] bg-[#FFF9F2] text-xs font-mono text-[#2D2226] focus:outline-none focus:ring-2 focus:ring-[#722F45]"
-                    />
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => setShowApiKey((v) => !v)}
-                      aria-label={showApiKey ? 'Hide API Key' : 'Show API Key'}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 px-2 py-1 rounded-lg bg-[#F9ECE0] hover:bg-[#E8D5C4] text-[#722F45] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      disabled={isKeyBusy}
+                      onClick={handleDisconnect}
+                      className="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      <span>{showApiKey ? 'Hide' : 'Show'}</span>
+                      <Unplug className="w-3.5 h-3.5" />
+                      <span>Disconnect</span>
                     </button>
-                  </div>
-
-                  {liveValidation && !liveValidation.valid && (
-                    <p className="text-[11px] font-semibold text-rose-700 mt-1">
-                      {liveValidation.error}
-                    </p>
-                  )}
-                  {liveValidation && liveValidation.valid && liveValidation.normalizedNotice && (
-                    <p className="text-[11px] font-semibold text-emerald-700 mt-1">
-                      Format valid ({liveValidation.normalizedNotice})
-                    </p>
                   )}
 
-                  <p className="text-[10px] text-[#6C555C] mt-1">
-                    {selectedProviderMeta.freeTierAndBillingNote} Cleared from browser memory immediately on submit and stored AES-256-GCM encrypted server-side.
-                  </p>
-                </div>
-
-                <label className="flex items-center gap-2 text-[11px] font-semibold text-[#4A383E] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={verifyBeforeSave}
-                    onChange={(e) => setVerifyBeforeSave(e.target.checked)}
-                    className="accent-[#722F45]"
-                  />
-                  <span>Run live {selectedProviderMeta.shortName} connection verification before saving</span>
-                </label>
-
-                <button
-                  type="submit"
-                  disabled={isKeyBusy || !apiKeyInput.trim()}
-                  className="w-full py-2.5 px-4 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-50 text-white text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2"
-                >
-                  <KeyRound className="w-4 h-4" />
-                  <span>
-                    {isKeyBusy
-                      ? 'Saving & Verifying...'
-                      : activeSlot?.hasStoredKey
-                      ? `Update & Verify ${selectedProviderMeta.shortName} Key`
-                      : `Save & Verify ${selectedProviderMeta.shortName} Key`}
-                  </span>
-                </button>
-              </form>
-            </div>
-
-            {/* API Usage Dashboard */}
-            <div className="p-5 rounded-2xl bg-white border border-[#D5A3AE]/60 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-[#722F45]" />
-                  <h3 className="text-sm font-bold text-[#722F45]">
-                    Usage &amp; Quota Monitor ({selectedProviderMeta.shortName})
-                  </h3>
-                </div>
-                <span className="text-[11px] font-semibold text-[#5A454C]">
-                  {byokStatus?.activeProvider === selectedProvider ? 'Active Engine' : 'Standby Slot'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
-                <div className="p-2.5 rounded-xl bg-[#F9ECE0] border border-[#D5A3AE]/50">
-                  <span className="block text-lg font-extrabold text-[#722F45]">
-                    {activeSlot?.usage?.totalRequests ?? 0}
-                  </span>
-                  <span className="text-[10px] font-semibold text-[#5A454C]">Total Calls</span>
-                </div>
-                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
-                  <span className="block text-lg font-extrabold text-emerald-800">
-                    {activeSlot?.usage?.successfulRequests ?? 0}
-                  </span>
-                  <span className="text-[10px] font-semibold text-emerald-900">Successful</span>
-                </div>
-                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
-                  <span className="block text-lg font-extrabold text-amber-800">
-                    {activeSlot?.usage?.quotaExceededCount ?? 0}
-                  </span>
-                  <span className="text-[10px] font-semibold text-amber-900">Quota Hits</span>
-                </div>
-                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
-                  <span className="block text-lg font-extrabold text-rose-800">
-                    {activeSlot?.usage?.failedRequests ?? 0}
-                  </span>
-                  <span className="text-[10px] font-semibold text-rose-900">Failed</span>
-                </div>
-              </div>
-
-              {/* Per-Feature Breakdown */}
-              <div className="space-y-1.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[#8C4057] block">
-                  Requests by Feature (Your Account Only)
-                </span>
-                {featureUsageEntries.length === 0 ? (
-                  <p className="text-[11px] text-[#6C555C] bg-[#FAF6F0] p-2.5 rounded-lg border border-[#E8D5C4]">
-                    No AI requests logged yet under {selectedProviderMeta.shortName}. Try AI Chat, Socratic Mentor, Aptitude Generator, Weekly AI Quiz, or Textbook Study Kit after connecting your key.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {featureUsageEntries.map(([featureKey, count]) => (
-                      <span
-                        key={featureKey}
-                        className="px-2.5 py-1 rounded-lg bg-[#F9ECE0] border border-[#D5A3AE]/50 text-[11px] font-semibold text-[#2D2226]"
+                  {!confirmDeleteKey ? (
+                    <button
+                      type="button"
+                      disabled={isKeyBusy}
+                      onClick={() => setConfirmDeleteKey(true)}
+                      className="px-3 py-1.5 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Key</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-lg">
+                      <span className="text-[11px] font-bold text-rose-800">Delete?</span>
+                      <button
+                        type="button"
+                        disabled={isKeyBusy}
+                        onClick={handleDeleteKey}
+                        className="px-2 py-0.5 rounded bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
                       >
-                        {FEATURE_LABELS[featureKey] || featureKey}:{' '}
-                        <strong className="text-[#722F45]">{count}</strong>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Verified Supported Models */}
-              <div className="space-y-1.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[#8C4057] flex items-center gap-1">
-                  <Cpu className="w-3.5 h-3.5" />
-                  <span>Verified Models Checked</span>
-                </span>
-                {activeSlot?.supportedModelsChecked && activeSlot.supportedModelsChecked.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {activeSlot.supportedModelsChecked.map((modelId) => (
-                      <span
-                        key={modelId}
-                        className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200 text-[10px] font-mono font-semibold"
+                        Yes
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteKey(false)}
+                        className="px-2 py-0.5 rounded border border-[#D5A3AE] bg-white text-[#5A454C] text-[10px] font-bold cursor-pointer"
                       >
-                        {modelId}
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-[#6C555C]">
-                    Click <strong>Test Connection</strong> after saving your key to check active {selectedProviderMeta.shortName} model availability.
-                  </p>
-                )}
-              </div>
-
-              {/* Multimodal Capability Note for non-Gemini BYOK */}
-              {selectedProvider !== 'google_gemini' && (
-                <p className="text-[11px] text-[#5A454C] bg-[#FAF6F0] p-2.5 rounded-lg border border-[#E8D5C4]">
-                  <strong>Note:</strong> Chat, Socratic Mentor, Aptitude Generator, Weekly Quizzes, and Textbook Study Kits run directly on your {selectedProviderMeta.shortName} key{selectedProvider === 'xai_grok' || selectedProvider === 'openai' || selectedProvider === 'anthropic' ? ' (including image analysis)' : ''}. Live Voice Coaching &amp; scanned PDF OCR require a connected Google Gemini BYOK key.
-                </p>
-              )}
-
-              {/* Sanitized Recent Errors */}
-              {activeSlot?.recentErrors && activeSlot.recentErrors.length > 0 && (
-                <div className="space-y-1.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700 block">
-                    Recent Sanitized Connection &amp; Quota Messages
-                  </span>
-                  <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                    {activeSlot.recentErrors.slice(0, 5).map((errEntry, idx) => (
-                      <div
-                        key={`${errEntry.timestamp}-${idx}`}
-                        className="p-2 rounded-lg bg-rose-50/70 border border-rose-200 text-[11px] text-rose-950"
-                      >
-                        <div className="flex items-center justify-between gap-2 font-bold text-[10px] text-rose-800">
-                          <span>
-                            {FEATURE_LABELS[errEntry.feature] || errEntry.feature} (HTTP{' '}
-                            {errEntry.statusCode || 500})
-                          </span>
-                          <span>{new Date(errEntry.timestamp).toLocaleTimeString()}</span>
-                        </div>
-                        <p className="mt-0.5 leading-snug">{errEntry.message}</p>
-                      </div>
-                    ))}
-                  </div>
+                        Cancel
+                      </button>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Step 3: Provider-Specific Setup Guide (18+ OR Parent/Guardian Assisted for Ages 15-17) */}
-      {isByokPermittedForStudent && (
-        <div className="rounded-2xl bg-[#F9ECE0] border border-[#D5A3AE]/60 overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setShowGuide((v) => !v)}
-            className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#F3E2D2] transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-[#722F45] shrink-0" />
-              <div>
-                <h3 className="text-xs sm:text-sm font-bold text-[#722F45]">
-                  {isGuardianAuthorizedMinor
-                    ? `Parent / Guardian Assisted Setup Guide: ${selectedProviderMeta.shortName} (Ages 15–17)`
-                    : `How to Get & Connect Your ${selectedProviderMeta.shortName} API Key (18+ Guide)`}
-                </h3>
-                <p className="text-[11px] text-[#5A454C]">
-                  {isGuardianAuthorizedMinor
-                    ? `Parent or guardian creates and manages the ${selectedProviderMeta.shortName} key in ${selectedProviderMeta.consoleName} on their adult account.`
-                    : `Step-by-step setup in ${selectedProviderMeta.consoleName}, official age compliance, and separate billing responsibility.`}
-                </p>
               </div>
             </div>
-            {showGuide ? (
-              <ChevronUp className="w-4 h-4 text-[#722F45] shrink-0" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-[#722F45] shrink-0" />
-            )}
-          </button>
-
-          {showGuide && (
-            <div className="p-5 pt-2 border-t border-[#D5A3AE]/40 space-y-4 bg-white/70">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {selectedProviderMeta.setupSteps.map((stepText, idx) => (
-                  <div
-                    key={idx}
-                    className="p-3 rounded-xl bg-white border border-[#D5A3AE]/50 flex items-start gap-2.5 text-xs"
-                  >
-                    <span className="w-6 h-6 rounded-full bg-[#722F45] text-white font-bold text-[11px] flex items-center justify-center shrink-0">
-                      {idx + 1}
-                    </span>
-                    <p className="text-[11px] text-[#4A383E] leading-relaxed">{stepText}</p>
-                  </div>
-                ))}
-              </div>
-
-              {selectedProvider === 'google_gemini' && (
-                <details className="rounded-xl bg-white border border-[#D5A3AE]/50 p-3 text-xs">
-                  <summary className="font-bold text-[#722F45] cursor-pointer">
-                    View Detailed 10-Step Google AI Studio Walkthrough
-                  </summary>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 mt-3">
-                    {TEN_STEP_GUIDE.map((item) => (
-                      <div
-                        key={item.step}
-                        className="p-2.5 rounded-lg bg-[#FAF4EE] border border-[#D5A3AE]/40 flex items-start gap-2"
-                      >
-                        <span className="w-5 h-5 rounded-full bg-[#722F45] text-white font-bold text-[10px] flex items-center justify-center shrink-0">
-                          {item.step}
-                        </span>
-                        <div>
-                          <p className="font-bold text-[#2D2226]">{item.title}</p>
-                          <p className="text-[11px] text-[#5A454C]">{item.detail}</p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-[#FAF4EE] border border-[#D5A3AE]/60 text-xs">
-                <div className="flex items-start gap-2 text-[11px] text-[#4A383E] max-w-3xl">
-                  <Info className="w-4 h-4 text-[#722F45] shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <p className="font-bold text-[#722F45]">
-                      Standard PathFinder Subscription Rules &bull; Separate Provider API Billing
-                    </p>
-                    <p className="leading-relaxed">
-                      All students follow existing PathFinder AI subscription and access rules, and no developer personal key is used. {selectedProviderMeta.freeTierAndBillingNote}
-                    </p>
-                    <p className="leading-relaxed text-[#6C555C]">
-                      Your API key is AES-256-GCM encrypted per studentId &amp; provider, isolated behind signed HttpOnly cookies, and never placed in browser storage.
-                    </p>
-                  </div>
-                </div>
-                <a
-                  href={selectedProviderMeta.consoleUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3.5 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
-                >
-                  <span>Open {selectedProviderMeta.consoleName}</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
+          ) : (
+            <div className="p-4 rounded-xl bg-[#FAF4EE] border border-[#D5A3AE]/50 space-y-2 text-xs">
+              <p className="font-bold text-[#722F45]">
+                No {selectedProviderMeta.shortName} key saved yet
+              </p>
+              <p className="text-[11px] text-[#5A454C] leading-relaxed">
+                Paste your key on the left and click <strong>Verify &amp; Save</strong>. PathFinder never falls back to the developer&apos;s API key, so live AI stays off until your own key passes verification.
+              </p>
             </div>
           )}
+
+          {/* Usage Summary (Your Own Quota Only) */}
+          <div className="space-y-2.5 pt-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-[#722F45] inline-flex items-center gap-1.5">
+                <Activity className="w-3.5 h-3.5" />
+                <span>Your {selectedProviderMeta.shortName} Quota Usage</span>
+              </span>
+              {featureUsageEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowUsageDetails((v) => !v)}
+                  className="text-[10px] font-bold text-[#8C4057] hover:underline cursor-pointer"
+                >
+                  {showUsageDetails ? 'Hide Feature Breakdown' : 'View Feature Breakdown'}
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+              <div className="p-2 rounded-xl bg-[#F9ECE0] border border-[#D5A3AE]/50">
+                <span className="block text-base font-extrabold text-[#722F45]">
+                  {activeSlot?.usage?.totalRequests ?? 0}
+                </span>
+                <span className="text-[10px] font-semibold text-[#5A454C]">Total Calls</span>
+              </div>
+              <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200">
+                <span className="block text-base font-extrabold text-emerald-800">
+                  {activeSlot?.usage?.successfulRequests ?? 0}
+                </span>
+                <span className="text-[10px] font-semibold text-emerald-900">Successful</span>
+              </div>
+              <div className="p-2 rounded-xl bg-amber-50 border border-amber-200">
+                <span className="block text-base font-extrabold text-amber-800">
+                  {activeSlot?.usage?.quotaExceededCount ?? 0}
+                </span>
+                <span className="text-[10px] font-semibold text-amber-900">Quota Hits</span>
+              </div>
+              <div className="p-2 rounded-xl bg-rose-50 border border-rose-200">
+                <span className="block text-base font-extrabold text-rose-800">
+                  {activeSlot?.usage?.failedRequests ?? 0}
+                </span>
+                <span className="text-[10px] font-semibold text-rose-900">Failed</span>
+              </div>
+            </div>
+
+            {showUsageDetails && featureUsageEntries.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {featureUsageEntries.map(([featureKey, count]) => (
+                  <span
+                    key={featureKey}
+                    className="px-2.5 py-1 rounded-lg bg-[#F9ECE0] border border-[#D5A3AE]/50 text-[11px] font-semibold text-[#2D2226]"
+                  >
+                    {FEATURE_LABELS[featureKey] || featureKey}:{' '}
+                    <strong className="text-[#722F45]">{count}</strong>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {activeSlot?.recentErrors && activeSlot.recentErrors.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700 block">
+                  Recent Sanitized Provider Errors
+                </span>
+                <div className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
+                  {activeSlot.recentErrors.slice(0, 4).map((errEntry, idx) => (
+                    <div
+                      key={`${errEntry.timestamp}-${idx}`}
+                      className="p-2 rounded-lg bg-rose-50/70 border border-rose-200 text-[11px] text-rose-950"
+                    >
+                      <span className="font-bold text-[10px] text-rose-800 block">
+                        {FEATURE_LABELS[errEntry.feature] || errEntry.feature} (HTTP {errEntry.statusCode || 500})
+                      </span>
+                      <p className="leading-snug">{errEntry.message}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
-      )}
+      </div>
+
+      {/* Collapsible Step-by-Step Setup Guide */}
+      <div className="rounded-2xl bg-[#F9ECE0] border border-[#D5A3AE]/60 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowGuide((v) => !v)}
+          className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#F3E2D2] transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-[#722F45] shrink-0" />
+            <div>
+              <h3 className="text-xs sm:text-sm font-bold text-[#722F45]">
+                How to Get Your {selectedProviderMeta.shortName} API Key
+              </h3>
+              <p className="text-[11px] text-[#5A454C]">
+                Quick steps to create a key inside {selectedProviderMeta.consoleName}.
+              </p>
+            </div>
+          </div>
+          {showGuide ? (
+            <ChevronUp className="w-4 h-4 text-[#722F45] shrink-0" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-[#722F45] shrink-0" />
+          )}
+        </button>
+
+        {showGuide && (
+          <div className="p-5 pt-3 border-t border-[#D5A3AE]/40 space-y-3 bg-white/75">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {selectedProviderMeta.setupSteps.map((stepText, idx) => (
+                <div
+                  key={idx}
+                  className="p-3 rounded-xl bg-white border border-[#D5A3AE]/50 flex items-start gap-2.5 text-xs"
+                >
+                  <span className="w-6 h-6 rounded-full bg-[#722F45] text-white font-bold text-[11px] flex items-center justify-center shrink-0">
+                    {idx + 1}
+                  </span>
+                  <p className="text-[11px] text-[#4A383E] leading-relaxed">{stepText}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-[11px] text-[#5A454C]">
+              <span>
+                Keys are AES-256-GCM encrypted per studentId &amp; provider, isolated behind signed HttpOnly cookies, and never stored in browser storage.
+              </span>
+              <a
+                href={selectedProviderMeta.consoleUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3.5 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
+              >
+                <span>Open {selectedProviderMeta.consoleName}</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          </div>
+        )}
+      </div>
     </section>
   );
 };

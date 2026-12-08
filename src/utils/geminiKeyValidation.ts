@@ -40,14 +40,14 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     consoleUrl: 'https://aistudio.google.com/apikey',
     minAge: 18,
     officialTermsSummary:
-      'Gemini API Additional Terms require account holders and API clients to be 18 years of age or older and prohibit under-18 deployment.',
+      '18+ only: Google Gemini API Additional Terms require users to be 18+ and strictly prohibit under-18 API access or under-18 API clients.',
     freeTierAndBillingNote:
-      'Third-party Google Gemini API usage fees and quotas belong strictly to the Google AI Studio / Cloud account holder and are separate from PathFinder AI subscription fees.',
+      'Third-party Google Gemini API usage fees and quotas belong strictly to your Google AI Studio / Cloud account and are separate from PathFinder AI subscription fees.',
     setupSteps: [
-      'Open Google AI Studio (aistudio.google.com) on an 18+ eligible Google account (or a parent/guardian-managed Google account for ages 15–17).',
-      'Sign in and choose "Get API key" / "API Keys" from the navigation menu.',
-      'Click "Create API key" and link or create a Google Cloud project.',
-      'Copy the generated key (without surrounding quotes or spaces) and verify here against the Gemini API.',
+      'Open Google AI Studio (aistudio.google.com) using your verified 18+ Google account.',
+      'Sign in and open "Get API key" / "API Keys" from the left menu.',
+      'Click "Create API key" and select or create a Google Cloud project.',
+      'Copy the generated key (without quotes or spaces) and click Verify & Save below.',
     ],
   },
   xai_grok: {
@@ -60,14 +60,14 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     consoleUrl: 'https://console.x.ai',
     minAge: 18,
     officialTermsSummary:
-      'xAI Terms set a 13+ consumer floor with parental permission and require adult legal capacity (18+) for self-serve xAI Console developer API accounts & billing.',
+      '18+ only: xAI Enterprise & API Console Terms strictly require users to be 18+ (guardian consent does not apply to developer console or API agreements).',
     freeTierAndBillingNote:
-      'Third-party xAI Grok API token usage, quotas, and prepaid credits belong strictly to the xAI Console account holder and are separate from PathFinder AI subscription fees.',
+      'Third-party xAI Grok API token usage, quotas, and prepaid credits belong strictly to your own xAI Console account and are separate from PathFinder AI subscription fees.',
     setupSteps: [
-      'Open console.x.ai and sign in with an 18+ xAI developer account (or a parent/guardian-managed xAI Console account for ages 15–17).',
-      'Navigate to API Keys in your xAI Console workspace.',
+      'Open console.x.ai and sign in with your verified 18+ xAI developer account.',
+      'Navigate to API Keys inside your xAI Console workspace.',
       'Click "Create API key" and copy your key (without quotes or spaces).',
-      'Paste the key here and click Save & Verify Key to connect xAI Grok independently.',
+      'Paste the key below and click Verify & Save to test and store it securely.',
     ],
   },
   openai: {
@@ -78,16 +78,16 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     placeholder: 'Paste your OpenAI API key',
     consoleName: 'OpenAI Platform',
     consoleUrl: 'https://platform.openai.com/api-keys',
-    minAge: 18,
+    minAge: 13,
     officialTermsSummary:
-      'OpenAI general terms set a 13+ minimum with guardian consent, while self-serve platform.openai.com developer API accounts and billing credentials require adult legal contractual capacity (18+).',
+      '18+ self-serve, or ages 13–17 with confirmed parent/legal guardian permission and a guardian-managed OpenAI API billing account under OpenAI Terms.',
     freeTierAndBillingNote:
-      'Third-party OpenAI API token usage, quotas, and prepaid credits are billed solely to your own OpenAI Platform account and are separate from PathFinder AI subscription fees.',
+      'Third-party OpenAI API token usage, quotas, and prepaid credits belong strictly to the connected OpenAI Platform account and are separate from PathFinder AI subscription fees.',
     setupSteps: [
-      'Open platform.openai.com and sign in to your own OpenAI developer account (18+).',
+      'Open platform.openai.com using your 18+ account (or a parent/guardian-managed account for ages 13–17).',
       'Navigate to Dashboard -> API keys in your organization or personal project.',
-      'Click "Create new secret key", copy the key cleanly, and store it securely.',
-      'Paste the key here and click Save & Verify Key. Check your OpenAI usage limits separately.',
+      'Click "Create new secret key" and copy the key cleanly.',
+      'Paste the key below and click Verify & Save. Check your OpenAI usage limits separately.',
     ],
   },
   anthropic: {
@@ -100,14 +100,14 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     consoleUrl: 'https://console.anthropic.com/settings/keys',
     minAge: 18,
     officialTermsSummary:
-      'Anthropic Consumer Terms require 18+, and Commercial API Console accounts require full legal capacity (18+) to accept commercial agreements and billing.',
+      '18+ only: Anthropic Consumer and Commercial Terms strictly require users to be 18 years of age or older.',
     freeTierAndBillingNote:
       'Third-party Claude API credit balance and usage fees belong exclusively to your own Anthropic Console account and are separate from PathFinder AI subscription fees.',
     setupSteps: [
-      'Open console.anthropic.com and sign in to your adult Anthropic Console account.',
+      'Open console.anthropic.com and sign in to your 18+ Anthropic Console account.',
       'Go to Settings -> API Keys and click "Create Key".',
       'Copy the generated key once shown (Anthropic only shows full keys once).',
-      'Paste the key here and click Save & Verify Key.',
+      'Paste the key below and click Verify & Save.',
     ],
   },
   mistral: {
@@ -118,16 +118,16 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     placeholder: 'Paste your Mistral API key',
     consoleName: 'Mistral Console',
     consoleUrl: 'https://console.mistral.ai/api-keys',
-    minAge: 18,
+    minAge: 13,
     officialTermsSummary:
-      'Mistral Terms allow minors only with guardian permission on consumer products, while commercial La Plateforme API accounts & billing require adult legal capacity (18+).',
+      '18+ self-serve, or ages 13–17 with confirmed parent/legal guardian permission and a guardian-authorized La Plateforme account under Mistral Terms.',
     freeTierAndBillingNote:
-      'Third-party Mistral Experiment limits and La Plateforme API charges belong strictly to your own Mistral account and are separate from PathFinder AI subscription fees.',
+      'Third-party Mistral Experiment limits and La Plateforme API charges belong strictly to the connected Mistral account and are separate from PathFinder AI subscription fees.',
     setupSteps: [
-      'Open console.mistral.ai and sign in to your verified 18+ account.',
+      'Open console.mistral.ai using your 18+ account (or a parent/guardian-managed account for ages 13–17).',
       'Open API Keys -> "Create new key".',
       'Copy the generated API key without spaces or surrounding quotes.',
-      'Paste the key here and click Save & Verify Key.',
+      'Paste the key below and click Verify & Save.',
     ],
   },
   groq: {
@@ -140,14 +140,14 @@ export const BYOK_PROVIDER_CATALOG: Record<ByokProviderId, ByokProviderDescripto
     consoleUrl: 'https://console.groq.com/keys',
     minAge: 18,
     officialTermsSummary:
-      'Groq Services Agreement states GroqCloud is not for consumer use and is not directed to individuals under 18 (18+ verified developer accounts only).',
+      '18+ only: Groq Services Agreement specifies GroqCloud is non-consumer and requires adult legal contractual capacity (18+).',
     freeTierAndBillingNote:
       'Third-party GroqCloud rate limits and developer tier charges belong strictly to your own GroqCloud account and are separate from PathFinder AI subscription fees.',
     setupSteps: [
       'Open console.groq.com and sign in with your 18+ account.',
       'Open API Keys and click "Create API Key".',
       'Copy the generated key without spaces or quotes.',
-      'Paste the key here and click Save & Verify Key.',
+      'Paste the key below and click Verify & Save.',
     ],
   },
 };
