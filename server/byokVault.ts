@@ -1540,7 +1540,8 @@ export function resolveStudentActiveByokCredential(
 
 export function resolveStudentGeminiClient(
   studentId: string,
-  feature: string
+  feature: string,
+  options?: { apiVersion?: string }
 ): {
   ai: GoogleGenAI;
   apiKey: string;
@@ -1550,6 +1551,7 @@ export function resolveStudentGeminiClient(
   const cred = resolveStudentActiveByokCredential(studentId, feature, 'google_gemini');
   const ai = new GoogleGenAI({
     apiKey: cred.apiKey,
+    ...(options?.apiVersion ? { apiVersion: options.apiVersion } : {}),
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',

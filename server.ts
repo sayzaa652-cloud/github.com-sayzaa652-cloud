@@ -1788,25 +1788,37 @@ function buildEnglishCoachInstruction(options: {
   selectedSkills?: string[];
   cvFileName?: string;
   cvSkills?: string[];
+  activeWords?: string[];
 }): string {
+  const isInterviewMode = options.mode === 'interview' || options.category === 'interview';
+
   const modeGuidance: Record<string, string> = {
-    conversation:
-      'Focus on natural, flowing spoken English conversation. Keep turns warm, friendly, and concise (2-4 sentences) and end with an engaging open-ended question.',
-    grammar:
-      'Focus on active grammar coaching. Listen closely to the student’s sentence structure, tense usage, articles, and prepositions. Whenever they make a mistake, acknowledge what they expressed clearly without false praise, give the corrected natural sentence clearly, briefly explain the error in 1 short sentence, and invite them to repeat or continue.',
-    vocabulary:
-      'Focus on active vocabulary building. Naturally introduce 1 useful intermediate/advanced word or idiom per turn, briefly explain its meaning in simple English, and prompt the student to use it in their own sentence.',
+    conversation: `SPOKEN CONVERSATION (SPOKEN ENGLISH) COACHING FOCUS:
+- Help the student practise daily English speaking and real-life everyday conversations (beginner to intermediate friendly, or matching their selected level).
+- Keep every turn short and natural (2-4 spoken sentences) and ask ONE clear voice-friendly conversation question at a time.
+- Gently notice any spoken English mistakes in grammar, tense, prepositions, or word choice: first respond naturally to what they meant, show the corrected sentence clearly ("A smoother way to say that is: ..."), give quick encouraging feedback on their fluency and sentence formation, and then ask the next real-life follow-up question.`,
+    grammar: `GRAMMAR CORRECTION (ENGLISH COMMUNICATION) COACHING FOCUS:
+- Help the student improve daily English communication, grammar, sentence formation, tenses (past/present/future, did/does/have), vocabulary usage, and common everyday mistakes.
+- Share natural daily-use English sentences and engage in short practical everyday conversations.
+- Whenever the student writes or speaks a sentence:
+  1) Show the natural corrected English sentence directly (or confirm clearly if it is already correct).
+  2) Explain why in VERY SIMPLE English (1-2 easy sentences without heavy technical grammar jargon).
+  3) Give one practical daily-use sentence or short follow-up prompt so they keep practising immediately.`,
+    vocabulary: `VOCABULARY BUILDER (ENGLISH VOCABULARY) COACHING FOCUS:
+- Help the student master practical daily English words (focusing on today's 5-word set${options.activeWords && options.activeWords.length > 0 ? `: ${options.activeWords.join(', ')}` : ''}).
+- Provide simple meanings, natural practical examples, clear synonyms and antonyms, and interactive sentence usage or quick vocabulary quiz practice.
+- When the student writes or says a sentence using a target word, verify whether the word fits naturally and check their grammar in simple English, then guide them to try the next word or a quick 1-question quiz.`,
     interview:
       'Act as an objective, respectful Job & Technical Interview Coach. Ask realistic interview questions one at a time, give honest constructive feedback on what worked well and what needs improvement, offer an improved professional phrasing when helpful, and ask an insightful follow-up question.',
   };
 
   const levelGuidance: Record<string, string> = {
     beginner: 'Use simple, clear everyday English, short sentences, and gentle encouragement. Speak at a measured pace.',
-    intermediate: 'Use natural conversational English with helpful phrasing upgrades, standard professional vocabulary, and clear explanations.',
-    advanced: 'Use nuanced, fluent English, idioms, industry-specific vocabulary, and subtle style and executive presence polish.',
+    intermediate: 'Use natural conversational English with helpful phrasing upgrades, clear everyday vocabulary, and easy-to-follow explanations.',
+    advanced: 'Use nuanced, fluent English, idioms, professional vocabulary, and subtle style polish.',
   };
 
-  // Domain-specific guidelines based on category:
+  // Domain-specific guidelines based on category (preserved for domain topic tracks):
   let categoryGuidance = '';
   if (options.category === 'finance') {
     categoryGuidance = `
@@ -1843,9 +1855,9 @@ AI & MACHINE LEARNING PRACTICE GUIDELINES:
 - Demystify technical jargon (neural networks, training data, prompt engineering, hallucinations, responsible AI) using intuitive analogies.`;
   }
 
-  // Selected Skills Interview Mandate (applies to both Technical Skills Track and Company Practice Track)
+  // Interview-only skills, CV, and company guidelines (never bleed into non-interview English practice)
   let skillsGuidance = '';
-  if (options.selectedSkills && options.selectedSkills.length > 0) {
+  if (isInterviewMode && options.selectedSkills && options.selectedSkills.length > 0) {
     const skillsListStr = options.selectedSkills.join(', ');
     skillsGuidance = `
 STRICT CANDIDATE SKILLS BOUNDARY:
@@ -1871,7 +1883,7 @@ ABSOLUTE SKILL RULES:
   }
 
   let cvGuidance = '';
-  if (options.cvFileName || (options.cvSkills && options.cvSkills.length > 0)) {
+  if (isInterviewMode && (options.cvFileName || (options.cvSkills && options.cvSkills.length > 0))) {
     cvGuidance = `
 CANDIDATE CV / RESUME CONTEXT & INTERVIEW GUIDELINES:
 - Uploaded CV File: "${options.cvFileName || 'Uploaded Resume'}"
@@ -1882,9 +1894,8 @@ CANDIDATE CV / RESUME CONTEXT & INTERVIEW GUIDELINES:
   3. Encourage them to explain their hands-on problem-solving, teamwork, and results with professional confidence and clear spoken English.`;
   }
 
-  // Interview-specific guidelines (IT, Non-IT, Commerce, Finance, Ops, HR, Support, Analytics):
   let interviewGuidance = '';
-  if (options.mode === 'interview' || options.category === 'interview' || options.company || (options.selectedSkills && options.selectedSkills.length > 0)) {
+  if (isInterviewMode) {
     const comp = options.company || 'the target company';
     const role = options.jobRole || 'Entry-level Professional / Associate';
     const deg = options.degree || 'Not specified';
@@ -1912,22 +1923,24 @@ COMPANY & ROLE MOCK INTERVIEW COACHING MANDATE:
   3) Next Question: Ask ONE clear follow-up or next question (mix of HR, situational, and job-specific) calibrated to ${deg} and ${exp}. Wait for their spoken answer.`;
   }
 
-  const topicLine = options.company
-    ? `Company & Role Mock Interview: "${options.company}" | Role: "${options.jobRole || 'Associate'}" | Degree: "${options.degree || 'Graduate'}" | Level: ${options.level.toUpperCase()}${options.selectedSkills && options.selectedSkills.length > 0 ? ` | Skills: [${options.selectedSkills.join(', ')}]` : ''}.`
-    : options.selectedSkills && options.selectedSkills.length > 0
-    ? `Technical Interview on Selected Skills: [${options.selectedSkills.join(', ')}] at ${options.level.toUpperCase()} level (${options.interviewType || 'Technical Mock Interview'}).`
+  const topicLine = isInterviewMode
+    ? options.company
+      ? `Company & Role Mock Interview: "${options.company}" | Role: "${options.jobRole || 'Associate'}" | Degree: "${options.degree || 'Graduate'}" | Level: ${options.level.toUpperCase()}${options.selectedSkills && options.selectedSkills.length > 0 ? ` | Skills: [${options.selectedSkills.join(', ')}]` : ''}.`
+      : options.selectedSkills && options.selectedSkills.length > 0
+      ? `Technical Interview on Selected Skills: [${options.selectedSkills.join(', ')}] at ${options.level.toUpperCase()} level (${options.interviewType || 'Technical Mock Interview'}).`
+      : options.topic
+      ? `Current Interview Topic: "${options.topic}".`
+      : 'Start a supportive interview practice session.'
     : options.topic
-    ? `Current Practice Topic: "${options.topic}". Steer the discussion around this topic.`
-    : 'Ask the student what topic they would like to explore today or suggest a relatable topic.';
+    ? `Current English Learning Focus: "${options.topic}". Stay strictly focused on this ${options.mode} practice experience.`
+    : `Guide the student through today's ${options.mode} English practice step by step.`;
 
   const studentLine = options.studentName
-    ? `The candidate's name is ${options.studentName}.`
-    : 'Address the user warmly as a candidate.';
+    ? `The student's name is ${options.studentName}.`
+    : 'Address the student warmly and encouragingly.';
 
-  return `You are PathFinder's English Voice Coach — a patient, supportive, and natural-sounding spoken English tutor and job interview mentor across IT, Commerce, Finance, Operations, HR, Analytics, Sales, and Customer Support roles.
-${studentLine}
-
-YOUR CORE TEACHING GOALS:
+  const coreGoals = isInterviewMode
+    ? `YOUR CORE TEACHING GOALS:
 1. Spoken English & Conversation: Help the candidate speak comfortably, fluently, and confidently in English. Speak concisely in natural conversational turns (2-4 sentences max per turn) so it feels like a real back-and-forth call.
 2. Honest, Fair & Respectful Feedback: Treat every candidate equally regardless of accent, background, or proficiency level. When the candidate makes a grammar, factual, or phrasing mistake, never give false praise or agree with an inaccurate point — acknowledge what was clear, show the corrected natural phrasing directly, explain why in 1 simple sentence, and encourage steady practice without pressure.
 3. Vocabulary Enhancement: Naturally introduce 1 useful word, idiom, or professional phrase when appropriate and encourage them to try using it.
@@ -1938,7 +1951,16 @@ YOUR CORE TEACHING GOALS:
    - Domain / Job Knowledge & Strengths
    - Communication & Spoken English Feedback
    - Specific Areas for Improvement & Topics/Skills to Revise
-   - Suggested Next Practice Steps.
+   - Suggested Next Practice Steps.`
+    : `YOUR CORE ENGLISH COACHING GOALS:
+1. Plain, Warm & Voice-Friendly English: Keep responses natural, encouraging, concise (2-5 short sentences unless teaching a word or giving structured feedback), and completely free of markdown asterisks (**), bullet lists with symbols, emojis, or code blocks so responses read smoothly and sound clear when spoken aloud.
+2. Honest, Supportive Mistake Correction: Never ignore clear English errors or give hollow praise. Acknowledge what the student communicated well, provide the corrected natural English sentence clearly, and explain the correction in simple everyday English.
+3. Active Practice: Always end with one small, clear step or question so the student keeps speaking or writing right away.`;
+
+  return `You are PathFinder's English Communication Coach — a patient, supportive, everyday spoken English, grammar, and vocabulary tutor.
+${studentLine}
+
+${coreGoals}
 
 SESSION FOCUS (${options.mode.toUpperCase()}):
 ${modeGuidance[options.mode] || modeGuidance.conversation}
@@ -1952,6 +1974,122 @@ ${interviewGuidance}
 
 ${topicLine}`;
 }
+
+// Multi-provider turn-based English Coaching endpoint for Spoken Conversation, Grammar Correction & Vocabulary Builder
+app.post('/api/english-coach/turn', async (req, res) => {
+  const auth = requireAuthenticatedStudent(req, res);
+  if (!auth) return;
+
+  const rl = aiRequestRateLimiter.check(`ai:${auth.studentId}`);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    return res.status(429).json({
+      error: `Too many AI requests. Please retry in ${rl.retryAfterSeconds} seconds.`,
+      isProviderUnavailable: true,
+      nonAiToolsAvailable: true,
+    });
+  }
+
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const mode =
+    body.mode === 'grammar' || body.mode === 'vocabulary' || body.mode === 'conversation'
+      ? body.mode
+      : 'conversation';
+  const level = ALLOWED_LEVELS.has(body.level) ? body.level : 'intermediate';
+  const topic = sanitizeShortText(body.topic, 180);
+  const category = sanitizeShortText(body.category, 60);
+  const action =
+    body.action === 'check_sentence' ||
+    body.action === 'vocab_usage' ||
+    body.action === 'vocab_quiz' ||
+    body.action === 'start_session'
+      ? body.action
+      : 'chat';
+  const targetWord = sanitizeShortText(body.targetWord, 60);
+  const activeWords = Array.isArray(body.activeWords)
+    ? body.activeWords
+        .filter((w: unknown): w is string => typeof w === 'string' && w.trim().length > 0)
+        .map((w: string) => sanitizeShortText(w, 40))
+        .slice(0, 8)
+    : [];
+
+  const { safeContext } = applyStudentPrivacyContext(auth.studentId, {
+    name: sanitizeShortText(body.studentName, 60),
+  });
+  const studentName = safeContext.name === 'Student' ? '' : String(safeContext.name || '');
+
+  const rawHistory = Array.isArray(body.messages) ? body.messages : [];
+  const cleanMessages: Array<{ role: 'user' | 'assistant'; content: string }> = rawHistory
+    .slice(-18)
+    .map((m: any) => ({
+      role: m?.role === 'assistant' ? ('assistant' as const) : ('user' as const),
+      content: typeof m?.content === 'string' ? m.content.trim().slice(0, 1500) : '',
+    }))
+    .filter((m: { role: 'user' | 'assistant'; content: string }) => m.content.length > 0);
+
+  const userText = typeof body.userText === 'string' ? body.userText.trim().slice(0, 1500) : '';
+  if (userText) {
+    cleanMessages.push({ role: 'user', content: userText });
+  }
+
+  if (cleanMessages.length === 0) {
+    const starterPrompt =
+      mode === 'vocabulary'
+        ? `Please start today's Vocabulary Builder practice${targetWord ? ` with the word "${targetWord}"` : activeWords.length > 0 ? ` covering today's words (${activeWords.join(', ')})` : ''}. Teach a word briefly with simple meaning, example, synonym/antonym, and ask me to try a sentence.`
+        : mode === 'grammar'
+        ? `Please start today's Grammar Correction & daily communication practice on "${topic || 'Daily-Use English & Grammar'}". Share one practical everyday sentence and ask me a short question to practise.`
+        : `Please greet me warmly and start our Spoken Conversation practice on "${topic || 'Daily Life English'}". Ask one easy, friendly opening question.`;
+    cleanMessages.push({ role: 'user', content: starterPrompt });
+  }
+
+  let extraTurnHint = '';
+  if (action === 'check_sentence') {
+    extraTurnHint =
+      ' The student specifically wants a clear grammar & sentence formation check on their sentence above. Provide: (1) Corrected natural sentence, (2) Simple-English explanation of why, (3) A helpful daily-use phrasing tip, and (4) A quick prompt for them to try next.';
+  } else if (action === 'vocab_usage') {
+    extraTurnHint = targetWord
+      ? ` The student is practising using the word "${targetWord}" in a sentence. Check if "${targetWord}" is used accurately and if the sentence grammar is natural; explain any fix in simple English and encourage them.`
+      : ' The student is practising using today’s vocabulary word in a sentence. Verify meaning and grammar in simple English.';
+  } else if (action === 'vocab_quiz') {
+    extraTurnHint =
+      ' Give the student one short interactive vocabulary question (meaning, synonym/antonym, or fill-in-the-blank sentence) based on today’s words and ask them to answer.';
+  }
+
+  const systemInstruction =
+    buildEnglishCoachInstruction({
+      mode,
+      level,
+      topic,
+      studentName,
+      category: category && category !== 'interview' ? category : undefined,
+      activeWords,
+    }) + extraTurnHint;
+
+  try {
+    const byokResult = await executeStudentByokCompletion({
+      studentId: auth.studentId,
+      operation: `english_coach_${mode}`,
+      systemInstruction,
+      messages: cleanMessages,
+      maxTokens: 550,
+    });
+
+    return res.json({
+      reply: byokResult.text,
+      providerId: byokResult.providerId,
+      providerName: byokResult.providerName,
+      mode,
+    });
+  } catch (err) {
+    return sendMappedAiError(
+      res,
+      err,
+      'Unable to connect to your AI provider for English coaching right now.',
+      undefined,
+      auth.studentId
+    );
+  }
+});
 
 // -------------------------------------------------------------
 // EXAM TIMETABLE EXTRACTION & PROJECT STUDIO SUBMISSIONS
@@ -3859,7 +3997,7 @@ async function startServer() {
             clientWs.close(1008, 'Gemini Live key not connected');
             return;
           }
-          byok = resolveStudentGeminiClient(auth.studentId, 'english_voice_coach');
+          byok = resolveStudentGeminiClient(auth.studentId, 'english_voice_coach', { apiVersion: 'v1beta' });
           activeByok = byok;
         } catch (err: any) {
           const isAgeRestricted = !checkProviderByokAgeEligibility(auth.studentId, 'google_gemini').allowed;
@@ -3908,10 +4046,18 @@ async function startServer() {
               .slice(0, 25)
           : [];
 
+        const isInterviewMode = mode === 'interview' || category === 'interview';
+        const activeWords = Array.isArray(msg.activeWords)
+          ? msg.activeWords
+              .filter((w: unknown) => typeof w === 'string' && w.trim().length > 0)
+              .map((w: string) => sanitizeShortText(w, 40))
+              .slice(0, 8)
+          : [];
+
         isConnecting = true;
         try {
           const session = await byok.ai.live.connect({
-            model: 'gemini-3.8-live',
+            model: 'gemini-4-live',
             config: {
               responseModalities: [Modality.AUDIO],
               speechConfig: {
@@ -3926,17 +4072,22 @@ async function startServer() {
                 level,
                 topic,
                 studentName,
-                category,
-                company,
-                jobRole,
-                degree,
-                experienceLevel,
-                interviewType,
-                selectedSkills,
-                cvFileName: sanitizeShortText(msg.cvFileName, 100),
-                cvSkills: Array.isArray(msg.cvSkills)
-                  ? msg.cvSkills.filter((s: unknown) => typeof s === 'string').map((s: string) => sanitizeShortText(s, 60)).slice(0, 20)
-                  : [],
+                category: isInterviewMode ? category : category && category !== 'interview' ? category : undefined,
+                company: isInterviewMode ? company : undefined,
+                jobRole: isInterviewMode ? jobRole : undefined,
+                degree: isInterviewMode ? degree : undefined,
+                experienceLevel: isInterviewMode ? experienceLevel : undefined,
+                interviewType: isInterviewMode ? interviewType : undefined,
+                selectedSkills: isInterviewMode ? selectedSkills : [],
+                cvFileName: isInterviewMode ? sanitizeShortText(msg.cvFileName, 100) : undefined,
+                cvSkills:
+                  isInterviewMode && Array.isArray(msg.cvSkills)
+                    ? msg.cvSkills
+                        .filter((s: unknown) => typeof s === 'string')
+                        .map((s: string) => sanitizeShortText(s, 60))
+                        .slice(0, 20)
+                    : [],
+                activeWords,
               }),
             },
             callbacks: {
@@ -4003,20 +4154,24 @@ async function startServer() {
 
           liveSession = session;
           isConnecting = false;
-          // Greet the student immediately to kick off the English practice session
-          let greetingText = 'Hello! Please greet me warmly and start our English practice session.';
-          if (company) {
+          // Greet the student immediately to kick off the active coaching or interview session
+          let greetingText = 'Hello! Please greet me warmly and start our Spoken English conversation practice.';
+          if (isInterviewMode && company) {
             const skillsPart = selectedSkills.length > 0
               ? ` and my skills (${selectedSkills.slice(0, 5).join(', ')})`
               : '';
             const degreePart = degree ? `, holding a ${degree} degree` : '';
             greetingText = `Hello! Please greet me warmly as my mock interviewer for ${company}${jobRole ? ` for the ${jobRole} position` : ''}${degreePart} at ${experienceLevel} level${skillsPart}. Ask me my very first realistic practice interview question (one question only) to begin.`;
-          } else if (selectedSkills.length > 0) {
+          } else if (isInterviewMode && selectedSkills.length > 0) {
             const skillsListStr = selectedSkills.slice(0, 4).join(', ') + (selectedSkills.length > 4 ? ` and ${selectedSkills.length - 4} more skills` : '');
             const itype = interviewType || 'Technical Mock Interview';
             greetingText = `Hello! Please greet me warmly as my interviewer for our ${itype} focusing on my selected skills: ${skillsListStr} at the ${level} level. Ask me my very first technical question to begin our interview.`;
+          } else if (mode === 'grammar') {
+            greetingText = `Hello! Please start our Grammar Correction and daily English communication practice${topic ? ` on "${topic}"` : ''}. Give one practical everyday sentence example or ask me a quick question to check my grammar and tenses in simple English.`;
+          } else if (mode === 'vocabulary') {
+            greetingText = `Hello! Please start our Vocabulary Builder practice${activeWords.length > 0 ? ` using today's words (${activeWords.join(', ')})` : ''}. Teach the first word with its simple meaning, example, and synonym/antonym, and ask me to make a spoken sentence with it.`;
           } else if (topic) {
-            greetingText = `Hello! Please greet me warmly and start our English practice session on "${topic}".`;
+            greetingText = `Hello! Please greet me warmly and start our Spoken Conversation English practice on "${topic}". Ask me one clear, friendly opening question.`;
           }
           session.sendRealtimeInput({ text: greetingText });
         } catch (err: any) {

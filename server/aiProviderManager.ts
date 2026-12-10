@@ -63,7 +63,7 @@ export const AI_PROVIDER_REGISTRY: ProviderDefinition[] = [
     officialComplianceNote:
       '18+ verified accounts only under Google Gemini API Additional Terms (strictly prohibits under-18 API access; guardian consent cannot bypass this). Keys are encrypted via AES-256-GCM; API usage costs are separate from PathFinder AI subscription fees.',
     defaultModel: 'gemini-4-hydrogen',
-    models: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-3.8-live'],
+    models: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-4-live'],
     supportsChat: true,
     supportsStructuredJson: true,
   },
@@ -611,7 +611,9 @@ export async function executeStudentByokCompletion(params: {
 
   const candidateModels = (() => {
     const slotModels = getStudentByokStatus(params.studentId, providerId)?.providers?.[providerId]?.supportedModelsChecked || [];
-    const merged = Array.from(new Set([...def.models.filter((m) => m !== 'gemini-3.8-live'), ...slotModels]));
+    const merged = Array.from(
+      new Set([...def.models.filter((m) => m !== 'gemini-4-live' && m !== 'gemini-3.8-live'), ...slotModels])
+    );
     return merged.length > 0 ? merged : [def.defaultModel];
   })();
 
@@ -703,7 +705,7 @@ export async function executeStudentByokCompletion(params: {
             { role: 'system', content: params.systemInstruction },
             ...formattedMessages,
           ],
-          temperature: 0.4,
+          ...(providerId === 'openai' && /^gpt-5/i.test(selectedModel) ? {} : { temperature: 0.4 }),
           ...(params.maxTokens
             ? providerId === 'openai'
               ? { max_completion_tokens: params.maxTokens }

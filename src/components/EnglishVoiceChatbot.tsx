@@ -38,6 +38,8 @@ import {
   Target,
   Upload,
   KeyRound,
+  VolumeX,
+  RefreshCw,
 } from 'lucide-react';
 import { StudentProfile } from '../types';
 import {
@@ -52,6 +54,12 @@ import {
   generateSkillMockQuestions,
   CompanyInfo,
 } from '../data/voiceCoachTopics';
+import {
+  SPOKEN_CONVERSATION_SCENARIOS,
+  GRAMMAR_FOCUS_TRACKS,
+  VOCABULARY_DAILY_SETS,
+  getDailyVocabularySet,
+} from '../data/englishCoachingData';
 import { AptitudePrepModule } from './AptitudePrepModule';
 import { storageService } from '../services/storageService';
 import { ByokSetupPrompt } from './ByokSetupPrompt';
@@ -147,6 +155,66 @@ const QUICK_NUDGES = [
     prompt: 'Could you please explain that technical concept in simpler English with a clear everyday analogy?',
   },
 ];
+
+const ENGLISH_MODE_NUDGES: Record<
+  'conversation' | 'grammar' | 'vocabulary',
+  Array<{ label: string; prompt: string }>
+> = {
+  conversation: [
+    {
+      label: 'Ask me a daily-life question',
+      prompt: 'Please ask me a friendly everyday conversation question for my level and wait for my spoken or typed answer.',
+    },
+    {
+      label: 'Check my fluency & phrasing',
+      prompt: 'Please check my last answer for any spoken English mistakes and give short feedback on fluency and sentence formation.',
+    },
+    {
+      label: 'Roleplay a real-life situation',
+      prompt: 'Let us do a short 2-turn real-life roleplay on this scenario. Start with your line first!',
+    },
+    {
+      label: 'Suggest a simpler way to say it',
+      prompt: 'How can I express my last answer in clearer, more natural everyday English?',
+    },
+  ],
+  grammar: [
+    {
+      label: 'Fix my sentence & explain simply',
+      prompt: 'Please correct the grammar and sentence formation of my last message and explain the rule in simple English.',
+    },
+    {
+      label: 'Practise Past / Present / Future tenses',
+      prompt: 'Please give me a short 1-sentence tense exercise and ask me to reply in past, present, or future tense.',
+    },
+    {
+      label: 'Teach 2 daily-use sentences',
+      prompt: 'Please share 2 useful daily-use English sentences with simple meaning and ask me to make one similar sentence.',
+    },
+    {
+      label: 'Start a practical conversation',
+      prompt: 'Let us practise grammar inside a short practical conversation. Ask me a simple question to answer.',
+    },
+  ],
+  vocabulary: [
+    {
+      label: 'Review all 5 words today',
+      prompt: 'Please briefly walk me through today’s 5 vocabulary words with simple meanings and everyday examples.',
+    },
+    {
+      label: 'Give me a sentence exercise',
+      prompt: 'Pick one of today’s vocabulary words and ask me to write or speak a real-life sentence using it.',
+    },
+    {
+      label: 'Share synonyms & antonyms',
+      prompt: 'Please quiz me on one synonym and one antonym from today’s 5 words with simple examples.',
+    },
+    {
+      label: 'Give me a vocabulary quiz question',
+      prompt: 'Ask me a short multiple-choice or fill-in-the-blank vocabulary quiz question from today’s 5 words.',
+    },
+  ],
+};
 
 // Downsample Float32 audio buffer from browser sample rate to 16kHz PCM16 base64
 function encodeFloat32ToPcm16Base64(input: Float32Array, sourceSampleRate: number): string {
@@ -386,6 +454,41 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
   const [transcripts, setTranscripts] = useState<TranscriptEntry[]>([]);
   const [textInput, setTextInput] = useState<string>('');
 
+  // Dedicated Spoken Conversation, Grammar Correction & Vocabulary Builder state
+  const [selectedScenarioId, setSelectedScenarioId] = useState<string>(
+    SPOKEN_CONVERSATION_SCENARIOS[0].id
+  );
+  const [selectedGrammarTrackId, setSelectedGrammarTrackId] = useState<string>(
+    GRAMMAR_FOCUS_TRACKS[0].id
+  );
+  const [grammarSentenceDraft, setGrammarSentenceDraft] = useState<string>('');
+  const [vocabSetOffset, setVocabSetOffset] = useState<number>(0);
+  const [selectedVocabIndex, setSelectedVocabIndex] = useState<number>(0);
+  const [vocabTab, setVocabTab] = useState<'learn' | 'quiz'>('learn');
+  const [vocabSentenceDraft, setVocabSentenceDraft] = useState<string>('');
+  const [vocabQuizAnswers, setVocabQuizAnswers] = useState<Record<string, number>>({});
+  const [isTurnLoading, setIsTurnLoading] = useState<boolean>(false);
+  const [autoSpeakCoach, setAutoSpeakCoach] = useState<boolean>(true);
+  const [isSpeechInputListening, setIsSpeechInputListening] = useState<boolean>(false);
+  const [speechInputTarget, setSpeechInputTarget] = useState<'composer' | 'grammar' | 'vocabulary' | null>(null);
+
+  const activeSpokenScenario = useMemo(
+    () =>
+      SPOKEN_CONVERSATION_SCENARIOS.find((s) => s.id === selectedScenarioId) ||
+      SPOKEN_CONVERSATION_SCENARIOS[0],
+    [selectedScenarioId]
+  );
+
+  const activeGrammarTrack = useMemo(
+    () =>
+      GRAMMAR_FOCUS_TRACKS.find((t) => t.id === selectedGrammarTrackId) ||
+      GRAMMAR_FOCUS_TRACKS[0],
+    [selectedGrammarTrackId]
+  );
+
+  const activeVocabSet = useMemo(() => getDailyVocabularySet(vocabSetOffset), [vocabSetOffset]);
+  const activeVocabWord = activeVocabSet.words[selectedVocabIndex] || activeVocabSet.words[0];
+
   // Refs
   const wsRef = useRef<WebSocket | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -399,6 +502,50 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
   const statusRef = useRef<SessionStatus>('idle');
   const lastLevelUpdateRef = useRef<number>(0);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const speechRecognitionRef = useRef<any>(null);
+
+  const stopSpeechOutput = () => {
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {}
+  };
+
+  const speakEnglishText = (text: string) => {
+    const clean = text.replace(/[*_`#]/g, '').trim();
+    if (!clean || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(clean);
+      utterance.lang = 'en-IN';
+      utterance.rate = level === 'beginner' ? 0.92 : 1.0;
+      const voices = window.speechSynthesis.getVoices();
+      const preferred =
+        voices.find((v) => /en-IN|en-GB|en-US/i.test(v.lang)) ||
+        voices.find((v) => v.lang.startsWith('en'));
+      if (preferred) utterance.voice = preferred;
+      window.speechSynthesis.speak(utterance);
+    } catch {}
+  };
+
+  const stopSpeechRecognition = () => {
+    if (speechRecognitionRef.current) {
+      try {
+        speechRecognitionRef.current.stop();
+      } catch {}
+      speechRecognitionRef.current = null;
+    }
+    setIsSpeechInputListening(false);
+    setSpeechInputTarget(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopSpeechOutput();
+      stopSpeechRecognition();
+    };
+  }, []);
 
   useEffect(() => {
     isMutedRef.current = isMuted;
@@ -762,17 +909,23 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
             category: selectedCategory,
             company: isInterview && interviewTrack === 'company' ? effectiveCompanyName : undefined,
             jobRole:
-              isInterview && interviewTrack === 'company'
-                ? effectiveRole
-                : selectedSkills.length > 0
-                ? `${selectedSkills[0]} Candidate`
+              isInterview
+                ? interviewTrack === 'company'
+                  ? effectiveRole
+                  : selectedSkills.length > 0
+                  ? `${selectedSkills[0]} Candidate`
+                  : undefined
                 : undefined,
             degree: isInterview && interviewTrack === 'company' ? effectiveDegree : undefined,
             experienceLevel: isInterview ? experienceLevel : undefined,
             interviewType: isInterview ? interviewType : undefined,
             selectedSkills: skillsToSend,
-            cvFileName: cvFileName || undefined,
-            cvSkills: cvSkills && cvSkills.length > 0 ? cvSkills : undefined,
+            cvFileName: isInterview && cvFileName ? cvFileName : undefined,
+            cvSkills: isInterview && cvSkills && cvSkills.length > 0 ? cvSkills : undefined,
+            activeWords:
+              !isInterview && mode === 'vocabulary'
+                ? activeVocabSet.words.map((w) => w.word)
+                : undefined,
           })
         );
       };
@@ -893,32 +1046,244 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
     teardownSession('idle');
   };
 
+  const isSessionActive = status === 'connecting' || status === 'listening' || status === 'speaking';
+  const activeCategoryObj = VOICE_TOPIC_CATEGORIES.find((c) => c.id === selectedCategory);
+  const isInterviewActive = selectedCategory === 'interview' || mode === 'interview';
+  const isEnglishCoachingFocus =
+    !isInterviewActive &&
+    !activeCategoryObj &&
+    (mode === 'conversation' || mode === 'grammar' || mode === 'vocabulary');
+
+  const sendEnglishCoachingTurn = async (
+    rawUserText: string,
+    action: 'chat' | 'check_sentence' | 'vocab_usage' | 'vocab_quiz' | 'start_session' = 'chat',
+    options?: {
+      targetWord?: string;
+      topicOverride?: string;
+      displayUserText?: string;
+    }
+  ) => {
+    if (isTurnLoading) return;
+    const cleanText = rawUserText.trim();
+    if (!cleanText && action !== 'start_session' && action !== 'vocab_quiz') return;
+
+    // If a Gemini Live WebSocket call is already open, forward directly over WebSocket
+    if (wsRef.current?.readyState === WebSocket.OPEN && cleanText) {
+      wsRef.current.send(JSON.stringify({ type: 'text', text: cleanText }));
+      setTranscripts((prev) => [
+        ...prev.map((e) => (e.isFinal ? e : { ...e, isFinal: true })),
+        {
+          id: `user-txt-${Date.now()}`,
+          speaker: 'user',
+          text: options?.displayUserText || cleanText,
+          timestamp: Date.now(),
+          isFinal: true,
+        },
+      ]);
+      return;
+    }
+
+    setErrorMessage(null);
+    setIsTurnLoading(true);
+
+    const visibleUserText = (options?.displayUserText || cleanText).trim();
+    const historySnapshot = transcripts
+      .filter((t) => t.text.trim().length > 0)
+      .slice(-16)
+      .map((t) => ({
+        role: t.speaker === 'coach' ? ('assistant' as const) : ('user' as const),
+        content: t.text,
+      }));
+
+    if (visibleUserText && action !== 'start_session') {
+      setTranscripts((prev) => [
+        ...prev.map((e) => (e.isFinal ? e : { ...e, isFinal: true })),
+        {
+          id: `user-turn-${Date.now()}`,
+          speaker: 'user',
+          text: visibleUserText,
+          timestamp: Date.now(),
+          isFinal: true,
+        },
+      ]);
+    }
+
+    const effectiveTopic =
+      options?.topicOverride ||
+      topic.trim() ||
+      (mode === 'conversation'
+        ? activeSpokenScenario.title
+        : mode === 'grammar'
+        ? activeGrammarTrack.title
+        : `Daily Vocabulary Set ${activeVocabSet.setNumber}: ${activeVocabSet.theme}`);
+
+    try {
+      const response = await fetch('/api/english-coach/turn', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          mode: mode === 'grammar' || mode === 'vocabulary' ? mode : 'conversation',
+          level,
+          topic: effectiveTopic,
+          category: selectedCategory,
+          action,
+          targetWord: options?.targetWord || (mode === 'vocabulary' ? activeVocabWord.word : undefined),
+          activeWords: mode === 'vocabulary' ? activeVocabSet.words.map((w) => w.word) : undefined,
+          studentName: storageService.isMinorProfile(profile) ? '' : profile?.name || '',
+          messages: historySnapshot,
+          userText: cleanText,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const parsed = extractAiErrorInfo(
+          response.status,
+          data,
+          'Unable to reach your AI provider for English coaching right now.'
+        );
+        setErrorMessage(parsed.message);
+        return;
+      }
+
+      const replyText = typeof data?.reply === 'string' ? data.reply.trim() : '';
+      if (!replyText) {
+        setErrorMessage('The AI coach returned an empty reply. Please try again.');
+        return;
+      }
+
+      setTranscripts((prev) => [
+        ...prev,
+        {
+          id: `coach-turn-${Date.now()}`,
+          speaker: 'coach',
+          text: replyText,
+          timestamp: Date.now(),
+          isFinal: true,
+        },
+      ]);
+
+      if (autoSpeakCoach) {
+        speakEnglishText(replyText);
+      }
+    } catch {
+      setErrorMessage('Network error while contacting the English coach. Please try again.');
+    } finally {
+      setIsTurnLoading(false);
+    }
+  };
+
+  const toggleVoiceSpeechInput = (target: 'composer' | 'grammar' | 'vocabulary') => {
+    if (isSpeechInputListening && speechInputTarget === target) {
+      stopSpeechRecognition();
+      return;
+    }
+
+    stopSpeechRecognition();
+
+    const SpeechRec =
+      typeof window !== 'undefined'
+        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        : null;
+
+    if (!SpeechRec) {
+      setErrorMessage(
+        'Browser speech-to-text is not supported in this browser. You can still type below or use Start Live Voice Call with your Gemini key.'
+      );
+      return;
+    }
+
+    try {
+      setErrorMessage(null);
+      const recognition = new SpeechRec();
+      recognition.lang = 'en-IN';
+      recognition.interimResults = true;
+      recognition.continuous = false;
+
+      recognition.onstart = () => {
+        setIsSpeechInputListening(true);
+        setSpeechInputTarget(target);
+      };
+
+      recognition.onresult = (event: any) => {
+        let fullTranscript = '';
+        for (let i = 0; i < event.results.length; i++) {
+          fullTranscript += event.results[i][0]?.transcript || '';
+        }
+        const cleaned = fullTranscript.trimStart();
+        if (target === 'composer') {
+          setTextInput(cleaned);
+        } else if (target === 'grammar') {
+          setGrammarSentenceDraft(cleaned);
+        } else if (target === 'vocabulary') {
+          setVocabSentenceDraft(cleaned);
+        }
+      };
+
+      recognition.onerror = (event: any) => {
+        if (event?.error === 'not-allowed') {
+          setErrorMessage(
+            'Microphone access was denied. Please allow microphone permission in your browser.'
+          );
+        } else if (event?.error && event.error !== 'no-speech' && event.error !== 'aborted') {
+          setErrorMessage(`Voice input error: ${event.error}. Please try again or type your sentence.`);
+        }
+        setIsSpeechInputListening(false);
+        setSpeechInputTarget(null);
+        speechRecognitionRef.current = null;
+      };
+
+      recognition.onend = () => {
+        setIsSpeechInputListening(false);
+        setSpeechInputTarget(null);
+        speechRecognitionRef.current = null;
+      };
+
+      speechRecognitionRef.current = recognition;
+      recognition.start();
+    } catch {
+      setErrorMessage('Could not start voice input right now. Please type or try Live Voice Call.');
+      setIsSpeechInputListening(false);
+      setSpeechInputTarget(null);
+    }
+  };
+
   const handleSendNudge = (promptText: string) => {
     const clean = promptText.trim();
-    if (!clean || wsRef.current?.readyState !== WebSocket.OPEN) return;
-    wsRef.current.send(JSON.stringify({ type: 'text', text: clean }));
-    setTranscripts((prev) => [
-      ...prev.map((e) => (e.isFinal ? e : { ...e, isFinal: true })),
-      {
-        id: `user-txt-${Date.now()}`,
-        speaker: 'user',
-        text: clean,
-        timestamp: Date.now(),
-        isFinal: true,
-      },
-    ]);
+    if (!clean) return;
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'text', text: clean }));
+      setTranscripts((prev) => [
+        ...prev.map((e) => (e.isFinal ? e : { ...e, isFinal: true })),
+        {
+          id: `user-txt-${Date.now()}`,
+          speaker: 'user',
+          text: clean,
+          timestamp: Date.now(),
+          isFinal: true,
+        },
+      ]);
+      return;
+    }
+    if (isEnglishCoachingFocus) {
+      void sendEnglishCoachingTurn(clean, 'chat');
+    }
   };
 
   const handleSendTypedText = (e: React.FormEvent) => {
     e.preventDefault();
     if (!textInput.trim()) return;
-    handleSendNudge(textInput);
+    const msg = textInput.trim();
     setTextInput('');
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      handleSendNudge(msg);
+      return;
+    }
+    if (isEnglishCoachingFocus) {
+      void sendEnglishCoachingTurn(msg, 'chat');
+    }
   };
-
-  const isSessionActive = status === 'connecting' || status === 'listening' || status === 'speaking';
-  const activeCategoryObj = VOICE_TOPIC_CATEGORIES.find((c) => c.id === selectedCategory);
-  const isInterviewActive = selectedCategory === 'interview' || mode === 'interview';
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-6 sm:py-8 space-y-6">
@@ -928,17 +1293,43 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#722F45] bg-[#D5A3AE]/30 px-3 py-1 rounded-full border border-[#D5A3AE] flex items-center gap-1.5">
               <Radio className="w-3.5 h-3.5" />
-              Gemini Live Voice
+              {isInterviewActive
+                ? 'Gemini Live Voice'
+                : mode === 'conversation'
+                ? 'Spoken Conversation Coach'
+                : mode === 'grammar'
+                ? 'Grammar & Communication Coach'
+                : mode === 'vocabulary'
+                ? 'Daily Vocabulary Builder'
+                : 'Live Voice Practice'}
             </span>
             <span className="text-xs font-semibold text-[#6C555C]">
-              Technical Mock Interviews &bull; Spoken English &bull; Grammar Feedback
+              {isInterviewActive
+                ? 'Technical Mock Interviews \u2022 Spoken English \u2022 Grammar Feedback'
+                : 'Voice Q&A \u2022 Simple Corrections \u2022 Daily English Practice'}
             </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#722F45] font-serif-accent">
-            Technical Mock Interview &amp; English Voice Coach
+            {isInterviewActive
+              ? 'Technical Mock Interview & English Voice Coach'
+              : mode === 'conversation'
+              ? 'Spoken English Conversation Practice'
+              : mode === 'grammar'
+              ? 'Grammar Correction & English Communication'
+              : mode === 'vocabulary'
+              ? 'Daily English Vocabulary Builder'
+              : 'English Communication Voice Coach'}
           </h1>
           <p className="text-xs sm:text-sm text-[#6C555C] leading-relaxed">
-            Practise real-time verbal technical interviews on Excel, Power BI, SQL, Python, C++, Java, and Finance. Select your exact skills and level for a personalized viva with instant grammar corrections.
+            {isInterviewActive
+              ? 'Practise real-time verbal technical interviews on Excel, Power BI, SQL, Python, C++, Java, and Finance. Select your exact skills and level for a personalized viva with instant grammar corrections.'
+              : mode === 'conversation'
+              ? 'Practise everyday real-life English speaking with voice questions and answers, gentle mistake corrections, and instant feedback on fluency and sentence formation.'
+              : mode === 'grammar'
+              ? 'Improve daily English communication, tenses, sentence formation, and practical conversations with clear corrections explained in simple English.'
+              : mode === 'vocabulary'
+              ? 'Learn 5 practical English words every day with simple meanings, synonyms and antonyms, daily sentence-making exercises, and interactive vocabulary quizzes.'
+              : 'Practise clear spoken English, topic discussions, and real-time voice conversations.'}
           </p>
         </div>
 
@@ -960,7 +1351,7 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
                 className="px-5 py-3 rounded-2xl bg-[#722F45] hover:bg-[#5C2436] text-white text-xs sm:text-sm font-extrabold shadow-md flex items-center gap-2 cursor-pointer transition-all min-h-[44px]"
               >
                 <PhoneCall className="w-4 h-4" />
-                <span>Start Mock Interview</span>
+                <span>{isInterviewActive ? 'Start Mock Interview' : 'Start Live Voice Call'}</span>
               </button>
             )
           ) : (
@@ -983,7 +1374,7 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
                 className="px-5 py-3 rounded-2xl bg-rose-700 hover:bg-rose-800 text-white text-xs sm:text-sm font-extrabold shadow-md flex items-center gap-2 cursor-pointer transition-all min-h-[44px]"
               >
                 <PhoneOff className="w-4 h-4" />
-                <span>End Interview</span>
+                <span>{isInterviewActive ? 'End Interview' : 'End Voice Call'}</span>
               </button>
             </>
           )}
@@ -1096,9 +1487,9 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
                 {status === 'speaking' && <Volume2 className="w-3 h-3 animate-pulse" />}
                 <span>
                   {status === 'idle' && 'Ready to Connect'}
-                  {status === 'connecting' && 'Connecting to Interviewer...'}
-                  {status === 'listening' && (isMuted ? 'Microphone Muted' : 'Interviewer Listening')}
-                  {status === 'speaking' && 'Interviewer Asking Question'}
+                  {status === 'connecting' && (isInterviewActive ? 'Connecting to Interviewer...' : 'Connecting to Coach...')}
+                  {status === 'listening' && (isMuted ? 'Microphone Muted' : isInterviewActive ? 'Interviewer Listening' : 'Coach Listening')}
+                  {status === 'speaking' && (isInterviewActive ? 'Interviewer Asking Question' : 'Coach Speaking')}
                   {status === 'error' && 'Disconnected'}
                 </span>
               </span>
@@ -1146,8 +1537,10 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
                   {isSessionActive
                     ? isMuted
                       ? 'Mic is muted — click Unmute Mic to answer'
-                      : 'Speak clearly into your mic &mdash; answer one question at a time'
-                    : 'Select your skills below and start your mock interview'}
+                      : 'Speak clearly into your mic — answer one question at a time'
+                    : isInterviewActive
+                    ? 'Select your skills below and start your mock interview'
+                    : 'Choose a practice activity below, use voice or text, or start a live call'}
                 </p>
               </div>
             </div>
@@ -1159,7 +1552,7 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
               <h2 className="text-sm font-extrabold text-[#722F45]">Practice Settings</h2>
               {isSessionActive && (
                 <span className="text-[10px] font-semibold text-[#6C555C]">
-                  End call to change skills
+                  {isInterviewActive ? 'End call to change skills' : 'End call to switch mode'}
                 </span>
               )}
             </div>
@@ -1170,16 +1563,30 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {PRACTICE_MODES.map((item) => {
                   const Icon = item.icon;
-                  const active = mode === item.id;
+                  const active =
+                    (selectedCategory === 'interview' || selectedCategory === 'english_practice') &&
+                    mode === item.id;
                   return (
                     <button
                       key={item.id}
                       type="button"
                       disabled={isSessionActive}
                       onClick={() => {
+                        setErrorMessage(null);
+                        stopSpeechOutput();
+                        stopSpeechRecognition();
                         setMode(item.id);
                         if (item.id === 'interview') {
                           setSelectedCategory('interview');
+                        } else {
+                          setSelectedCategory('english_practice');
+                          if (item.id === 'conversation') {
+                            setTopic(activeSpokenScenario.title);
+                          } else if (item.id === 'grammar') {
+                            setTopic(activeGrammarTrack.title);
+                          } else if (item.id === 'vocabulary') {
+                            setTopic(`Daily Vocabulary Set ${activeVocabSet.setNumber}: ${activeVocabSet.theme}`);
+                          }
                         }
                       }}
                       className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
@@ -2087,73 +2494,674 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
                   </div>
                 )}
               </div>
-            ) : (
+            ) : activeCategoryObj ? (
               /* ========================================================= */
               /* STANDARD TOPIC CATEGORIES (Finance, Commerce, Medical...)  */
               /* ========================================================= */
-              activeCategoryObj && (
-                <div className="p-4 rounded-2xl bg-white border border-[#D5A3AE] space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      {renderCategoryIcon(activeCategoryObj.id, 'w-4 h-4 text-[#722F45]')}
-                      <h3 className="text-xs font-extrabold text-[#722F45]">
-                        {activeCategoryObj.name} Topics
-                      </h3>
+              <div className="p-4 rounded-2xl bg-white border border-[#D5A3AE] space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    {renderCategoryIcon(activeCategoryObj.id, 'w-4 h-4 text-[#722F45]')}
+                    <h3 className="text-xs font-extrabold text-[#722F45]">
+                      {activeCategoryObj.name} Topics
+                    </h3>
+                  </div>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#FAF4EE] border border-[#D5A3AE] text-[#722F45] font-semibold">
+                    {activeCategoryObj.badge}
+                  </span>
+                </div>
+
+                <p className="text-xs text-[#6C555C] leading-relaxed">
+                  {activeCategoryObj.description}
+                </p>
+
+                {/* Mandatory Disclaimers for Medical or Current Affairs */}
+                {activeCategoryObj.disclaimer && (
+                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                    <Info className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                    <p className="leading-snug">{activeCategoryObj.disclaimer}</p>
+                  </div>
+                )}
+
+                {/* Topic Grid */}
+                <div className="space-y-1.5 max-h-56 overflow-y-auto p-1 border border-[#E8D5C4] rounded-xl bg-[#FAF6F0]">
+                  {activeCategoryObj.topics.map((t, idx) => {
+                    const isSelected = topic === t.title;
+                    return (
+                      <div
+                        key={idx}
+                        onClick={() => {
+                          if (isSessionActive) return;
+                          setTopic(t.title);
+                        }}
+                        className={`p-2.5 rounded-xl text-left cursor-pointer transition-all border flex items-start justify-between gap-2 ${
+                          isSelected
+                            ? 'bg-[#722F45] text-white border-[#722F45] shadow-xs'
+                            : 'bg-white text-[#2D2226] border-[#D5A3AE]/50 hover:bg-[#E8D5C4]/50'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold leading-tight">{t.title}</p>
+                          <p className={`text-[10px] mt-0.5 line-clamp-1 ${isSelected ? 'text-white/85' : 'text-[#6C555C]'}`}>
+                            {t.description}
+                          </p>
+                        </div>
+                        {isSelected && <Check className="w-4 h-4 text-white shrink-0 mt-0.5" />}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : mode === 'conversation' ? (
+              /* ========================================================= */
+              /* 1. SPOKEN CONVERSATION (SPOKEN ENGLISH)                   */
+              /* ========================================================= */
+              <div className="p-4 rounded-2xl bg-white border border-[#D5A3AE] space-y-3.5 shadow-2xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 text-[#722F45]" />
+                    <h3 className="text-xs font-extrabold text-[#722F45]">
+                      Daily Spoken Conversation Topics
+                    </h3>
+                  </div>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#FAF4EE] border border-[#D5A3AE] text-[#722F45] font-semibold">
+                    Beginner–Intermediate
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-[#6C555C] leading-relaxed">
+                  Pick a real-life speaking scenario. Answer by voice or typing to get gentle mistake fixes plus feedback on fluency and sentence formation.
+                </p>
+
+                {/* Scenario Selector */}
+                <div className="space-y-1.5 max-h-48 overflow-y-auto p-1 border border-[#E8D5C4] rounded-xl bg-[#FAF6F0]">
+                  {SPOKEN_CONVERSATION_SCENARIOS.map((sc) => {
+                    const selected = sc.id === activeSpokenScenario.id;
+                    return (
+                      <button
+                        key={sc.id}
+                        type="button"
+                        disabled={isSessionActive}
+                        onClick={() => {
+                          setSelectedScenarioId(sc.id);
+                          setTopic(sc.title);
+                        }}
+                        className={`w-full p-2.5 rounded-xl text-left transition-all border flex items-start justify-between gap-2 cursor-pointer disabled:opacity-60 ${
+                          selected
+                            ? 'bg-[#722F45] text-white border-[#722F45] shadow-xs'
+                            : 'bg-white text-[#2D2226] border-[#D5A3AE]/50 hover:bg-[#E8D5C4]/40'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <p className="text-xs font-bold leading-tight">{sc.title}</p>
+                            <span
+                              className={`text-[9px] uppercase font-bold px-1.5 py-0.5 rounded ${
+                                selected ? 'bg-white/20 text-white' : 'bg-[#FAF4EE] text-[#722F45]'
+                              }`}
+                            >
+                              {sc.level}
+                            </span>
+                          </div>
+                          <p className={`text-[10px] mt-0.5 line-clamp-1 ${selected ? 'text-white/85' : 'text-[#6C555C]'}`}>
+                            {sc.situation}
+                          </p>
+                        </div>
+                        {selected && <Check className="w-4 h-4 text-white shrink-0 mt-0.5" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Active Scenario Starter Card */}
+                <div className="p-3 rounded-xl bg-[#FAF6F0] border border-[#E8D5C4] space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-[#722F45]">
+                        Voice Practice Question
+                      </p>
+                      <p className="text-xs font-semibold text-[#2D2226] mt-0.5 leading-snug">
+                        “{activeSpokenScenario.starterQuestion}”
+                      </p>
                     </div>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#FAF4EE] border border-[#D5A3AE] text-[#722F45] font-semibold">
-                      {activeCategoryObj.badge}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => speakEnglishText(activeSpokenScenario.starterQuestion)}
+                      className="px-2.5 py-1.5 rounded-lg bg-white border border-[#D5A3AE] text-[10px] font-bold text-[#722F45] hover:bg-[#E8D5C4]/40 flex items-center gap-1 shrink-0 cursor-pointer"
+                      title="Listen to question"
+                    >
+                      <Volume2 className="w-3 h-3" />
+                      <span>Listen</span>
+                    </button>
                   </div>
 
-                  <p className="text-xs text-[#6C555C] leading-relaxed">
-                    {activeCategoryObj.description}
+                  <div className="space-y-1">
+                    <p className="text-[10px] font-bold text-[#6C555C]">Helpful Sentence Starters:</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeSpokenScenario.helpfulPhrases.map((phrase) => (
+                        <button
+                          key={phrase}
+                          type="button"
+                          onClick={() => setTextInput((prev) => (prev ? `${prev} ${phrase}` : phrase))}
+                          className="px-2 py-1 rounded-lg bg-white border border-[#D5A3AE]/60 text-[10px] font-semibold text-[#4A383E] hover:border-[#722F45] hover:text-[#722F45] cursor-pointer"
+                        >
+                          {phrase}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <p className="text-[10px] text-[#6C555C]">
+                    <strong className="text-[#722F45]">Fluency Focus:</strong> {activeSpokenScenario.coachingFocus}
                   </p>
 
-                  {/* Mandatory Disclaimers for Medical or Current Affairs */}
-                  {activeCategoryObj.disclaimer && (
-                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
-                      <Info className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
-                      <p className="leading-snug">{activeCategoryObj.disclaimer}</p>
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    disabled={isTurnLoading}
+                    onClick={() =>
+                      sendEnglishCoachingTurn(
+                        `Please start our spoken English conversation on "${activeSpokenScenario.title}". Ask me this opening question warmly or a related question: ${activeSpokenScenario.starterQuestion}`,
+                        'start_session',
+                        { topicOverride: activeSpokenScenario.title }
+                      )
+                    }
+                    className="w-full py-2 px-3 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Practise This Scenario with Coach</span>
+                  </button>
+                </div>
+              </div>
+            ) : mode === 'grammar' ? (
+              /* ========================================================= */
+              /* 2. GRAMMAR CORRECTION (ENGLISH COMMUNICATION)             */
+              /* ========================================================= */
+              <div className="p-4 rounded-2xl bg-white border border-[#D5A3AE] space-y-3.5 shadow-2xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-[#722F45]" />
+                    <h3 className="text-xs font-extrabold text-[#722F45]">
+                      Grammar &amp; Daily Communication Practice
+                    </h3>
+                  </div>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#FAF4EE] border border-[#D5A3AE] text-[#722F45] font-semibold">
+                    {activeGrammarTrack.badge}
+                  </span>
+                </div>
 
-                  {/* Topic Grid */}
-                  <div className="space-y-1.5 max-h-56 overflow-y-auto p-1 border border-[#E8D5C4] rounded-xl bg-[#FAF6F0]">
-                    {activeCategoryObj.topics.map((t, idx) => {
-                      const isSelected = topic === t.title;
-                      return (
-                        <div
-                          key={idx}
-                          onClick={() => {
-                            if (isSessionActive) return;
-                            setTopic(t.title);
-                          }}
-                          className={`p-2.5 rounded-xl text-left cursor-pointer transition-all border flex items-start justify-between gap-2 ${
-                            isSelected
-                              ? 'bg-[#722F45] text-white border-[#722F45] shadow-xs'
-                              : 'bg-white text-[#2D2226] border-[#D5A3AE]/50 hover:bg-[#E8D5C4]/50'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold leading-tight">{t.title}</p>
-                            <p className={`text-[10px] mt-0.5 line-clamp-1 ${isSelected ? 'text-white/85' : 'text-[#6C555C]'}`}>
-                              {t.description}
-                            </p>
-                          </div>
-                          {isSelected && <Check className="w-4 h-4 text-white shrink-0 mt-0.5" />}
+                {/* Track Selector */}
+                <div className="flex flex-wrap gap-1.5">
+                  {GRAMMAR_FOCUS_TRACKS.map((track) => {
+                    const active = track.id === activeGrammarTrack.id;
+                    return (
+                      <button
+                        key={track.id}
+                        type="button"
+                        disabled={isSessionActive}
+                        onClick={() => {
+                          setSelectedGrammarTrackId(track.id);
+                          setTopic(track.title);
+                        }}
+                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer disabled:opacity-60 ${
+                          active
+                            ? 'bg-[#722F45] text-white border-[#722F45] shadow-xs'
+                            : 'bg-[#FAF6F0] text-[#4A383E] border-[#D5A3AE]/60 hover:border-[#722F45]'
+                        }`}
+                      >
+                        {track.title}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="text-[11px] text-[#6C555C] leading-relaxed">
+                  {activeGrammarTrack.summary}
+                </p>
+
+                {/* Mistake -> Natural English Examples */}
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                  {activeGrammarTrack.examples.map((ex, idx) => (
+                    <div
+                      key={idx}
+                      className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5C4] space-y-1 text-[11px]"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="space-y-1 min-w-0">
+                          <p className="text-rose-800">
+                            <span className="font-bold">Avoid:</span>{' '}
+                            <span className="line-through">{ex.commonMistake}</span>
+                          </p>
+                          <p className="text-emerald-800 font-semibold">
+                            <span className="font-bold">Natural:</span> {ex.naturalEnglish}
+                          </p>
                         </div>
-                      );
-                    })}
+                        <button
+                          type="button"
+                          onClick={() => speakEnglishText(ex.naturalEnglish)}
+                          className="p-1.5 rounded-lg bg-white border border-[#D5A3AE]/60 text-[#722F45] hover:bg-[#E8D5C4]/40 shrink-0 cursor-pointer"
+                          title="Hear natural sentence"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-[#6C555C] leading-snug pt-0.5">
+                        <strong className="text-[#722F45]">Simple Rule:</strong> {ex.simpleExplanation}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Quick Sentence Check Box */}
+                <div className="p-3 rounded-xl bg-[#FAF4EE] border border-[#D5A3AE]/70 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold text-[#722F45]">
+                      Check Your Sentence (Simple-English Fix)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => toggleVoiceSpeechInput('grammar')}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 cursor-pointer ${
+                        isSpeechInputListening && speechInputTarget === 'grammar'
+                          ? 'bg-rose-700 text-white border-rose-700'
+                          : 'bg-white text-[#722F45] border-[#D5A3AE]'
+                      }`}
+                    >
+                      {isSpeechInputListening && speechInputTarget === 'grammar' ? (
+                        <>
+                          <MicOff className="w-3 h-3" />
+                          <span>Stop Mic</span>
+                        </>
+                      ) : (
+                        <>
+                          <Mic className="w-3 h-3" />
+                          <span>Speak</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-[#6C555C]">{activeGrammarTrack.dailyPracticePrompt}</p>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={grammarSentenceDraft}
+                      onChange={(e) => setGrammarSentenceDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && grammarSentenceDraft.trim()) {
+                          e.preventDefault();
+                          const draft = grammarSentenceDraft.trim();
+                          setGrammarSentenceDraft('');
+                          void sendEnglishCoachingTurn(draft, 'check_sentence', {
+                            topicOverride: activeGrammarTrack.title,
+                          });
+                        }
+                      }}
+                      placeholder="Type or speak a sentence to check..."
+                      className="flex-1 px-3 py-2 rounded-xl bg-white border border-[#D5A3AE]/70 text-xs text-[#2D2226] placeholder-[#8C7078] focus:outline-none focus:border-[#722F45]"
+                    />
+                    <button
+                      type="button"
+                      disabled={isTurnLoading || !grammarSentenceDraft.trim()}
+                      onClick={() => {
+                        const draft = grammarSentenceDraft.trim();
+                        if (!draft) return;
+                        setGrammarSentenceDraft('');
+                        void sendEnglishCoachingTurn(draft, 'check_sentence', {
+                          topicOverride: activeGrammarTrack.title,
+                        });
+                      }}
+                      className="px-3 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-45 text-white text-xs font-bold cursor-pointer shrink-0"
+                    >
+                      Fix
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isTurnLoading}
+                    onClick={() =>
+                      sendEnglishCoachingTurn(activeGrammarTrack.conversationStarter, 'start_session', {
+                        topicOverride: activeGrammarTrack.title,
+                      })
+                    }
+                    className="w-full py-2 px-3 rounded-xl bg-white hover:bg-[#E8D5C4]/40 border border-[#D5A3AE] text-[#722F45] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Start Practical Conversation on {activeGrammarTrack.title}</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* ========================================================= */
+              /* 3. VOCABULARY BUILDER (5 NEW WORDS DAILY + QUIZ)          */
+              /* ========================================================= */
+              <div className="p-4 rounded-2xl bg-white border border-[#D5A3AE] space-y-3.5 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BookOpen className="w-4 h-4 text-[#722F45]" />
+                    <h3 className="text-xs font-extrabold text-[#722F45]">
+                      Daily 5-Word Builder — Set {activeVocabSet.setNumber}
+                    </h3>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextOffset = vocabSetOffset - 1;
+                        setVocabSetOffset(nextOffset);
+                        setSelectedVocabIndex(0);
+                        setVocabQuizAnswers({});
+                        const nextSet = getDailyVocabularySet(nextOffset);
+                        setTopic(`Daily Vocabulary Set ${nextSet.setNumber}: ${nextSet.theme}`);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-[#FAF6F0] border border-[#D5A3AE]/60 text-[10px] font-bold text-[#722F45] hover:bg-[#E8D5C4]/40 cursor-pointer"
+                    >
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVocabSetOffset(0);
+                        setSelectedVocabIndex(0);
+                        setVocabQuizAnswers({});
+                        const todaySet = getDailyVocabularySet(0);
+                        setTopic(`Daily Vocabulary Set ${todaySet.setNumber}: ${todaySet.theme}`);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-[#FAF6F0] border border-[#D5A3AE]/60 text-[10px] font-bold text-[#722F45] hover:bg-[#E8D5C4]/40 cursor-pointer"
+                    >
+                      Today
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextOffset = vocabSetOffset + 1;
+                        setVocabSetOffset(nextOffset);
+                        setSelectedVocabIndex(0);
+                        setVocabQuizAnswers({});
+                        const nextSet = getDailyVocabularySet(nextOffset);
+                        setTopic(`Daily Vocabulary Set ${nextSet.setNumber}: ${nextSet.theme}`);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-[#FAF6F0] border border-[#D5A3AE]/60 text-[10px] font-bold text-[#722F45] hover:bg-[#E8D5C4]/40 cursor-pointer"
+                    >
+                      Next
+                    </button>
                   </div>
                 </div>
-              )
+
+                <p className="text-[11px] font-semibold text-[#6C555C]">
+                  Theme: <span className="text-[#722F45]">{activeVocabSet.theme}</span> ({VOCABULARY_DAILY_SETS.length} rotating daily sets)
+                </p>
+
+                {/* Sub-tabs: Learn 5 Words vs Daily Quiz */}
+                <div className="grid grid-cols-2 gap-1 p-1 bg-[#FAF4EE] rounded-xl border border-[#D5A3AE]/60">
+                  <button
+                    type="button"
+                    onClick={() => setVocabTab('learn')}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition-all ${
+                      vocabTab === 'learn'
+                        ? 'bg-[#722F45] text-white shadow-xs'
+                        : 'text-[#4A383E] hover:text-[#722F45]'
+                    }`}
+                  >
+                    Today’s 5 Words &amp; Usage
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVocabTab('quiz')}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition-all ${
+                      vocabTab === 'quiz'
+                        ? 'bg-[#722F45] text-white shadow-xs'
+                        : 'text-[#4A383E] hover:text-[#722F45]'
+                    }`}
+                  >
+                    Daily Vocabulary Quiz (5 Qs)
+                  </button>
+                </div>
+
+                {vocabTab === 'learn' ? (
+                  <div className="space-y-3">
+                    {/* 5 Word Pills */}
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeVocabSet.words.map((w, idx) => {
+                        const selected = idx === selectedVocabIndex;
+                        return (
+                          <button
+                            key={w.id}
+                            type="button"
+                            onClick={() => setSelectedVocabIndex(idx)}
+                            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer transition-all ${
+                              selected
+                                ? 'bg-[#722F45] text-white border-[#722F45] shadow-xs'
+                                : 'bg-[#FAF6F0] text-[#4A383E] border-[#D5A3AE]/60 hover:border-[#722F45]'
+                            }`}
+                          >
+                            {idx + 1}. {w.word}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Active Word Detail Card */}
+                    <div className="p-3 rounded-xl bg-[#FAF6F0] border border-[#E8D5C4] space-y-2 text-[11px]">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-extrabold text-[#722F45]">
+                              {activeVocabWord.word}
+                            </span>
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-[#D5A3AE]/60 text-[#6C555C]">
+                              {activeVocabWord.partOfSpeech}
+                            </span>
+                            <span className="text-[10px] text-[#6C555C]">
+                              ({activeVocabWord.pronunciation})
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#2D2226] font-medium mt-1">
+                            <strong className="text-[#722F45]">Meaning:</strong> {activeVocabWord.simpleMeaning}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            speakEnglishText(
+                              `${activeVocabWord.word}. ${activeVocabWord.simpleMeaning}. For example: ${activeVocabWord.practicalExample}`
+                            )
+                          }
+                          className="px-2.5 py-1.5 rounded-lg bg-white border border-[#D5A3AE] text-[10px] font-bold text-[#722F45] hover:bg-[#E8D5C4]/40 flex items-center gap-1 shrink-0 cursor-pointer"
+                          title="Hear pronunciation and example"
+                        >
+                          <Volume2 className="w-3 h-3" />
+                          <span>Pronounce</span>
+                        </button>
+                      </div>
+
+                      <p className="text-[#2D2226] bg-white p-2 rounded-lg border border-[#E8D5C4]">
+                        <strong className="text-[#722F45]">Example:</strong> “{activeVocabWord.practicalExample}”
+                      </p>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="p-2 rounded-lg bg-white border border-[#E8D5C4]">
+                          <p className="text-[10px] font-bold text-emerald-800 uppercase">Synonyms</p>
+                          <p className="text-[11px] text-[#2D2226] mt-0.5">
+                            {activeVocabWord.synonyms.join(', ')}
+                          </p>
+                        </div>
+                        <div className="p-2 rounded-lg bg-white border border-[#E8D5C4]">
+                          <p className="text-[10px] font-bold text-rose-800 uppercase">Antonyms</p>
+                          <p className="text-[11px] text-[#2D2226] mt-0.5">
+                            {activeVocabWord.antonyms.join(', ')}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Daily Word Usage Exercise */}
+                    <div className="p-3 rounded-xl bg-[#FAF4EE] border border-[#D5A3AE]/70 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[11px] font-bold text-[#722F45]">
+                          Use “{activeVocabWord.word}” in a Sentence
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => toggleVoiceSpeechInput('vocabulary')}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 cursor-pointer ${
+                            isSpeechInputListening && speechInputTarget === 'vocabulary'
+                              ? 'bg-rose-700 text-white border-rose-700'
+                              : 'bg-white text-[#722F45] border-[#D5A3AE]'
+                          }`}
+                        >
+                          {isSpeechInputListening && speechInputTarget === 'vocabulary' ? (
+                            <>
+                              <MicOff className="w-3 h-3" />
+                              <span>Stop Mic</span>
+                            </>
+                          ) : (
+                            <>
+                              <Mic className="w-3 h-3" />
+                              <span>Speak</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-[#6C555C]">{activeVocabWord.usagePrompt}</p>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={vocabSentenceDraft}
+                          onChange={(e) => setVocabSentenceDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && vocabSentenceDraft.trim()) {
+                              e.preventDefault();
+                              const sentence = vocabSentenceDraft.trim();
+                              setVocabSentenceDraft('');
+                              void sendEnglishCoachingTurn(sentence, 'vocab_usage', {
+                                targetWord: activeVocabWord.word,
+                                topicOverride: `Vocabulary Usage: ${activeVocabWord.word}`,
+                              });
+                            }
+                          }}
+                          placeholder={`Write or speak a sentence with "${activeVocabWord.word}"...`}
+                          className="flex-1 px-3 py-2 rounded-xl bg-white border border-[#D5A3AE]/70 text-xs text-[#2D2226] placeholder-[#8C7078] focus:outline-none focus:border-[#722F45]"
+                        />
+                        <button
+                          type="button"
+                          disabled={isTurnLoading || !vocabSentenceDraft.trim()}
+                          onClick={() => {
+                            const sentence = vocabSentenceDraft.trim();
+                            if (!sentence) return;
+                            setVocabSentenceDraft('');
+                            void sendEnglishCoachingTurn(sentence, 'vocab_usage', {
+                              targetWord: activeVocabWord.word,
+                              topicOverride: `Vocabulary Usage: ${activeVocabWord.word}`,
+                            });
+                          }}
+                          className="px-3 py-2 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-45 text-white text-xs font-bold cursor-pointer shrink-0"
+                        >
+                          Check
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  /* Daily 5-Question Vocabulary Quiz */
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-bold text-[#722F45]">
+                        Score:{' '}
+                        {
+                          activeVocabSet.words.filter(
+                            (w) => vocabQuizAnswers[w.id] === w.quiz.correctIndex
+                          ).length
+                        }{' '}
+                        / {activeVocabSet.words.length}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setVocabQuizAnswers({})}
+                          className="text-[#6C555C] hover:text-[#722F45] font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Reset</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isTurnLoading}
+                          onClick={() =>
+                            sendEnglishCoachingTurn(
+                              `Please give me an extra interactive vocabulary quiz question on today's 5 words: ${activeVocabSet.words
+                                .map((w) => w.word)
+                                .join(', ')}.`,
+                              'vocab_quiz'
+                            )
+                          }
+                          className="px-2 py-1 rounded-lg bg-[#722F45] text-white font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          AI Bonus Quiz
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5 max-h-64 overflow-y-auto pr-0.5">
+                      {activeVocabSet.words.map((w, qIdx) => {
+                        const chosen = vocabQuizAnswers[w.id];
+                        const isAnswered = chosen !== undefined;
+                        return (
+                          <div
+                            key={w.id}
+                            className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5C4] space-y-1.5 text-[11px]"
+                          >
+                            <p className="font-bold text-[#2D2226]">
+                              Q{qIdx + 1}. {w.quiz.question}
+                            </p>
+                            <div className="grid grid-cols-1 gap-1">
+                              {w.quiz.options.map((opt, optIdx) => {
+                                const isChosen = chosen === optIdx;
+                                const isRight = optIdx === w.quiz.correctIndex;
+                                let btnStyle =
+                                  'bg-white border-[#D5A3AE]/60 text-[#2D2226] hover:border-[#722F45]';
+                                if (isAnswered) {
+                                  if (isRight) {
+                                    btnStyle = 'bg-emerald-50 border-emerald-400 text-emerald-900 font-bold';
+                                  } else if (isChosen) {
+                                    btnStyle = 'bg-rose-50 border-rose-400 text-rose-900';
+                                  } else {
+                                    btnStyle = 'bg-white/70 border-[#E8D5C4] text-[#6C555C]';
+                                  }
+                                }
+                                return (
+                                  <button
+                                    key={optIdx}
+                                    type="button"
+                                    disabled={isAnswered}
+                                    onClick={() =>
+                                      setVocabQuizAnswers((prev) => ({ ...prev, [w.id]: optIdx }))
+                                    }
+                                    className={`px-2.5 py-1.5 rounded-lg border text-left transition-colors cursor-pointer disabled:cursor-default ${btnStyle}`}
+                                  >
+                                    {opt}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {isAnswered && (
+                              <p className="text-[10px] text-[#6C555C] pt-0.5">
+                                <strong className="text-[#722F45]">Answer:</strong> {w.quiz.explanation}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Level & Voice */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#D5A3AE]/40">
               <div>
                 <label className="text-xs font-bold text-[#4A383E] block mb-1.5">
-                  Interview &amp; English Level
+                  {isInterviewActive ? 'Interview & English Level' : 'English Practice Level'}
                 </label>
                 <select
                   value={level}
@@ -2169,7 +3177,7 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
 
               <div>
                 <label className="text-xs font-bold text-[#4A383E] block mb-1.5">
-                  Interviewer Voice
+                  {isInterviewActive ? 'Interviewer Voice' : 'Live Coach Voice'}
                 </label>
                 <select
                   value={voiceName}
@@ -2218,31 +3226,67 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
               <Sparkles className="w-4 h-4 text-[#722F45] shrink-0" />
               <div className="min-w-0">
                 <h2 className="text-xs sm:text-sm font-extrabold text-[#722F45] truncate">
-                  Live Interview &amp; English Coaching Transcript
+                  {isInterviewActive
+                    ? 'Live Interview & English Coaching Transcript'
+                    : mode === 'conversation'
+                    ? 'Spoken Conversation Coach Transcript'
+                    : mode === 'grammar'
+                    ? 'Grammar Correction & Practice Feedback'
+                    : mode === 'vocabulary'
+                    ? 'Daily Vocabulary Coach & Exercises'
+                    : 'English Coaching Transcript'}
                 </h2>
                 <p className="text-[10px] text-[#6C555C] truncate">
                   {isInterviewActive
                     ? interviewTrack === 'skills'
                       ? `Technical Mock Interview • Skills: ${selectedSkills.join(', ')} (${level.toUpperCase()})${cvFileName ? ` • CV: ${cvFileName}` : ''}`
                       : `Company Interview • ${effectiveCompanyName} (${effectiveRole}, ${effectiveDegree})${cvFileName ? ` • CV: ${cvFileName}` : ''}`
-                    : activeCategoryObj?.name || 'Spoken English Practice'}
+                    : activeCategoryObj?.name ||
+                      (mode === 'conversation'
+                        ? `Scenario: ${activeSpokenScenario.title} (${level.toUpperCase()})`
+                        : mode === 'grammar'
+                        ? `Focus: ${activeGrammarTrack.title} (${level.toUpperCase()})`
+                        : `Set ${activeVocabSet.setNumber}: ${activeVocabSet.theme}`)}
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setShowFeedbackModal((prev) => !prev)}
-                className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-[#722F45] bg-[#E8D5C4]/60 hover:bg-[#E8D5C4] flex items-center gap-1 cursor-pointer transition-colors"
-                title="View structured feedback guide"
-              >
-                <Award className="w-3.5 h-3.5" />
-                <span>Feedback Guide</span>
-              </button>
+              {isInterviewActive ? (
+                <button
+                  type="button"
+                  onClick={() => setShowFeedbackModal((prev) => !prev)}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-[#722F45] bg-[#E8D5C4]/60 hover:bg-[#E8D5C4] flex items-center gap-1 cursor-pointer transition-colors"
+                  title="View structured feedback guide"
+                >
+                  <Award className="w-3.5 h-3.5" />
+                  <span>Feedback Guide</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !autoSpeakCoach;
+                    setAutoSpeakCoach(next);
+                    if (!next) stopSpeechOutput();
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                    autoSpeakCoach
+                      ? 'text-[#722F45] bg-[#E8D5C4]/60 hover:bg-[#E8D5C4]'
+                      : 'text-[#6C555C] bg-white border border-[#D5A3AE]/60'
+                  }`}
+                  title="Toggle spoken voice playback for coach replies"
+                >
+                  {autoSpeakCoach ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                  <span>{autoSpeakCoach ? 'Voice On' : 'Voice Off'}</span>
+                </button>
+              )}
               {transcripts.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setTranscripts([])}
+                  onClick={() => {
+                    stopSpeechOutput();
+                    setTranscripts([]);
+                  }}
                   className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-[#6C555C] hover:text-[#722F45] hover:bg-[#E8D5C4]/50 flex items-center gap-1 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -2252,8 +3296,8 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
             </div>
           </div>
 
-          {/* Feedback Guide Card (Collapsible) */}
-          {showFeedbackModal && (
+          {/* Feedback Guide Card (Collapsible — Interview Mode Only) */}
+          {isInterviewActive && showFeedbackModal && (
             <div className="p-4 bg-[#FAF4EE] border-b border-[#D5A3AE] text-xs space-y-2 animate-fade-in shrink-0">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 font-extrabold text-[#722F45]">
@@ -2295,38 +3339,110 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
           {/* Transcript Messages Feed */}
           <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-white">
             {transcripts.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10 space-y-3">
-                <div className="w-12 h-12 rounded-2xl bg-[#FAF4EE] border border-[#D5A3AE] text-[#722F45] flex items-center justify-center shadow-xs">
-                  {interviewTrack === 'company' ? <Building2 className="w-6 h-6" /> : <Code className="w-6 h-6" />}
-                </div>
-                <div className="space-y-1.5 max-w-md">
-                  <p className="text-sm font-bold text-[#722F45]">
-                    Your Live Mock Interview Transcript Appears Here
-                  </p>
-                  <p className="text-xs text-[#6C555C] leading-relaxed">
-                    {interviewTrack === 'company' ? (
-                      <>
-                        Click <strong>Start Mock Interview</strong> above. Your interviewer will ask one question at a time for{' '}
-                        <strong>{effectiveRole}</strong> at <strong>{effectiveCompanyName}</strong> ({effectiveDegree}) covering HR, situational, and skill-based questions.
-                      </>
+              isEnglishCoachingFocus ? (
+                <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10 space-y-3.5">
+                  <div className="w-12 h-12 rounded-2xl bg-[#FAF4EE] border border-[#D5A3AE] text-[#722F45] flex items-center justify-center shadow-xs">
+                    {mode === 'conversation' ? (
+                      <MessageCircle className="w-6 h-6" />
+                    ) : mode === 'grammar' ? (
+                      <CheckCircle2 className="w-6 h-6" />
                     ) : (
-                      <>
-                        Click <strong>Start Mock Interview</strong> above. The AI interviewer will greet you and ask technical questions <strong>only on your selected skills</strong> ({selectedSkills.join(', ')}).
-                      </>
+                      <BookOpen className="w-6 h-6" />
                     )}
-                  </p>
-                  <div className="p-2 rounded-xl bg-[#FAF4EE] border border-[#D5A3AE] text-[11px] text-[#722F45] font-semibold mt-2">
-                    {interviewTrack === 'company'
-                      ? `${effectiveCompanyName} • ${effectiveRole} • ${experienceLevel.toUpperCase()}`
-                      : `Interview Type: ${interviewType} • Level: ${level.toUpperCase()}`}
-                    {cvFileName && (
-                      <span className="block text-[10px] text-emerald-800 font-bold mt-1">
-                        ✓ CV Linked: {cvFileName}
-                      </span>
+                  </div>
+                  <div className="space-y-1.5 max-w-md">
+                    <p className="text-sm font-bold text-[#722F45]">
+                      {mode === 'conversation'
+                        ? `Ready for Spoken Conversation: ${activeSpokenScenario.title}`
+                        : mode === 'grammar'
+                        ? `Ready for Grammar Practice: ${activeGrammarTrack.title}`
+                        : `Ready for Today’s 5 Words: ${activeVocabSet.theme}`}
+                    </p>
+                    <p className="text-xs text-[#6C555C] leading-relaxed">
+                      {mode === 'conversation'
+                        ? 'Click Start Practice below, tap the microphone button to speak your answer, or click Start Live Voice Call above for real-time audio.'
+                        : mode === 'grammar'
+                        ? 'Enter or speak any sentence in the left panel to get a simple-English explanation, or start a practical grammar conversation with your coach.'
+                        : 'Explore today’s 5 words, practise writing sentences with them, take the 5-question quiz, or start an interactive vocabulary session.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isTurnLoading}
+                    onClick={() => {
+                      if (mode === 'conversation') {
+                        void sendEnglishCoachingTurn(
+                          `Please greet me and start our Spoken Conversation practice on "${activeSpokenScenario.title}". Ask me: ${activeSpokenScenario.starterQuestion}`,
+                          'start_session',
+                          { topicOverride: activeSpokenScenario.title }
+                        );
+                      } else if (mode === 'grammar') {
+                        void sendEnglishCoachingTurn(activeGrammarTrack.conversationStarter, 'start_session', {
+                          topicOverride: activeGrammarTrack.title,
+                        });
+                      } else {
+                        void sendEnglishCoachingTurn(
+                          `Please welcome me to today's Vocabulary Builder and teach the word "${activeVocabWord.word}" briefly with a simple example and one quick practice question.`,
+                          'start_session',
+                          { targetWord: activeVocabWord.word }
+                        );
+                      }
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>
+                      {mode === 'conversation'
+                        ? 'Start Spoken Conversation'
+                        : mode === 'grammar'
+                        ? 'Start Grammar Practice'
+                        : 'Start Vocabulary Session'}
+                    </span>
+                  </button>
+                </div>
+              ) : (
+                <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10 space-y-3">
+                  <div className="w-12 h-12 rounded-2xl bg-[#FAF4EE] border border-[#D5A3AE] text-[#722F45] flex items-center justify-center shadow-xs">
+                    {interviewTrack === 'company' ? <Building2 className="w-6 h-6" /> : <Code className="w-6 h-6" />}
+                  </div>
+                  <div className="space-y-1.5 max-w-md">
+                    <p className="text-sm font-bold text-[#722F45]">
+                      {isInterviewActive
+                        ? 'Your Live Mock Interview Transcript Appears Here'
+                        : 'Your Live Voice Coaching Transcript Appears Here'}
+                    </p>
+                    <p className="text-xs text-[#6C555C] leading-relaxed">
+                      {!isInterviewActive ? (
+                        <>
+                          Click <strong>Start Live Voice Call</strong> above to begin speaking on{' '}
+                          <strong>{topic || activeCategoryObj?.name || 'your selected topic'}</strong>.
+                        </>
+                      ) : interviewTrack === 'company' ? (
+                        <>
+                          Click <strong>Start Mock Interview</strong> above. Your interviewer will ask one question at a time for{' '}
+                          <strong>{effectiveRole}</strong> at <strong>{effectiveCompanyName}</strong> ({effectiveDegree}) covering HR, situational, and skill-based questions.
+                        </>
+                      ) : (
+                        <>
+                          Click <strong>Start Mock Interview</strong> above. The AI interviewer will greet you and ask technical questions <strong>only on your selected skills</strong> ({selectedSkills.join(', ')}).
+                        </>
+                      )}
+                    </p>
+                    {isInterviewActive && (
+                      <div className="p-2 rounded-xl bg-[#FAF4EE] border border-[#D5A3AE] text-[11px] text-[#722F45] font-semibold mt-2">
+                        {interviewTrack === 'company'
+                          ? `${effectiveCompanyName} • ${effectiveRole} • ${experienceLevel.toUpperCase()}`
+                          : `Interview Type: ${interviewType} • Level: ${level.toUpperCase()}`}
+                        {cvFileName && (
+                          <span className="block text-[10px] text-emerald-800 font-bold mt-1">
+                            ✓ CV Linked: {cvFileName}
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
-              </div>
+              )
             ) : (
               transcripts.map((entry) => {
                 const isUser = entry.speaker === 'user';
@@ -2342,34 +3458,67 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
                           : 'bg-[#FAF6F0] text-[#2D2226] border border-[#E8D5C4] rounded-tl-xs'
                       }`}
                     >
-                      <span
-                        className={`block text-[10px] font-bold uppercase tracking-wider mb-0.5 ${
-                          isUser ? 'text-white/75' : 'text-[#722F45]'
-                        }`}
-                      >
-                        {isUser
-                          ? profile?.name || 'You'
-                          : isInterviewActive
-                          ? `AI Technical Interviewer (${interviewType.replace(' Mock Interview', '')})`
-                          : 'English Coach'}
-                      </span>
+                      <div className="flex items-center justify-between gap-3 mb-0.5">
+                        <span
+                          className={`block text-[10px] font-bold uppercase tracking-wider ${
+                            isUser ? 'text-white/75' : 'text-[#722F45]'
+                          }`}
+                        >
+                          {isUser
+                            ? profile?.name || 'You'
+                            : isInterviewActive
+                            ? `AI Technical Interviewer (${interviewType.replace(' Mock Interview', '')})`
+                            : mode === 'conversation'
+                            ? 'Spoken English Coach'
+                            : mode === 'grammar'
+                            ? 'Grammar Coach'
+                            : mode === 'vocabulary'
+                            ? 'Vocabulary Coach'
+                            : 'English Coach'}
+                        </span>
+                        {!isUser && (
+                          <button
+                            type="button"
+                            onClick={() => speakEnglishText(entry.text)}
+                            className="p-1 rounded-md text-[#722F45] hover:bg-[#E8D5C4]/50 cursor-pointer shrink-0"
+                            title="Listen aloud"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                       <p className="whitespace-pre-wrap">{entry.text}</p>
                     </div>
                   </div>
                 );
               })
             )}
+            {isTurnLoading && (
+              <div className="flex justify-start">
+                <div className="rounded-2xl rounded-tl-xs px-4 py-2.5 bg-[#FAF6F0] border border-[#E8D5C4] text-xs text-[#722F45] font-semibold flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Coach is preparing helpful feedback...</span>
+                </div>
+              </div>
+            )}
             <div ref={transcriptEndRef} />
           </div>
 
-          {/* Quick Coaching Nudges & Optional Text Input while Connected */}
+          {/* Quick Coaching Nudges & Voice/Text Input */}
           <div className="p-3 border-t border-[#E8D5C4] bg-[#FAF6F0] space-y-2.5 shrink-0">
             <div className="flex flex-wrap gap-1.5">
-              {QUICK_NUDGES.map((nudge) => (
+              {(isEnglishCoachingFocus
+                ? ENGLISH_MODE_NUDGES[mode as 'conversation' | 'grammar' | 'vocabulary']
+                : QUICK_NUDGES
+              ).map((nudge) => (
                 <button
                   key={nudge.label}
                   type="button"
-                  disabled={!isSessionActive || status === 'connecting'}
+                  disabled={
+                    isEnglishCoachingFocus
+                      ? isTurnLoading || status === 'connecting'
+                      : !isSessionActive || status === 'connecting'
+                  }
                   onClick={() => handleSendNudge(nudge.prompt)}
                   className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#E8D5C4]/50 border border-[#D5A3AE]/60 text-[11px] font-semibold text-[#722F45] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                 >
@@ -2379,21 +3528,54 @@ export const EnglishVoiceChatbot: React.FC<EnglishVoiceChatbotProps> = ({ profil
             </div>
 
             <form onSubmit={handleSendTypedText} className="flex items-center gap-2">
+              {isEnglishCoachingFocus && !isSessionActive && (
+                <button
+                  type="button"
+                  disabled={isTurnLoading}
+                  onClick={() => toggleVoiceSpeechInput('composer')}
+                  className={`p-2.5 rounded-xl border cursor-pointer transition-colors shrink-0 ${
+                    isSpeechInputListening && speechInputTarget === 'composer'
+                      ? 'bg-rose-700 border-rose-700 text-white'
+                      : 'bg-white border-[#D5A3AE]/70 text-[#722F45] hover:bg-[#E8D5C4]/40'
+                  }`}
+                  title={
+                    isSpeechInputListening && speechInputTarget === 'composer'
+                      ? 'Stop voice input'
+                      : 'Speak your answer'
+                  }
+                >
+                  {isSpeechInputListening && speechInputTarget === 'composer' ? (
+                    <MicOff className="w-4 h-4" />
+                  ) : (
+                    <Mic className="w-4 h-4" />
+                  )}
+                </button>
+              )}
               <input
                 type="text"
                 value={textInput}
-                disabled={!isSessionActive || status === 'connecting'}
+                disabled={
+                  isEnglishCoachingFocus
+                    ? isTurnLoading || status === 'connecting'
+                    : !isSessionActive || status === 'connecting'
+                }
                 onChange={(e) => setTextInput(e.target.value)}
                 placeholder={
                   isSessionActive
                     ? 'Optionally type your answer or ask for feedback...'
+                    : isEnglishCoachingFocus
+                    ? 'Speak with the mic or type your English sentence / reply...'
                     : 'Start mock interview to begin speaking or testing...'
                 }
                 className="flex-1 px-3.5 py-2 rounded-xl bg-white border border-[#D5A3AE]/70 text-xs text-[#2D2226] placeholder-[#8C7078] focus:outline-none focus:border-[#722F45] disabled:opacity-60"
               />
               <button
                 type="submit"
-                disabled={!isSessionActive || status === 'connecting' || !textInput.trim()}
+                disabled={
+                  (isEnglishCoachingFocus
+                    ? isTurnLoading || status === 'connecting'
+                    : !isSessionActive || status === 'connecting') || !textInput.trim()
+                }
                 className="p-2.5 rounded-xl bg-[#722F45] hover:bg-[#5C2436] disabled:opacity-40 text-white cursor-pointer disabled:cursor-not-allowed transition-colors"
                 title="Send answer or query"
               >
